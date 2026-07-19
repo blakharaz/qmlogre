@@ -1,7 +1,22 @@
-// Bootstrap target: gives PR CI a real (tiny) build target while the real
-// renderer sources land in subsequent changes. Replaced by the application
-// entry point then; the target name stays stable for scripts and artifacts.
-int main()
-{
-    return 0;
+#include <QApplication>
+#include <OgreApplicationContextQt.h>
+#include "OgreApp.h"
+
+int main(int argc, char *argv[]) {
+    QApplication app(argc, argv);
+
+    OgreBites::ApplicationContextQt ctx("OgreQmlProto");
+    ctx.useQtEventLoop(true);
+    ctx.initApp();
+
+    auto* win = ctx.getRenderWindow();
+    auto* root = ctx.getRoot();
+
+    auto scene = setupScene(root, win);
+
+    OrbitInput input(scene);
+    ctx.addInputListener(&input);
+    ctx.startTimer(16);
+
+    return app.exec();
 }
