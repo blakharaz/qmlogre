@@ -1,7 +1,5 @@
 #include "QmlOverlay.h"
 
-#include <RenderSystems/GL3Plus/OgreGLContext.h>
-
 #include <QQuickItem>
 #include <QQuickGraphicsDevice>
 #include <QQmlContext>
@@ -17,26 +15,37 @@
 QmlOverlay::QmlOverlay(Ogre::RenderWindow* win)
     : mWindow(win)
 {
+    // The render system is already chosen when the overlay is constructed (after
+    // ApplicationContext::initApp), so everything driver-specific is picked here.
+    // RenderSystem is a global singleton owned by Ogre::Root, always alive while
+    // the overlay exists.
+    if (Ogre::Root* root = Ogre::Root::getSingletonPtr())
+        if (Ogre::RenderSystem* rs = root->getRenderSystem())
+            mBackend = createOverlayBackend(*rs);
+}
+
+QSGRendererInterface::GraphicsApi QmlOverlay::graphicsApi() const
+{
+    return mBackend ? mBackend->graphicsApi() : QSGRendererInterface::OpenGL;
 }
 
 QmlOverlay::~QmlOverlay()
 {
-    // The scene graph still owns GL handles, so tear it down with our context current.
-    if (mQmlCtx && mSurface)
-        mQmlCtx->makeCurrent(mSurface);
+    // The scene graph still owns GL handles, so tear it down with its context current.
+    if (mBackend)
+        mBackend->makeCurrent();
 
     delete mRootObject;          // child of the window's content item
     mRootObject = nullptr;
     delete mQmlComponent;
     delete mQmlEngine;
-    delete mQuickWindow;         // releases its references to the FBO texture
+    delete mQuickWindow;         // releases its references to the render target
     delete mRenderControl;
 
-    if (mQmlCtx)
-        mQmlCtx->doneCurrent();
-    delete mFbo;
-    delete mSurface;
-    delete mQmlCtx;
+    if (mBackend) {
+        mBackend->doneCurrent();
+        mBackend.reset();        // releases context, surface and render target
+    }
 
     destroyOgreTexture();
 }
@@ -49,33 +58,16 @@ void QmlOverlay::destroyOgreTexture()
     mTexture.reset();
 }
 
-bool QmlOverlay::createGlResources()
+bool QmlOverlay::createQuickResources()
 {
-    QSurfaceFormat format;
-    format.setDepthBufferSize(24);
-    format.setStencilBufferSize(8);
-
-    mQmlCtx = new QOpenGLContext;
-    mQmlCtx->setFormat(format);
-
-    if (!mQmlCtx->create()) {
-        qCritical() << "Failed to create QOpenGLContext for QML";
+    if (!mBackend) {
+        qCritical() << "QmlOverlay: no graphics backend for this render system";
         return false;
     }
 
-    mSurface = new QOffscreenSurface;
-    // Use the format the context actually got, not the requested one.
-    mSurface->setFormat(mQmlCtx->format());
-    mSurface->create();
-    if (!mSurface->isValid()) {
-        qCritical() << "Failed to create offscreen surface for QML";
+    // On success the backend leaves its device current, which the steps below need.
+    if (!mBackend->create(mWindow, mWidth, mHeight))
         return false;
-    }
-
-    if (!mQmlCtx->makeCurrent(mSurface)) {
-        qCritical() << "Failed to make QML context current";
-        return false;
-    }
 
     mRenderControl = new QQuickRenderControl;
     mQuickWindow = new QQuickWindow(mRenderControl);
@@ -90,30 +82,18 @@ bool QmlOverlay::createGlResources()
     connect(mRenderControl, &QQuickRenderControl::renderRequested, this, &QmlOverlay::markDirty);
     connect(mRenderControl, &QQuickRenderControl::sceneChanged, this, &QmlOverlay::markDirty);
 
-    // Make the scene graph render with our own GL context instead of letting
-    // QRhi create a private one. Required for QQuickRenderTarget::fromOpenGLTexture.
-    mQuickWindow->setGraphicsDevice(QQuickGraphicsDevice::fromOpenGLContext(mQmlCtx));
-
-    mFbo = new QOpenGLFramebufferObject(
-        mWidth, mHeight,
-        QOpenGLFramebufferObject::CombinedDepthStencil);
-
-    if (!mFbo->isValid()) {
-        qCritical() << "Failed to create FBO for QML";
-        mQmlCtx->doneCurrent();
-        return false;
-    }
+    // Hand the scene graph our device instead of letting QRhi create a private one.
+    mQuickWindow->setGraphicsDevice(mBackend->graphicsDevice());
 
     if (!mRenderControl->initialize()) {
         qCritical() << "Failed to initialize QQuickRenderControl";
-        mQmlCtx->doneCurrent();
+        mBackend->doneCurrent();
         return false;
     }
 
-    mQuickWindow->setRenderTarget(QQuickRenderTarget::fromOpenGLTexture(
-        mFbo->texture(), QSize(mWidth, mHeight)));
+    mQuickWindow->setRenderTarget(mBackend->renderTarget());
 
-    mQmlCtx->doneCurrent();
+    mBackend->doneCurrent();
     return true;
 }
 
@@ -205,10 +185,10 @@ bool QmlOverlay::initialize(const QString& qmlFile)
     mWidth = mWindow->getWidth();
     mHeight = mWindow->getHeight();
 
-    if (!createGlResources())
+    if (!createQuickResources())
         return false;
 
-    if (!mQmlCtx->makeCurrent(mSurface)) {
+    if (!mBackend->makeCurrent()) {
         qCritical() << "Failed to make QML context current";
         return false;
     }
@@ -231,20 +211,20 @@ bool QmlOverlay::initialize(const QString& qmlFile)
 
     if (mQmlComponent->isError()) {
         qCritical() << "QML error:" << mQmlComponent->errorString();
-        mQmlCtx->doneCurrent();
+        mBackend->doneCurrent();
         return false;
     }
 
     if (!mQmlComponent->isReady()) {
         qCritical() << "QML component never became ready";
-        mQmlCtx->doneCurrent();
+        mBackend->doneCurrent();
         return false;
     }
 
     mRootObject = mQmlComponent->create();
     if (!mRootObject) {
         qCritical() << "Failed to create QML root object";
-        mQmlCtx->doneCurrent();
+        mBackend->doneCurrent();
         return false;
     }
 
@@ -255,7 +235,7 @@ bool QmlOverlay::initialize(const QString& qmlFile)
         item->forceActiveFocus();
     }
 
-    mQmlCtx->doneCurrent();
+    mBackend->doneCurrent();
 
     // createManual() allocates the GL texture immediately, so Ogre's context
     // must be current here.
@@ -294,7 +274,7 @@ void QmlOverlay::render()
 {
     if (!mInitialized) return;
 
-    if (!mQmlCtx->makeCurrent(mSurface)) {
+    if (!mBackend->makeCurrent()) {
         qWarning() << "QmlOverlay: failed to make QML context current for render";
         return;
     }
@@ -309,16 +289,18 @@ void QmlOverlay::render()
 
 void QmlOverlay::updateOgreTexture()
 {
-    if (!mInitialized || !mFbo) return;
+    if (!mInitialized || !mBackend) return;
 
-    if (!mQmlCtx->makeCurrent(mSurface)) {
+    if (!mBackend->makeCurrent()) {
         qWarning() << "QmlOverlay: failed to make QML context current for readback";
         return;
     }
 
-    QImage img = mFbo->toImage();
+    // Backends hand back ARGB32 by contract; the conversion below is a guard
+    // against a backend that does not.
+    QImage img = mBackend->readback();
     if (img.isNull()) {
-        qWarning() << "QmlOverlay: FBO readback failed";
+        qWarning() << "QmlOverlay: QML frame readback failed";
         return;
     }
 
@@ -357,36 +339,30 @@ void QmlOverlay::resize(int w, int h)
 
     mWidth = w;
     mHeight = h;
-    // The FBO is about to be recreated (and the QML layout re-laid out), so the
-    // next frame must be drawn no matter what the scene graph requested.
+    // The render target is about to be recreated (and the QML layout re-laid out),
+    // so the next frame must be drawn no matter what the scene graph requested.
     mDirty = true;
 
     if (!mInitialized)
         return;
 
-    // QML side: the FBO the scene graph draws into has to match the new size.
-    if (!mQmlCtx->makeCurrent(mSurface)) {
-        qWarning() << "QmlOverlay: resize failed, QML context not current";
-        return;
+    // QML side: the render target the scene graph draws into has to match the new
+    // size. The backend returns the new target with its device still current.
+    const QQuickRenderTarget target = mBackend->resize(w, h);
+    if (target.isNull()) {
+        qWarning() << "QmlOverlay: resize produced no render target, keeping the old size";
+    } else {
+        // The window still points at the resources the backend just released.
+        mQuickWindow->setRenderTarget(target);
+
+        mQuickWindow->setWidth(w);
+        mQuickWindow->setHeight(h);
+
+        if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject))
+            item->setSize(QSizeF(w, h));
+
+        mBackend->doneCurrent();
     }
-
-    delete mFbo;
-    mFbo = new QOpenGLFramebufferObject(
-        w, h, QOpenGLFramebufferObject::CombinedDepthStencil);
-    if (!mFbo->isValid())
-        qWarning() << "QmlOverlay: resize produced an invalid FBO";
-
-    // The old render target pointed at the FBO we just deleted.
-    mQuickWindow->setRenderTarget(QQuickRenderTarget::fromOpenGLTexture(
-        mFbo->texture(), QSize(w, h)));
-
-    mQuickWindow->setWidth(w);
-    mQuickWindow->setHeight(h);
-
-    if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject))
-        item->setSize(QSizeF(w, h));
-
-    mQmlCtx->doneCurrent();
 
     // Ogre side: a manual texture has no public resize. Grow the persistent
     // texture only if the window is bigger than what is allocated; the panel UV
@@ -397,10 +373,8 @@ void QmlOverlay::resize(int w, int h)
 
 void QmlOverlay::activateOgreContext()
 {
-    Ogre::GLContext* ogreCtx = nullptr;
-    mWindow->getCustomAttribute("GLCONTEXT", &ogreCtx);
-    if (ogreCtx)
-        ogreCtx->setCurrent();
+    if (mBackend)
+        mBackend->activateOgreContext();
 }
 
 static Qt::MouseButton ogreButtonToQt(int button)

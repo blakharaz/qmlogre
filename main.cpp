@@ -85,10 +85,6 @@ int main(int argc, char *argv[]) {
     // Read the configuration before Ogre comes up, so --help does not start the engine.
     const QString uiScaleMode = uiScaleModeFromConfig(app);
 
-    // Qt Quick is driven manually through QQuickRenderControl, so tell the
-    // scene graph which render API we expect before any window is created.
-    QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
-
     QmlApplicationContext ctx("OgreQmlProto");
     ctx.useQtEventLoop(true);
     ctx.initApp();
@@ -109,6 +105,12 @@ int main(int argc, char *argv[]) {
     // Owned here, used by the resize handler, the hit test, the input
     // forwarder and the frame timer - all of which only need a raw pointer.
     auto qmlOverlay = std::make_unique<QmlOverlay>(win);
+    // The Qt Quick scene graph must use the same graphics API as the render system
+    // Ogre actually ended up with (the overlay picks its backend from it). This is
+    // a global setting and it has to be applied before any QQuickWindow exists,
+    // i.e. before initialize() creates one.
+    QQuickWindow::setGraphicsApi(qmlOverlay->graphicsApi());
+
     qmlOverlay->setUiScaleMode(uiScaleMode);
     qmlOverlay->setContextObject("sceneControls", &controls);
     if (!qmlOverlay->initialize("overlay.qml")) {

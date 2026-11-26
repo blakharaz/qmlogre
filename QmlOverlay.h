@@ -1,17 +1,18 @@
 #pragma once
 
+#include "OverlayBackend.h"
+
 #include <QObject>
 #include <QQuickRenderControl>
 #include <QQuickWindow>
 #include <QQuickRenderTarget>
 #include <QQmlEngine>
 #include <QQmlComponent>
-#include <QOpenGLContext>
-#include <QOffscreenSurface>
-#include <QOpenGLFramebufferObject>
 #include <QSize>
 #include <QImage>
 #include <QHash>
+
+#include <memory>
 
 #include <Ogre.h>
 #include <OgreInput.h>
@@ -22,6 +23,11 @@ class QmlOverlay : public QObject
 public:
     QmlOverlay(Ogre::RenderWindow* win);
     ~QmlOverlay();
+
+    /// Graphics API the chosen backend needs, for the global
+    /// QQuickWindow::setGraphicsApi(). Must be applied before initialize() (and
+    /// before any other QQuickWindow exists).
+    QSGRendererInterface::GraphicsApi graphicsApi() const;
 
     bool initialize(const QString& qmlFile);
 
@@ -73,7 +79,8 @@ private:
     /// Set by QQuickRenderControl::renderRequested/sceneChanged.
     void markDirty() { mDirty = true; }
 
-    bool createGlResources();
+    /// Backend create + QQuickRenderControl/QQuickWindow setup around it.
+    bool createQuickResources();
     bool createOgreTexture(int w, int h);
     /// Grows the Ogre texture only when the window exceeds the current allocation.
     /// Normal resizes never touch the texture, so the panel's sampler is never
@@ -99,14 +106,15 @@ private:
     int mTexW = 0;
     int mTexH = 0;
 
-    QOpenGLContext* mQmlCtx = nullptr;
-    QOffscreenSurface* mSurface = nullptr;
+    /// The driver-specific half: Qt-side context/surface/render target, readback,
+    /// and Ogre's own context. Chosen from the render system Ogre actually uses.
+    std::unique_ptr<OverlayBackend> mBackend;
+
     QQuickRenderControl* mRenderControl = nullptr;
     QQuickWindow* mQuickWindow = nullptr;
     QQmlEngine* mQmlEngine = nullptr;
     QQmlComponent* mQmlComponent = nullptr;
     QObject* mRootObject = nullptr;
-    QOpenGLFramebufferObject* mFbo = nullptr;
 
     int mWidth = 0;
     int mHeight = 0;

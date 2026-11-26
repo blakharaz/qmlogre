@@ -228,22 +228,43 @@ uses EGL. Consequences observed:
 - [x] Visual check passed (user, after the §14 click fix): Reset View fires (slow and quick
       clicks), Wireframe toggles, both sliders drag, orbit unaffected.
 
-### 8. Portability seam: `OverlayBackend`  (queued behind 6 and 7; no behaviour change)
-- [ ] `OverlayBackend.h` — the driver-specific contract:
-      `graphicsApi()`, `create(Ogre::RenderWindow*, w, h)`, `resize(w, h)`,
-      `beginRender()`, `renderTarget() -> QQuickRenderTarget`, `readback() -> QImage`,
-      `activateOgreContext()`.
-- [ ] `GlBackend.{h,cpp}` — move out of `QmlOverlay`: `QOpenGLContext`, `QOffscreenSurface`,
+### 8. Portability seam: `OverlayBackend`  (done; no behaviour change)
+- [x] `OverlayBackend.h` — the driver-specific contract: `graphicsApi()`,
+      `create(Ogre::RenderWindow*, w, h)`, `resize(w, h) -> QQuickRenderTarget`,
+      `graphicsDevice()`, `renderTarget()`, `makeCurrent()/doneCurrent()`,
+      `readback() -> QImage`, `activateOgreContext()`.
+      Two deliberate deviations from the original sketch:
+      * `beginRender()` became `makeCurrent()/doneCurrent()`. The scene-graph calls
+        (`beginFrame/polishItems/sync/render/endFrame`) are *not* API-specific — Qt
+        routes them through the device the window was given — so they stay in
+        `QmlOverlay::render()`; the backend only owns the context.
+      * `resize()` returns the new `QQuickRenderTarget` instead of setting it itself:
+        only `QmlOverlay` can call `QQuickWindow::setRenderTarget()`, and the old
+        target must stay referenced by the window until the new one is set.
+      `create()` deliberately leaves its device **current** on success — the render
+      control, `setGraphicsDevice()` and `initialize()` all need it current — and
+      releases it on failure.
+- [x] `GlBackend.{h,cpp}` — moved out of `QmlOverlay`: `QOpenGLContext`, `QOffscreenSurface`,
       `QOpenGLFramebufferObject`, `QQuickGraphicsDevice::fromOpenGLContext`,
       `QQuickRenderTarget::fromOpenGLTexture`, `mFbo->toImage()`, and the
       `getCustomAttribute("GLCONTEXT")` call. `QmlOverlay` keeps engine / window / input /
-      QML / Ogre-texture logic and only calls the backend.
-- [ ] `createOverlayBackend(Ogre::RenderSystem&)` factory keyed on `RenderSystem::getName()`;
-      unknown systems log a warning and fall back to the GL backend.
-- [ ] `main.cpp`: set `QQuickWindow::setGraphicsApi()` from the chosen backend **after** the
-      render system is known but **before** the QML window is created (today it is hard-coded
-      to OpenGL at `main.cpp:80`, before `initApp()`).
-- [ ] Build + smoke run; expected result is pixel-identical to today at 1024x768.
+      QML / Ogre-texture logic (incl. the fixed-size blit target from §3) and only calls
+      the backend. Note: the QML context is created *unshared* — it never shared Ogre's;
+      the two only meet through the CPU readback, which is why `activateOgreContext()`
+      has to exist.
+- [x] `createOverlayBackend(const Ogre::RenderSystem&)` factory (`OverlayBackend.cpp`) keyed
+      on `RenderSystem::getName()`; unknown systems log a warning and fall back to the GL
+      backend. Called once from the `QmlOverlay` constructor — the render system is final
+      by then (`initApp()` ran before the overlay is built). Note: `RenderWindow` has no
+      `getRenderSystem()`; the system comes from `Ogre::Root::getSingletonPtr()`.
+- [x] `main.cpp`: `QQuickWindow::setGraphicsApi(qmlOverlay->graphicsApi())` now runs after
+      `initApp()` (render system known) and before `initialize()` creates the QML window;
+      the hard-coded pre-`initApp()` call is gone. `QmlOverlay::graphicsApi()` exposes it
+      without exposing the backend type.
+- [x] Build + smoke run at 1024x768: clean build, `timeout 6 ./run.sh` exits 124, no
+      backend/QML warnings in the log, and the factory did *not* warn, confirming the
+      restored renderer name `OpenGL 3+ Rendering Subsystem` (`~/.cache/OgreQmlProto/ogre.cfg:1`)
+      matches the factory's name list. No visual change expected or reported.
 
 ### 9. Renderer selection: `--renderer=`
 - [ ] Override `oneTimeConfig()` in `QmlApplicationContext` (virtual, `mRoot` is protected —
@@ -538,13 +559,17 @@ Fix workflow:
 - [x] Re-run probe after the fix: §7b checklist confirmed by the user on real input.
       The §3 resize checklist is still open (needs a resize pass with the current build).
 
-### Reference: what is API-specific today
+### Reference: what is API-specific (now behind `OverlayBackend`)
 | Where | Coupling |
 |---|---|
-| `main.cpp:90` | `QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL)` |
-| `QmlOverlay.cpp:53-111` (`createGlResources`), `:271-293` (`updateOgreTexture`), `:330-340` (`resize`) | `QOpenGLContext`, `QOffscreenSurface`, `QOpenGLFramebufferObject`, `fromOpenGLContext`, `fromOpenGLTexture`, `mFbo->toImage()` |
-| `QmlOverlay.cpp:356-362` (`activateOgreContext`) | `getCustomAttribute("GLCONTEXT")` |
+| `main.cpp` (`initApp()` after, overlay `initialize()` before) | `QQuickWindow::setGraphicsApi(qmlOverlay->graphicsApi())` |
+| `GlBackend.cpp` (`create`/`createFbo`/`resize`/`graphicsDevice`/`renderTarget`/`readback`) | `QOpenGLContext`, `QOffscreenSurface`, `QOpenGLFramebufferObject`, `fromOpenGLContext`, `fromOpenGLTexture`, `mFbo->toImage()` |
+| `GlBackend.cpp` (`activateOgreContext`) | `getCustomAttribute("GLCONTEXT")`, `RenderSystems/GL3Plus/OgreGLContext.h` |
+| `OverlayBackend.cpp` (`createOverlayBackend`) | mapping `RenderSystem::getName()` -> backend |
 | `run.sh` | `QT_QPA_PLATFORM=xcb`, `EGL_PLATFORM=x11`, `QT_XCB_GL_INTEGRATION=xcb_egl` |
+
+`QmlOverlay.cpp` itself has no GL includes left (grep for `QOpenGL\|OgreGLContext` is empty);
+it only calls `OverlayBackend` virtuals plus the render-system-agnostic Ogre calls.
 
 Everything else (`createManual(PF_A8R8G8B8, TU_DYNAMIC_WRITE_ONLY)`, `blitFromMemory`,
 panel material, overlay/panel plumbing) is render-system agnostic — which is why the

@@ -27,6 +27,10 @@ qt_add_executable(${PROJECT_NAME}
     OgreApp.cpp
     QmlOverlay.h
     QmlOverlay.cpp
+    OverlayBackend.h
+    OverlayBackend.cpp
+    GlBackend.h
+    GlBackend.cpp
     SceneControls.h
     SceneControls.cpp
     XcbSyncAck.h
