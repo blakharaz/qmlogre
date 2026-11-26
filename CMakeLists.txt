@@ -1,39 +1,60 @@
 cmake_minimum_required(VERSION 3.16)
 project(OgreQmlProto LANGUAGES CXX)
+
 set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(ENV{PKG_CONFIG_PATH} "/usr/local/ogre/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(OGRE REQUIRED OGRE>=14.5)
-pkg_check_modules(OGRE_BITES REQUIRED OGRE-Bites)
-pkg_check_modules(OGRE_BITESQT REQUIRED OGRE-BitesQt)
-pkg_check_modules(OGRE_RTSS REQUIRED OGRE-RTShaderSystem)
-pkg_check_modules(SDL2 REQUIRED sdl2)
+# IMPORTED_TARGET so the dependency headers are used as SYSTEM includes
+# (Ogre's own headers are not warning-clean).
+pkg_check_modules(OGRE REQUIRED IMPORTED_TARGET OGRE>=14.5)
+pkg_check_modules(OGRE_BITES REQUIRED IMPORTED_TARGET OGRE-Bites)
+pkg_check_modules(OGRE_BITESQT REQUIRED IMPORTED_TARGET OGRE-BitesQt)
+pkg_check_modules(OGRE_RTSS REQUIRED IMPORTED_TARGET OGRE-RTShaderSystem)
+pkg_check_modules(OGRE_OVERLAY REQUIRED IMPORTED_TARGET OGRE-Overlay)
+pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+# X11/Xext/xcb: XcbSyncAck answers the WM's _NET_WM_SYNC_REQUEST (see §14).
+pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11 xext xcb)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Gui Core)
-qt_standard_project_setup(REQUIRES QT6)
+find_package(Qt6 REQUIRED COMPONENTS Gui Core Quick QuickControls2 Qml OpenGL)
+qt_standard_project_setup(REQUIRES 6.8)
 
-add_executable(${PROJECT_NAME}
+qt_add_executable(${PROJECT_NAME}
     main.cpp
     OgreApp.h
     OgreApp.cpp
-)
-
-target_include_directories(${PROJECT_NAME} PRIVATE
-    /usr/include
-    /usr/include/OGRE/RTShaderSystem
-    ${OGRE_BITES_INCLUDE_DIRS}
-    ${OGRE_BITESQT_INCLUDE_DIRS}
+    QmlOverlay.h
+    QmlOverlay.cpp
+    SceneControls.h
+    SceneControls.cpp
+    XcbSyncAck.h
+    XcbSyncAck.cpp
+    overlay.qml
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    ${OGRE_LINK_LIBRARIES}
-    ${OGRE_BITES_LINK_LIBRARIES}
-    ${OGRE_BITESQT_LINK_LIBRARIES}
-    ${OGRE_RTSS_LINK_LIBRARIES}
-    ${SDL2_LINK_LIBRARIES}
-    Qt6::Widgets
+    PkgConfig::OGRE
+    PkgConfig::OGRE_BITES
+    PkgConfig::OGRE_BITESQT
+    PkgConfig::OGRE_RTSS
+    PkgConfig::OGRE_OVERLAY
+    PkgConfig::SDL2
     Qt6::Gui
     Qt6::Core
+    Qt6::Quick
+    Qt6::QuickControls2
+    Qt6::Qml
+    Qt6::OpenGL
+    PkgConfig::X11
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra)
+endif()
+
+qt_add_resources(${PROJECT_NAME} "qml_overlay"
+    PREFIX "/"
+    FILES overlay.qml
 )
