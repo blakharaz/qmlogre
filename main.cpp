@@ -7,6 +7,7 @@
 
 #include <OgreApplicationContextQt.h>
 #include <OgreOverlaySystem.h>
+#include <OgreRoot.h>
 
 #include <functional>
 #include <memory>
@@ -42,6 +43,15 @@ public:
         mResizeHandler = std::move(handler);
     }
 
+    /// Renderer to force instead of restoring/saving the Bites config. A name that
+    /// matches no installed render system makes oneTimeConfig() fail, and main()
+    /// then exits - silently keeping the default would hide the typo.
+    void setRenderer(const QString& name) {
+        mRenderer = name;
+    }
+
+    bool rendererSelectionFailed() const { return mRendererFailed; }
+
     /// The native Qt window Bites created for the first render window.
     QWindow* nativeWindow() const {
         return mWindows.empty() ? nullptr : reinterpret_cast<QWindow*>(mWindows[0].native);
@@ -53,13 +63,79 @@ public:
             mResizeHandler(int(win->getWidth()), int(win->getHeight()));
     }
 
+protected:
+    /// Replaces Bites' restoreConfig()/config-dialog pair when a renderer was
+    /// requested; the pair stays in charge otherwise.
+    bool oneTimeConfig() override
+    {
+        if (mRenderer.isEmpty())
+            return OgreBites::ApplicationContextQt::oneTimeConfig();
+
+        Ogre::RenderSystem* rs = findRenderSystem(mRenderer, mMatches);
+        if (!rs) {
+            if (mMatches.isEmpty())
+                for (const Ogre::RenderSystem* avail : mRoot->getAvailableRenderers())
+                    mMatches << QString::fromStdString(avail->getName());
+
+            qCritical().noquote()
+                << "Unknown renderer" << mRenderer
+                << (mMatches.isEmpty() ? QStringLiteral(".")
+                                       : QStringLiteral(": no render system matched."));
+            for (const QString& candidate : mMatches)
+                qCritical().noquote() << "   " << candidate;
+            mRendererFailed = true;
+            return false;
+        }
+
+        mRoot->setRenderSystem(rs);
+        return true;
+    }
+
+    /// Exact name first, then a case-insensitive substring, so short but unique
+    /// fragments of the Ogre names work (`--renderer=3+`, `--renderer=gl3plus`,
+    /// `--renderer=es 2`). A fragment that matches several systems is *not*
+    /// resolved: `matches` collects the candidates and the caller reports them.
+    Ogre::RenderSystem* findRenderSystem(const QString& requested, QStringList& matches) const
+    {
+        const QString lower = requested.toLower();
+        Ogre::RenderSystem* partial = nullptr;
+        int partialCount = 0;
+
+        for (const Ogre::RenderSystem* rs : mRoot->getAvailableRenderers()) {
+            const QString name = QString::fromStdString(rs->getName());
+            if (name == requested)
+                return const_cast<Ogre::RenderSystem*>(rs);
+            if (name.toLower().contains(lower)) {
+                matches << name;
+                partial = const_cast<Ogre::RenderSystem*>(rs);
+                ++partialCount;
+            }
+        }
+
+        if (partialCount == 1)
+            return partial;
+        matches.clear();
+        return nullptr;
+    }
+
 private:
     std::function<void(int, int)> mResizeHandler;
+    QString mRenderer;
+    QStringList mMatches;
+    bool mRendererFailed = false;
 };
 
-/// Overlay scaling rule: --ui-scale=none|area|width|height, falling back to
-/// the OGREQML_UI_SCALE environment variable. QmlOverlay validates the value.
-static QString uiScaleModeFromConfig(const QCoreApplication& app)
+/// Command line / environment configuration read before Ogre comes up, so that
+/// --help and a bad --renderer value never start the engine.
+struct AppSettings
+{
+    /// Overlay scaling rule: --ui-scale=none|area|width|height. QmlOverlay validates it.
+    QString uiScaleMode;
+    /// Render system name to force instead of the Bites config file (--renderer=).
+    QString renderer;
+};
+
+static AppSettings settingsFromCommandLine(const QCoreApplication& app)
 {
     QCommandLineParser parser;
     parser.setApplicationDescription("Ogre3D 14 + Qt Quick overlay prototype");
@@ -72,25 +148,51 @@ static QString uiScaleModeFromConfig(const QCoreApplication& app)
                        "Can also be set with OGREQML_UI_SCALE."),
         QStringLiteral("mode"));
     parser.addOption(scaleOption);
+
+    QCommandLineOption rendererOption(
+        QStringLiteral("renderer"),
+        QStringLiteral("Render system to use: exact Ogre name, or a fragment that "
+                       "matches exactly one (\"3+\", \"gl3plus\"). Default: whatever "
+                       "ogre.cfg remembers.\n"
+                       "Can also be set with OGREQML_RENDERER."),
+        QStringLiteral("name"));
+    parser.addOption(rendererOption);
+
     parser.process(app);
 
-    if (parser.isSet(scaleOption))
-        return parser.value(scaleOption);
-    return qEnvironmentVariable("OGREQML_UI_SCALE", "none");
+    AppSettings settings;
+    settings.uiScaleMode = parser.isSet(scaleOption)
+                               ? parser.value(scaleOption)
+                               : qEnvironmentVariable("OGREQML_UI_SCALE", "none");
+    settings.renderer = parser.isSet(rendererOption)
+                            ? parser.value(rendererOption)
+                            : qEnvironmentVariable("OGREQML_RENDERER");
+    return settings;
 }
 
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
 
     // Read the configuration before Ogre comes up, so --help does not start the engine.
-    const QString uiScaleMode = uiScaleModeFromConfig(app);
+    const AppSettings settings = settingsFromCommandLine(app);
 
     QmlApplicationContext ctx("OgreQmlProto");
     ctx.useQtEventLoop(true);
+    if (!settings.renderer.isEmpty())
+        ctx.setRenderer(settings.renderer);
     ctx.initApp();
+    if (ctx.rendererSelectionFailed())
+        return 1;
 
     auto* win = ctx.getRenderWindow();
     auto* root = ctx.getRoot();
+
+    // What we asked for, and what Ogre actually ended up with - the overlay backend
+    // is chosen from the latter, so it is worth having in the log.
+    if (!settings.renderer.isEmpty())
+        qInfo().noquote() << "Requested renderer" << settings.renderer;
+    qInfo().noquote() << "Using render system"
+                      << QString::fromStdString(root->getRenderSystem()->getName());
 
     auto scene = setupScene(root, win);
 
@@ -111,7 +213,7 @@ int main(int argc, char *argv[]) {
     // i.e. before initialize() creates one.
     QQuickWindow::setGraphicsApi(qmlOverlay->graphicsApi());
 
-    qmlOverlay->setUiScaleMode(uiScaleMode);
+    qmlOverlay->setUiScaleMode(settings.uiScaleMode);
     qmlOverlay->setContextObject("sceneControls", &controls);
     if (!qmlOverlay->initialize("overlay.qml")) {
         qWarning() << "Failed to initialize QML overlay, continuing without it";

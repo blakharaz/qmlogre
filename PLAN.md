@@ -10,17 +10,19 @@ deliberate exceptions left in §14: the first-drag window-resize stall (shelved)
 §7 "direct texture sharing instead of readback" stretch (not started, ask first).
 Steps 8-12 are the portability track:
 supporting other Ogre render systems and other platforms. 8 and 9 are cheap and belong to the
-hardening pass in spirit; 10-12 need external work (a second installed render system, an Ogre
-rebuild, or an upstream Wayland fix) and are optional *for the prototype*. Step 13 is the reuse
-track: packaging the result as a reusable component. The component must support the major
-renderer/platform combinations, so its support matrix (in step 13) decides which portability
-steps are required rather than optional — it depends on 6, 7, 8 at minimum, on 9 and 10 for
-its "supported" tier, and on parts of 11/12 for its experimental tier.
+hardening pass in spirit (**both done**); 10-12 need external work (a second installed render
+system, an Ogre rebuild, or an upstream Wayland fix) and are optional *for the prototype*.
+Step 13 is the reuse track: packaging the result as a reusable component. The component must
+support the major renderer/platform combinations, so its support matrix (in step 13) decides
+which portability steps are required rather than optional — it depends on 6, 7, 8 at minimum,
+on 9 and 10 for its "supported" tier, and on parts of 11/12 for its experimental tier.
 
 ## Baseline / commands
 
 - Configure + build: `cmake -S . -B build && cmake --build build -j`
 - Run: `./run.sh` (do not launch the binary directly, see below)
+- Options: `--ui-scale=none|area|width|height` (`OGREQML_UI_SCALE`),
+  `--renderer=<name or unique fragment>` (`OGREQML_RENDERER`); the flag wins over the env var.
 - Smoke run (does not block forever): `timeout 5s ./run.sh`
 - A timeout exit code of `124` means "still running when killed" (good); `134`/`139` mean
   abort/segfault (bad).
@@ -266,26 +268,46 @@ uses EGL. Consequences observed:
       restored renderer name `OpenGL 3+ Rendering Subsystem` (`~/.cache/OgreQmlProto/ogre.cfg:1`)
       matches the factory's name list. No visual change expected or reported.
 
-### 9. Renderer selection: `--renderer=`
-- [ ] Override `oneTimeConfig()` in `QmlApplicationContext` (virtual, `mRoot` is protected —
+### 9. Renderer selection: `--renderer=`  (done)
+- [x] Override `oneTimeConfig()` in `QmlApplicationContext` (virtual, `mRoot` is protected —
       `OgreApplicationContextBase.h:176/302`, base impl at `:209`): when a name is requested,
-      `mRoot->setRenderSystem(mRoot->getRenderSystemByName(name))`; otherwise keep Bites'
-      `restoreConfig()`/config-dialog path.
-- [ ] A name that does not resolve must print the available renderers and fail — not fall back
-      silently.
-- [ ] Also read `OGREQML_RENDERER`; flag wins over env (same pattern as `--ui-scale`).
-- [ ] Log the active system at startup (`rs->getName()` / `getFriendlyName()`).
-- [ ] Beware the persisted choice: `~/.cache/OgreQmlProto/ogre.cfg` contains
-      `Render System=OpenGL 3+ Rendering Subsystem`, which is why no config dialog appears.
-- [ ] Smoke test: GL3Plus, legacy GL, and a bogus name.
+      it resolves to an installed render system and calls `mRoot->setRenderSystem(rs)`;
+      otherwise Bites' `restoreConfig()`/config-dialog path stays in charge unchanged.
+      Resolution is exact name first, then a **unique** case-insensitive fragment, so
+      `--renderer=3+` / `--renderer=gl3plus` / `--renderer=es 2` work. A fragment that matches
+      several systems (`--renderer=gl`) is treated like an unknown name, not resolved by
+      "first match".
+- [x] A name that does not resolve prints every available render system and exits 1
+      (`oneTimeConfig()` returns false → `initApp()` stops before `setup()`, `main` returns
+      after `ctx.initApp()`; nothing is rendered or created).
+- [x] Also reads `OGREQML_RENDERER`; flag wins over env (same pattern as `--ui-scale`).
+      Parsing moved into one `settingsFromCommandLine()` / `AppSettings` pair.
+- [x] Logs the requested name and the active one at startup (`Requested renderer …`,
+      `Using render system …`).
+- [x] Persisted choice: `~/.cache/OgreQmlProto/ogre.cfg` still contains
+      `Render System=OpenGL 3+ Rendering Subsystem` and is why no config dialog appears.
+      **Finding:** the flag is a per-run override only. Bites writes `ogre.cfg` from
+      `closeApp()`, which this app never calls (it owns the teardown in `main`), so running
+      with `--renderer="OpenGL Rendering Subsystem"` leaves `ogre.cfg` untouched — verified
+      after the legacy run below. If teardown ever switches to `closeApp()`, `saveConfig()`
+      will start persisting the override and that has to be revisited.
+- [x] Smoke tests: default (GL3+ from cfg) → 124; `--renderer=3+` → 124 with
+      `Using render system OpenGL 3+ Rendering Subsystem`; legacy GL (exact name, and via
+      `OGREQML_RENDERER`) → 124; `--renderer=nope` and `--renderer=gl` → exit 1 with the
+      three render systems listed; env+flag together → flag wins.
 
 ### 10. First real second renderer: legacy `RenderSystem_GL`
 - Facts: `RenderSystem_GL`, `RenderSystem_GL3Plus`, `RenderSystem_GLES2` are all installed
   (`/usr/local/ogre/share/OGRE/plugins.cfg:9-11`). `GLCONTEXT` is provided by **GLSupport**,
   so all three expose it; the readback path only uses `TextureManager::createManual` +
   `HardwarePixelBuffer::blitFromMemory`, which every render system implements.
-- [ ] Run with legacy GL and record what breaks (fixed pipeline / `Fixed Pipeline Enabled`,
-      panel material state, sRGB and mipmap handling differ).
+- [x] Run with legacy GL and record what breaks: it starts, creates the window, and the overlay
+      backend finds its `GLCONTEXT` (no `GlBackend:`/`QmlOverlay:` warnings, `timeout 8 ./run.sh
+      --renderer="OpenGL Rendering Subsystem"` exits 124). Both render systems declare
+      `Ogre::GLContext` from structurally identical headers (`setCurrent()` is the first virtual),
+      which is why the cast in `GlBackend::activateOgreContext()` works for both. Still to check
+      (needs the user's eyes, not logs): the overlay's panel material under the fixed pipeline —
+      sRGB/mipmap/filtering differences and whether the texture updates at all.
 - [ ] GLES2 is *not* a desktop option in 14.5: its windowing backends are EAGL/Android only
       (`RenderSystems/GLES2/src/{EAGL,GLSLES}`), and it has no `GLCONTEXT` on X11.
 - [ ] For each failure decide: support it, or document it as a limitation.
