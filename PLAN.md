@@ -9,9 +9,9 @@ Steps 1-7 (plus 7b and the §14 bug hunt) are the hardening pass — **complete*
 deliberate exceptions left in §14: the first-drag window-resize stall (shelved) and the
 §7 "direct texture sharing instead of readback" stretch (not started, ask first).
 Steps 8-12 are the portability track:
-supporting other Ogre render systems and other platforms. 8 and 9 are cheap and belong to the
-hardening pass in spirit (**both done**); 10-12 need external work (a second installed render
-system, an Ogre rebuild, or an upstream Wayland fix) and are optional *for the prototype*.
+supporting other Ogre render systems and other platforms. 8-10 are cheap and done; 11-12 need
+external work (an Ogre rebuild, or an upstream Wayland fix) and are optional *for the
+prototype*.
 Step 13 is the reuse track: packaging the result as a reusable component. The component must
 support the major renderer/platform combinations, so its support matrix (in step 13) decides
 which portability steps are required rather than optional — it depends on 6, 7, 8 at minimum,
@@ -309,7 +309,7 @@ uses EGL. Consequences observed:
       Video Mode is not honoured any more - which was already effectively true, since this app
       never calls `closeApp()`/`saveConfig()` and nothing writes that value.
 
-### 10. First real second renderer: legacy `RenderSystem_GL`
+### 10. First real second renderer: legacy `RenderSystem_GL`  (done)
 - Facts: `RenderSystem_GL`, `RenderSystem_GL3Plus`, `RenderSystem_GLES2` are all installed
   (`/usr/local/ogre/share/OGRE/plugins.cfg:9-11`). `GLCONTEXT` is provided by **GLSupport**,
   so all three expose it; the readback path only uses `TextureManager::createManual` +
@@ -317,13 +317,29 @@ uses EGL. Consequences observed:
 - [x] Run with legacy GL and record what breaks: it starts, creates the window, and the overlay
       backend finds its `GLCONTEXT` (no `GlBackend:`/`QmlOverlay:` warnings, `timeout 8 ./run.sh
       --renderer="OpenGL Rendering Subsystem"` exits 124). Both render systems declare
-      `Ogre::GLContext` from structurally identical headers (`setCurrent()` is the first virtual),
-      which is why the cast in `GlBackend::activateOgreContext()` works for both. Still to check
-      (needs the user's eyes, not logs): the overlay's panel material under the fixed pipeline —
-      sRGB/mipmap/filtering differences and whether the texture updates at all.
-- [ ] GLES2 is *not* a desktop option in 14.5: its windowing backends are EAGL/Android only
-      (`RenderSystems/GLES2/src/{EAGL,GLSLES}`), and it has no `GLCONTEXT` on X11.
-- [ ] For each failure decide: support it, or document it as a limitation.
+      `Ogre::GLContext` from structurally identical headers (`setCurrent()` is the first virtual,
+      both use `_OgreGLExport`), which is why the cast in `GlBackend::activateOgreContext()`
+      works for both. The only real breakage was the initial window size (320x200, the legacy
+      GL *default* "Video Mode", because forcing a renderer bypassed `restoreConfig()`); fixed
+      in §9. Caveats that remain by design: the fixed pipeline is on (`Fixed Pipeline
+      Enabled=Yes`) and `sRGB Gamma Conversion` defaults to off, but the panel material and the
+      readback upload do not depend on either.
+- [x] User visual check on legacy GL: overlay, text, buttons, sliders, orbit and resize all
+      behave like the GL3+ run ("looks good"); after the window-size fix both start at 1024x768.
+- [x] GLES2 is *not* a desktop option in 14.5: its windowing backends are EAGL/Android only
+      (`RenderSystems/GLES2/src/{EAGL,GLSLES}`), so it cannot create a window - and therefore a
+      `GLCONTEXT` - on X11. `overlayUnsupportedReason()` (OverlayBackend.cpp) now rejects it in
+      `QmlApplicationContext::oneTimeConfig()`, i.e. before `setup()`, with
+      `Render system OpenGL ES 2.x Rendering Subsystem is not supported: its windowing backends
+      are EAGL/Android only, so it cannot create a window on X11; use the GL3+ or legacy GL
+      render system` and exit 1 (verified: no `_createRenderWindow` line). This is a desktop
+      judgement; §12 has to revisit it per platform.
+- [x] Decisions: **GL3+** = required tier (unchanged); **legacy GL** = supported, with the
+      caveats above and the note that `GlBackend` reuses the GL3Plus `Ogre::GLContext` header
+      (identical class, same export macro) - the component (§13) should give each render system
+      its own backend or a generic context accessor instead of relying on that; **GLES2 on
+      desktop** = unsupported, loud startup error; no other render systems are installed, so
+      there is nothing else to classify yet.
 
 ### 11. Vulkan render system (optional; needs an Ogre rebuild)
 - Facts: the RS is in the source tree but off (`OGRE_BUILD_RENDERSYSTEM_VULKAN` defaults
@@ -373,7 +389,7 @@ uses EGL. Consequences observed:
   | **Required** (must pass, tested in every smoke run) | Ogre GL3Plus + Qt `xcb`, readback path | today's path; steps 1-8 |
   | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12) | required for a 1.0 component |
   | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | Wayland (blocked by the Ogre EGL-Wayland init crash), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (needs the §7-stretch per-API texture path) | track per item, not release-blocking |
-  | **Unsupported** | GLES2 on desktop (no X11 windowing/`GLCONTEXT`, step 10) | detect at startup and abort with a clear message |
+  | **Unsupported** | GLES2 on desktop (no X11 windowing, step 10) | implemented: `overlayUnsupportedReason()` → clear startup error |
   - [ ] The `OverlayBackend` factory from step 8 becomes the component's **public extension
         point**: a new renderer/platform is a new backend class + a factory key, never a change
         inside the core. Header and contract documented in the component.

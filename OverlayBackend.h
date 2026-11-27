@@ -4,6 +4,7 @@
 #include <QQuickGraphicsDevice>
 #include <QQuickRenderTarget>
 #include <QSGRendererInterface>
+#include <QString>
 
 #include <memory>
 
@@ -73,3 +74,10 @@ public:
 /// (`RenderSystem::getName()`, i.e. after config restore / dialog). Unknown names
 /// warn and fall back to the GL backend, the only one implemented so far.
 std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem);
+
+/// Empty when the overlay is expected to work with this render system, otherwise a
+/// human-readable reason why it cannot. Currently only the desktop GLES2 case: its
+/// windowing backends are EAGL/Android only, so it cannot create a window (and
+/// therefore a GLCONTEXT) on X11 at all (PLAN.md §10). This is a desktop-only
+/// judgement - §12 revisits it per platform.
+QString overlayUnsupportedReason(const Ogre::RenderSystem& renderSystem);

@@ -21,3 +21,17 @@ std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& r
 
     return std::make_unique<GlBackend>();
 }
+
+QString overlayUnsupportedReason(const Ogre::RenderSystem& renderSystem)
+{
+    const Ogre::String name = renderSystem.getName();
+
+    // GLES2 only has EAGL/Android windowing backends in Ogre 14, so on desktop it
+    // cannot create a render window (and with it a GLCONTEXT) at all - both halves
+    // of the overlay need one (PLAN.md §10).
+    if (name == "OpenGL ES 2.x Rendering Subsystem")
+        return QStringLiteral("its windowing backends are EAGL/Android only, so it cannot "
+                              "create a window on X11; use the GL3+ or legacy GL render system");
+
+    return {};
+}
