@@ -229,6 +229,10 @@ uses EGL. Consequences observed:
       clamped to 180.
 - [x] Visual check passed (user, after the §14 click fix): Reset View fires (slow and quick
       clicks), Wireframe toggles, both sliders drag, orbit unaffected.
+- [x] The wireframe CheckBox label was too dark (user report): its text came from the style's
+      `palette.buttonText`, a dark desktop theme colour, which is unreadable on the 60%-black
+      panel. A CheckBox has no `color` property, so `overlay.qml` now replaces its
+      `contentItem` with an explicitly white `Text` and keeps the style's own indicator.
 
 ### 8. Portability seam: `OverlayBackend`  (done; no behaviour change)
 - [x] `OverlayBackend.h` — the driver-specific contract: `graphicsApi()`,
@@ -295,6 +299,15 @@ uses EGL. Consequences observed:
       `Using render system OpenGL 3+ Rendering Subsystem`; legacy GL (exact name, and via
       `OGREQML_RENDERER`) → 124; `--renderer=nope` and `--renderer=gl` → exit 1 with the
       three render systems listed; env+flag together → flag wins.
+- [x] **Window size no longer follows the render system** (user report: legacy GL "starts in a
+      very small window"). Bites sizes the first window from the render system's "Video Mode"
+      config option; forcing a renderer bypasses `restoreConfig()`, so legacy GL used its
+      *default* 320x200 (GL3+ defaults to 1024x768, which is why only legacy looked broken).
+      `QmlApplicationContext::createWindow()` now substitutes the QML design size
+      (`kInitialWidth/Height = 1024x768`) when Bites asks for size 0x0. Both renderers verified
+      at 1024x768 in the `_createRenderWindow` log line. Note this also means `ogre.cfg`'s
+      Video Mode is not honoured any more - which was already effectively true, since this app
+      never calls `closeApp()`/`saveConfig()` and nothing writes that value.
 
 ### 10. First real second renderer: legacy `RenderSystem_GL`
 - Facts: `RenderSystem_GL`, `RenderSystem_GL3Plus`, `RenderSystem_GLES2` are all installed

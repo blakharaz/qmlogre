@@ -40,6 +40,13 @@ private:
     QmlOverlay* mOverlay;
 };
 
+/// Initial window size. The QML layout is designed for this size (see
+/// QmlOverlay's kDesignWidth/kDesignHeight). It must not come from the render
+/// system's "Video Mode" default: that differs per system (legacy GL defaults to
+/// 320x200, GL3+ to 1024x768), so the window would change size with --renderer.
+static constexpr uint32_t kInitialWidth = 1024;
+static constexpr uint32_t kInitialHeight = 768;
+
 /// Bites does not tell applications about window geometry changes, so we catch
 /// them here and hand the new size to the QML overlay and its Ogre panel.
 class QmlApplicationContext : public OgreBites::ApplicationContextQt
@@ -73,8 +80,19 @@ public:
         return mWindows.empty() ? nullptr : reinterpret_cast<QWindow*>(mWindows[0].native); // NOSONAR
     }
 
-    void windowResized(Ogre::RenderWindow* win) override
+    /// The app owns its initial window size (the QML design size); see
+    /// kInitialWidth. Bites would otherwise use the render system's "Video Mode".
+    OgreBites::NativeWindowPair createWindow(const Ogre::String& name, uint32_t w = 0, uint32_t h = 0,
+                                             Ogre::NameValuePairList miscParams = Ogre::NameValuePairList()) override
     {
+        if (w == 0 && h == 0) {
+            w = kInitialWidth;
+            h = kInitialHeight;
+        }
+        return OgreBites::ApplicationContextQt::createWindow(name, w, h, std::move(miscParams));
+    }
+
+    void windowResized(Ogre::RenderWindow* win) override {
         OgreBites::ApplicationContextQt::windowResized(win);
         if (mResizeHandler && win)
             mResizeHandler(int(win->getWidth()), int(win->getHeight()));

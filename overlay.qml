@@ -161,11 +161,24 @@ Rectangle {
             }
 
             CheckBox {
+                id: wireframeCheck
                 text: "Wireframe"
                 objectName: "wireframeCheck"
                 checked: root.scene.wireframe
                 font.pixelSize: 12 * root.uiScale
                 onToggled: root.scene.wireframe = checked
+                // The style's default label colour is its palette's buttonText,
+                // which is dark on this light desktop theme and therefore almost
+                // invisible on our 60%-black panel. Unlike the Text items above,
+                // a CheckBox label cannot just set `color`, so replace the
+                // content item and keep the style's own indicator.
+                contentItem: Text {
+                    text: wireframeCheck.text
+                    color: "white"
+                    font: wireframeCheck.font
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: wireframeCheck.indicator.width + wireframeCheck.spacing
+                }
             }
         }
     }
