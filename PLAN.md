@@ -499,6 +499,21 @@ uses EGL. Consequences observed:
   it would force a Qt-linked shared object on every consumer. The Bites application context is
   where resize, input and the render loop already meet — that is the natural host. A plugin is
   still the right mechanism for one narrow piece: a custom `OverlayElement` factory.
+- First slice, done: **media scoping**. Bites' `locateResources()` parses the installed
+  `resources.cfg` - every sample's media - and `loadResources()` then parses every sample
+  material script: 111 script parses and 39 error lines before the first frame (29
+  `ScriptCompiler`, 5 GLSLang/RTSS failures), all from media this app never draws.
+  `declareSceneResources()` / `loadSceneResources()` (`OgreApp`) replace both overrides:
+  Ogre's own `Main` + `RTShaderLib` in `OgreInternal`, `models` + `materials/textures` in
+  `General`, and `materials/scripts/Ogre.material` parsed explicitly - the one script
+  `ogrehead.mesh` needs (`Ogre/Skin`, `Ogre/Eyes`, `Ogre/Earring`, `Ogre/Tusks`). The point is
+  that `materials/scripts` is deliberately *not* a resource location: the group scan is what
+  pulls in the sample materials. Measured on the Vulkan RS: 667 -> 431 log lines, 39 -> 0
+  errors, 111 -> 6 parses, 77 -> 51 CPU ticks 4 s after launch (~0.26 s less startup work);
+  `ogrehead.mesh` and `GreenSkin.jpg` still load. GL3+, legacy GL
+  (`--renderer='OpenGL Rendering Subsystem'`) and `--windowing=sdl` all log 0 errors.
+  Scene media stays app-side - a component cannot know a consumer's assets - so the component
+  only has to document the pattern.
 - Support requirement: the component must work on the major renderer/platform combinations,
   not just today's GL3Plus + xcb. Tiers (this promotes steps 9/10 from "optional" to required
   for the component, and gives 11/12 a defined role):

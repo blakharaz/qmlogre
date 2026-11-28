@@ -218,6 +218,20 @@ protected:
         return true;
     }
 
+    /// Media scoping. Bites reads the installed resources.cfg, whose "General" group
+    /// points at every sample's media; that also means parsing every sample material
+    /// script, most of which need sample setup this app does not have. The scene
+    /// declares its own media instead (see declareSceneResources).
+    void locateResources() override
+    {
+        declareSceneResources(Base::getDefaultMediaDir());
+    }
+
+    void loadResources() override
+    {
+        loadSceneResources(Base::getDefaultMediaDir());
+    }
+
     /// Exact name first, then a case-insensitive substring, so short but unique
     /// fragments of the Ogre names work (`--renderer=3+`, `--renderer=gl3plus`,
     /// `--renderer=es 2`). A fragment that matches several systems is *not*

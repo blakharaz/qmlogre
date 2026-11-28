@@ -1,6 +1,8 @@
 #include "OgreApp.h"
 #include <RTShaderSystem/OgreRTShaderSystem.h>
 
+#include <fstream>
+
 Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
 {
     Scene s;
@@ -47,6 +49,47 @@ Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
     s.camera->setAutoAspectRatio(true);
 
     return s;
+}
+
+void declareSceneResources(const Ogre::String& mediaDir)
+{
+    Ogre::ResourceGroupManager& rgm = Ogre::ResourceGroupManager::getSingleton();
+
+    // Ogre's own media: the render systems load their support shaders from Main, the
+    // RTSS its libraries from RTShaderLib. Terrain is skipped, this app has none.
+    rgm.addResourceLocation(mediaDir + "/Main", "FileSystem", Ogre::RGN_INTERNAL);
+    rgm.addResourceLocation(mediaDir + "/RTShaderLib", "FileSystem", Ogre::RGN_INTERNAL);
+
+    // What setupScene() draws: ogrehead.mesh, and the textures of the one material
+    // script it needs (GreenSkin.jpg, spheremap.png, tusk.jpg).
+    rgm.addResourceLocation(mediaDir + "/models", "FileSystem", Ogre::RGN_DEFAULT);
+    rgm.addResourceLocation(mediaDir + "/materials/textures", "FileSystem", Ogre::RGN_DEFAULT);
+
+    // materials/scripts is deliberately *not* a location: a group that contains it
+    // is parsed file by file, and the installed tree is full of sample materials
+    // that reference media (and shader features) this app does not have. The
+    // Vulkan render system reported 29 ScriptCompiler errors and 5 GLSLang
+    // failures from them alone; the one script we want is loaded explicitly below.
+}
+
+void loadSceneResources(const Ogre::String& mediaDir)
+{
+    const Ogre::String script = mediaDir + "/materials/scripts/Ogre.material";
+
+    std::ifstream* file = new std::ifstream(script);
+    if (file->is_open()) {
+        // Named "Ogre.material" so script errors point at the file, not the path.
+        Ogre::DataStreamPtr stream(new Ogre::FileStreamDataStream("Ogre.material", file));
+        Ogre::MaterialManager::getSingleton().parseScript(stream, Ogre::RGN_DEFAULT);
+    } else {
+        delete file;
+        // Not fatal: the entity then falls back to untextured passes, and the mesh
+        // lookup reports the same broken media directory if that is the cause.
+        Ogre::LogManager::getSingleton().logError(
+            "Media script " + script + " not found - ogrehead.mesh will be untextured");
+    }
+
+    Ogre::ResourceGroupManager::getSingleton().initialiseAllResourceGroups();
 }
 
 void createOverlayMaterial(const Ogre::String& matName, const Ogre::TexturePtr& tex)
