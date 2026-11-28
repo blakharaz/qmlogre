@@ -640,7 +640,12 @@ uses EGL. Consequences observed:
         resolved, auto material bound to the generated QML texture. Scratch-harness note: Qt's
         qInfo/qWarning output is block-buffered on a redirected stderr and vanishes under
         kill-on-timeout, so consumer harness checks need unbuffered `fprintf(stderr)` — the
-        "missing log lines" that looked like a stall were just buffering.
+        "missing log lines" that looked like a stall were just buffering. The user's first visual
+        pass caught a doc bug: the README snippet had `left 0.5 top 0.5 width 0.5 height 0.5` on
+        one line, and the tokenizer reads a whole line as one property - `left` gets 0.5, the rest
+        is silently dropped (no script error), leaving the element at its default `1x1` (element
+        log: l=0.5 t=0 w=1 h=1 - so the corner copy looked like a second full-screen copy). One
+        property per line measures l=0.5 t=0.5 w=0.5 h=0.5; README fixed and warns about it.
   - [x] `SceneControls` stays app-side (it knows the scene); only the `setContextObject`
         channel moves into the component.
 - [x] CMake: build as a separate `ogreqml` target (static library first, shared later if
