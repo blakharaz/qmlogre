@@ -45,10 +45,13 @@ add_library(ogreqml ${OGREQML_LINKAGE}
     ogreqml/include/QmlOverlayApplication.h
     ogreqml/include/QmlOverlayHost.h
     ogreqml/include/QmlOverlayPanel.h
+    ogreqml/include/QmlPanelOverlayElement.h
     ogreqml/include/QmlRenderTarget.h
     ogreqml/src/QmlOverlayApplication.cpp
     ogreqml/src/QmlOverlayHost.cpp
     ogreqml/src/QmlOverlayPanel.cpp
+    ogreqml/src/QmlPanelMaterial.cpp
+    ogreqml/src/QmlPanelOverlayElement.cpp
     ogreqml/src/QmlRenderTarget.cpp
     ogreqml/src/OverlayBackend.cpp
     ogreqml/src/QtGlBackend.h

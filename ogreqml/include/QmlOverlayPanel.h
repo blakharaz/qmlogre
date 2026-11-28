@@ -34,9 +34,6 @@ public:
     Ogre::PanelOverlayElement* panel() const { return mPanel; }
 
 private:
-    /// Unlit, alpha-blended, clamped single-texture material used by the panel.
-    static void createMaterial(const Ogre::String& name, const Ogre::TexturePtr& tex);
-
     Ogre::Overlay* mOverlay = nullptr;
     Ogre::PanelOverlayElement* mPanel = nullptr;
 };

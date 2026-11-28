@@ -80,6 +80,39 @@ deliberately knows nothing about scenes, so a QML file that uses such a name mus
 being absent (check `typeof name === "object"` before using it): that is what lets the same QML
 run in a minimal application that registers nothing.
 
+### A panel declared in `.overlay` XML
+
+The programmatic path (`QmlOverlayPanel`, used internally by `QmlOverlayHost`) is not the only way
+to draw the QML texture. `QmlPanelOverlayElement` is a proper overlay element type - `QmlPanel` -
+that `.overlay` scripts can declare like the built-in panels:
+
+```
+overlay MyQmlHud
+{
+    overlay_element HudPanel QmlPanel
+    {
+        metrics_mode relative
+        left 0.5 top 0.5 width 0.5 height 0.5   // any geometry, not just full-screen
+        target hud                               // name of a registered QmlRenderTarget
+    }
+}
+```
+
+Two registrations connect the XML to a render target, both plain calls (the component is a library,
+not a loadable plugin, so there is no `Plugin::install()` - this is its equivalent):
+
+```cpp
+QmlPanelOverlayElement::installFactory();                    // after OverlaySystem exists,
+                                                             // before scripts using QmlPanel parse
+QmlPanelOverlayElement::registerTarget("hud", app.overlay()); // name any QmlRenderTarget
+```
+
+The element resolves `target` by name on every update and never owns the target - the registry
+holds `QPointer`s, so the script may be parsed before the target exists, and a panel whose target
+was destroyed just stops drawing. With no `material` in the XML it builds its own unlit alpha
+material; with one, the QML texture is bound to that material's first texture unit (the script
+cannot name the texture - its name is generated at runtime).
+
 ## Support matrix
 
 | Tier | Configuration | Environment / caveats |

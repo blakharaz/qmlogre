@@ -617,11 +617,30 @@ uses EGL. Consequences observed:
         the overlay-system render-queue listener on every scene manager (the 2b bug becomes the
         component's job, not the app's), and runs the frame timer with the step-7 dirty flag.
         Hooks: `addContextObject()`, `setUiScaleMode()`.
-  - [ ] Optional `QmlPanelOverlayElement : Ogre::OverlayElement` + `OverlayElementFactory`, so
+  - [x] Optional `QmlPanelOverlayElement : Ogre::OverlayElement` + `OverlayElementFactory`, so
         panels can be declared in `.overlay` XML like built-in elements; optionally shipped as
         an `Ogre::Plugin` that only registers the factory (keeps the plugin Qt-free? no — it
         registers an element backed by the Qt core, so this stays an optional extra, static
         first).
+        Done as the static form: `QmlPanelOverlayElement` (type name `QmlPanel`) +
+        `QmlPanelOverlayElementFactory`, registered explicitly through
+        `QmlPanelOverlayElement::installFactory()` — the component is a library, so that call is
+        the `Plugin::install()` equivalent, and no loadable `.so` was made. XML reaches a target by
+        name: `registerTarget(name, target)` into a registry of `QPointer`s, and the element
+        re-resolves its `target` parameter every `_update()` — scripts may parse before the target
+        exists, and a destroyed target makes the panel stop drawing instead of dangling. UV region,
+        auto material and the sampler-rebinding rule now live in one place
+        (`QmlPanelMaterial.{h,cpp}`) shared with `QmlOverlayPanel`.
+        Measured: demo smoke unchanged after the refactor (Qt+GL3+ 325 lines / 0 errors, exit 124);
+        the external consumer, extended with a `QmlPanel` element (`hud.overlay`, relative 0.5
+        panel bottom-right, `target hud`) and rebuilt against the installed static package: exit
+        124, log 504 lines including `OverlayElementFactory for type QmlPanel registered.` and no
+        new errors (same 7 pre-existing media errors), and an unbuffered check 2 s in logged
+        `el=yes material=HudPanelXml_QmlPanelMat texture=QmlOverlay_1` — element created, target
+        resolved, auto material bound to the generated QML texture. Scratch-harness note: Qt's
+        qInfo/qWarning output is block-buffered on a redirected stderr and vanishes under
+        kill-on-timeout, so consumer harness checks need unbuffered `fprintf(stderr)` — the
+        "missing log lines" that looked like a stall were just buffering.
   - [x] `SceneControls` stays app-side (it knows the scene); only the `setContextObject`
         channel moves into the component.
 - [x] CMake: build as a separate `ogreqml` target (static library first, shared later if
@@ -667,8 +686,9 @@ uses EGL. Consequences observed:
       a slider not orbiting the camera, resize keeping text pixel-exact with the §14 first-drag
       stall absent, SDL close quitting. So the §3/§14 resize results hold after the extraction,
       and the §14 stall stays shelved without having come back.
- - Still open in 13: only the optional
-   `QmlPanelOverlayElement` + `OverlayElementFactory` (and the plugin that would register it).
+ - Still open in 13: nothing — the optional overlay element landed above; the loadable-plugin
+   form was deliberately skipped (the factory registration call does what `Plugin::install()`
+   would, without a second ABI surface).
 - Non-goals here: QML module / qmldir packaging, dynamic plugin ABI, docs beyond a README.
 
 ### General rule: visual checks are the user's
