@@ -92,11 +92,18 @@ overlay MyQmlHud
     overlay_element HudPanel QmlPanel
     {
         metrics_mode relative
-        left 0.5 top 0.5 width 0.5 height 0.5   // any geometry, not just full-screen
+        left 0.5
+        top 0.5
+        width 0.5
+        height 0.5                               // any geometry, not just full-screen
         target hud                               // name of a registered QmlRenderTarget
     }
 }
 ```
+
+One property per line: the script tokenizer reads a whole line as one property, so
+`left 0.5 top 0.5` parses as `left = 0.5` and silently drops the rest (measured - it leaves the
+element at its default full-width `1x1`).
 
 Two registrations connect the XML to a render target, both plain calls (the component is a library,
 not a loadable plugin, so there is no `Plugin::install()` - this is its equivalent):
