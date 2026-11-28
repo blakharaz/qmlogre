@@ -380,9 +380,16 @@ uses EGL. Consequences observed:
       10 s run, no `QmlOverlay:` warnings). Resize is therefore tracked in §14 only.
 - [x] `[VulkanWindow] presentMode` / `[VulkanWindow::swapBuffers] swapchain suboptimal or out
       fo date` are Ogre's own logging, not errors: the swapchain is created and then recreated
-      once at startup because the surface size does not match the requested one, and again on
-      every resize (`windowMovedOrResized` -> recreate). Measured: 2 `presentMode` + 1
-      `suboptimal` in a 6 s run with no resize. Benign; left as-is (the typo is Ogre's).
+      once at startup because the surface size does not match the requested one, and once per
+      resize (measured: `presentMode` 2 -> 3 -> 4 -> 5 across three resizes, `suboptimal` 0-1
+      per resize - it depends on whether the old size is presented once more). Not per frame.
+      Silenced app-side rather than by patching Ogre: a `LogListener` (`SwapchainLogFilter` in
+      `main.cpp`) drops exactly those two messages at `LML_NORMAL`, installed from
+      `oneTimeConfig()` (Root's log exists by then, no window yet). Vulkan's real failures are
+      `logError`/`LML_CRITICAL`, so they are untouched, as is everything else: verified with
+      resizes 1024x768 -> 1200x800 -> 900x700 (applied, confirmed via X geometry): 0 swapchain
+      lines, 23 normal Ogre lines and 39 error lines still present. GL3+ and the SDL host
+      unchanged (22 normal / 7 error lines on the GL run).
 - [ ] **Ask before starting** the Qt-Vulkan half: `QQuickRenderTarget::fromVulkanImage` and
       `QQuickGraphicsDevice::{fromPhysicalDevice, fromDeviceObjects}` exist in Qt 6.12, but
       `QQuickVulkanRenderControl` is *not* in the installed private headers, so driving

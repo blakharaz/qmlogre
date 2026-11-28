@@ -7,6 +7,7 @@
 
 #include <OgreApplicationContext.h>
 #include <OgreApplicationContextQt.h>
+#include <OgreLogManager.h>
 #include <OgreOverlaySystem.h>
 #include <OgreRoot.h>
 
@@ -44,6 +45,48 @@ public:
 private:
     QmlOverlay* mOverlay;
 };
+
+namespace {
+
+/// Ogre's Vulkan window logs its present mode every time the swapchain is
+/// recreated, and sometimes a "swapchain suboptimal" line when present reports the
+/// old size. Both are the normal consequence of a resize, but they fire once per
+/// resize step, so dragging the window fills the console with them. Drop exactly
+/// those two messages at LML_NORMAL: the render system's real failures are logged
+/// at LML_CRITICAL and stay visible, as does everything else.
+class SwapchainLogFilter final : public Ogre::LogListener
+{
+public:
+    void messageLogged(const Ogre::String& message, Ogre::LogMessageLevel level,
+                       bool, const Ogre::String&, bool& skipThisMessage) override
+    {
+        if (level != Ogre::LML_NORMAL)
+            return;
+        if (message.find("] presentMode = ") != Ogre::String::npos
+            || message.find("] swapchain suboptimal or out fo date") != Ogre::String::npos)
+            skipThisMessage = true;
+    }
+};
+
+} // namespace
+
+/// Registers the filter on Ogre's default (console + ogre.log) log. Called from
+/// oneTimeConfig(), i.e. after Root created the log and before any window exists,
+/// so the first swapchain line is already covered.
+static void installSwapchainLogFilter()
+{
+    // Leaked on purpose: the listener has to outlive Ogre's log, which outlives main().
+    static auto* filter = new SwapchainLogFilter;
+    static bool installed = false;
+    if (installed)
+        return;
+    if (Ogre::LogManager* logs = Ogre::LogManager::getSingletonPtr()) {
+        if (Ogre::Log* log = logs->getDefaultLog()) {
+            log->addListener(filter);
+            installed = true;
+        }
+    }
+}
 
 /// Initial window size. The QML layout is designed for this size (see
 /// QmlOverlay's kDesignWidth/kDesignHeight). It must not come from the render
@@ -141,6 +184,8 @@ protected:
     /// requested; the pair stays in charge otherwise.
     bool oneTimeConfig() override
     {
+        installSwapchainLogFilter();
+
         if (mRenderer.isEmpty())
         {
             if (!Base::oneTimeConfig())
