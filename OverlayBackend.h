@@ -66,13 +66,14 @@ public:
 
     /// Makes the *Ogre* render window's context current. Required before touching
     /// an Ogre texture from application code (`blitFromMemory`), since that context
-    /// is not shared with the Qt-side one.
+    /// is not shared with the Qt-side one. Render systems without a per-thread
+    /// context (Vulkan) have nothing to activate and use the call to release ours.
     virtual void activateOgreContext() = 0;
 };
 
 /// Chooses the backend for the render system Ogre actually ended up using
 /// (`RenderSystem::getName()`, i.e. after config restore / dialog). Unknown names
-/// warn and fall back to the GL backend, the only one implemented so far.
+/// warn and fall back to the GL backend.
 std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem);
 
 /// Empty when the overlay is expected to work with this render system, otherwise a

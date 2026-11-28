@@ -29,8 +29,12 @@ qt_add_executable(${PROJECT_NAME}
     QmlOverlay.cpp
     OverlayBackend.h
     OverlayBackend.cpp
+    QtGlBackend.h
+    QtGlBackend.cpp
     GlBackend.h
     GlBackend.cpp
+    VulkanBackend.h
+    VulkanBackend.cpp
     SceneControls.h
     SceneControls.cpp
     XcbSyncAck.h

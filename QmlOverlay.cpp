@@ -114,12 +114,14 @@ bool QmlOverlay::createOgreTexture(int w, int h)
         qCritical() << "Failed to create Ogre texture for QML overlay";
         return false;
     }
-    // Force the GL texture to exist now, so a later material rebind samples this
-    // object instead of a stale, not-yet-allocated one.
+    // Force the GPU texture to exist now, so a later material rebind samples this
+    // object instead of a stale, not-yet-allocated one. The destination box has to
+    // match the 1x1 source: Vulkan's blitFromMemory rejects a scaling blit, which
+    // the single-argument overload would ask for (GL silently stretched it).
     {
         static Ogre::uint32 blank = 0;
         Ogre::PixelBox box(1, 1, 1, Ogre::PF_A8R8G8B8, &blank);
-        mTexture->getBuffer()->blitFromMemory(box);
+        mTexture->getBuffer()->blitFromMemory(box, Ogre::Box(0, 0, 1, 1));
     }
 
     return true;

@@ -1,5 +1,6 @@
 #include "OverlayBackend.h"
 #include "GlBackend.h"
+#include "VulkanBackend.h"
 
 #include <OgreRenderSystem.h>
 
@@ -8,15 +9,20 @@
 
 std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem)
 {
-    // Both OpenGL subsystems give us an OpenGL context to share with; whether the
-    // fixed pipeline is in play (legacy GL) only concerns what Ogre draws, not the
-    // Qt Quick side. What §10 still has to confirm is that the GL3Plus context
-    // attribute used by GlBackend::activateOgreContext() exists there too.
-    if (const Ogre::String name = renderSystem.getName();
-        name != "OpenGL 3+ Rendering Subsystem" && name != "OpenGL Rendering Subsystem")
-    {
-        qWarning() << "QmlOverlay: no backend known for render system" << QString::fromStdString(name)
-                   << "- assuming OpenGL";
+    const Ogre::String name = renderSystem.getName();
+
+    // The render system name is the factory key: a new renderer means a new backend
+    // class here, never a branch inside an existing one (PLAN.md §8/§13).
+    if (name == "Vulkan Rendering Subsystem")
+        return std::make_unique<VulkanBackend>();
+
+    // Both OpenGL subsystems give us an OpenGL context to activate before writing to
+    // an Ogre texture; whether the fixed pipeline is in play (legacy GL) only concerns
+    // what Ogre draws, not the Qt Quick side.
+    if (name != "OpenGL 3+ Rendering Subsystem"
+        && name != "OpenGL Rendering Subsystem") {
+        qWarning() << "QmlOverlay: no backend known for render system"
+                   << QString::fromStdString(name) << "- assuming OpenGL";
     }
 
     return std::make_unique<GlBackend>();
@@ -24,10 +30,12 @@ std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& r
 
 QString overlayUnsupportedReason(const Ogre::RenderSystem& renderSystem)
 {
+    const Ogre::String name = renderSystem.getName();
+
     // GLES2 only has EAGL/Android windowing backends in Ogre 14, so on desktop it
     // cannot create a render window (and with it a GLCONTEXT) at all - both halves
     // of the overlay need one (PLAN.md §10).
-    if (const Ogre::String name = renderSystem.getName(); name == "OpenGL ES 2.x Rendering Subsystem")
+    if (name == "OpenGL ES 2.x Rendering Subsystem")
         return QStringLiteral("its windowing backends are EAGL/Android only, so it cannot "
                               "create a window on X11; use the GL3+ or legacy GL render system");
 

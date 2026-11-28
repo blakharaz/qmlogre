@@ -1,0 +1,140 @@
+#include "QtGlBackend.h"
+
+#include <QDebug>
+
+QtGlBackend::~QtGlBackend()
+{
+    // The FBO holds GL handles of our context, so destroy it while that context
+    // is still around and current.
+    if (mCtx && mSurface)
+        mCtx->makeCurrent(mSurface);
+
+    delete mFbo;
+    delete mSurface;
+    delete mCtx;
+}
+
+bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
+{
+    mWin = win;
+
+    QSurfaceFormat format;
+    format.setDepthBufferSize(24);
+    format.setStencilBufferSize(8);
+
+    mCtx = new QOpenGLContext;
+    mCtx->setFormat(format);
+    if (!mCtx->create()) {
+        qCritical() << "QtGlBackend: failed to create QOpenGLContext for QML";
+        return false;
+    }
+
+    mSurface = new QOffscreenSurface;
+    // Use the format the context actually got, not the requested one.
+    mSurface->setFormat(mCtx->format());
+    mSurface->create();
+    if (!mSurface->isValid()) {
+        qCritical() << "QtGlBackend: failed to create offscreen surface for QML";
+        return false;
+    }
+
+    if (!mCtx->makeCurrent(mSurface)) {
+        qCritical() << "QtGlBackend: failed to make the QML context current";
+        return false;
+    }
+
+    if (!createFbo(w, h)) {
+        mCtx->doneCurrent();
+        return false;
+    }
+
+    // Intentionally left current: QmlOverlay creates the render control and sets
+    // the graphics device next, which needs it (see OverlayBackend::create()).
+    return true;
+}
+
+bool QtGlBackend::createFbo(int w, int h)
+{
+    delete mFbo;
+    mFbo = new QOpenGLFramebufferObject(
+        w, h,
+        QOpenGLFramebufferObject::CombinedDepthStencil);
+
+    // Kept (and deleted by the destructor) even when invalid: it is created with
+    // our context current, so only the context can release it safely.
+    if (!mFbo->isValid()) {
+        qCritical() << "QtGlBackend: FBO" << w << "x" << h << "is not valid";
+        return false;
+    }
+
+    mWidth = w;
+    mHeight = h;
+    return true;
+}
+
+QQuickRenderTarget QtGlBackend::resize(int w, int h)
+{
+    if (!mCtx || !mSurface) {
+        qWarning() << "QtGlBackend: resize before create()";
+        return QQuickRenderTarget();
+    }
+
+    if (!mCtx->makeCurrent(mSurface)) {
+        qWarning() << "QtGlBackend: resize failed, QML context not current";
+        return QQuickRenderTarget();
+    }
+
+    if (!createFbo(w, h)) {
+        mCtx->doneCurrent();
+        return QQuickRenderTarget();
+    }
+
+    // Left current: the caller sets the new render target on the Quick window
+    // before releasing the context.
+    return renderTarget();
+}
+
+QQuickGraphicsDevice QtGlBackend::graphicsDevice() const
+{
+    // Hand our context to the scene graph instead of letting QRhi create a private
+    // one. Required for QQuickRenderTarget::fromOpenGLTexture.
+    return QQuickGraphicsDevice::fromOpenGLContext(mCtx);
+}
+
+QQuickRenderTarget QtGlBackend::renderTarget() const
+{
+    if (!mFbo)
+        return QQuickRenderTarget();
+
+    return QQuickRenderTarget::fromOpenGLTexture(mFbo->texture(), QSize(mWidth, mHeight));
+}
+
+bool QtGlBackend::makeCurrent()
+{
+    if (!mCtx || !mSurface)
+        return false;
+    return mCtx->makeCurrent(mSurface);
+}
+
+void QtGlBackend::doneCurrent()
+{
+    if (mCtx)
+        mCtx->doneCurrent();
+}
+
+QImage QtGlBackend::readback()
+{
+    if (!mFbo)
+        return QImage();
+
+    QImage img = mFbo->toImage();
+    if (img.isNull()) {
+        qWarning() << "QtGlBackend: FBO readback failed";
+        return img;
+    }
+
+    if (img.format() != QImage::Format_ARGB32)
+        img = img.convertToFormat(QImage::Format_ARGB32);
+
+    return img;
+}
