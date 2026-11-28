@@ -396,9 +396,10 @@ uses EGL. Consequences observed:
       path are untouched (`sdlwin=` is the only extra miscParam); resize arrives as
       `SDL_WINDOWEVENT_RESIZED` → `windowResized()`; input arrives through SDL's queue and
       is pumped by `ctx.pollEvents()` from the frame timer (the Qt host is pumped by Qt);
-      closing the SDL window does **not** stop the run: Bites ignores
-      `SDL_WINDOWEVENT_CLOSE`, and SDL only posts `SDL_QUIT` once the last window is
-      *destroyed*, which Bites never does - so no end is ever queued (fix tracked below).
+      closing the SDL window works through the close-request watch of the fix below:
+      Bites ignores `SDL_WINDOWEVENT_CLOSE`, and SDL only posts `SDL_QUIT` once the last
+      window is *destroyed*, which Bites never does - so the watch
+      (`SDL_AddEventWatch` → queued `QCoreApplication::quit`) is what ends the run.
       Signal handling (measured under Xvfb): the SDL host turns `SIGTERM` into `SDL_QUIT`,
       the frame timer notices it through `Root::endRenderingQueued()` and the run exits 0
       through the ordered teardown - `timeout(1)` no longer has to escalate to SIGKILL -
@@ -412,6 +413,8 @@ uses EGL. Consequences observed:
       `Using render system ... with SDL windowing` and no `QmlOverlay:` warnings, i.e. sync,
       readback and the texture upload all worked. Whether the panel is actually on screen and
       clickable there is a visual judgement - checklist sent to the user.
+      Verified visually by the user: panel, controls, resize and the close button all
+      behave on the SDL host (the two bugs below were found and fixed in that pass).
 - [x] Two SDL-only bugs the first visual check found, both fixed:
       **first frame at "half size"** - the panel's UV was only ever set by the resize
       handler, while the Ogre texture is allocated for the whole *screen*
