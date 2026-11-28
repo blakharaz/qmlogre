@@ -59,6 +59,11 @@ public:
         return mInitialized;
     }
 
+    /// The overlay's current pixel size - the window size it renders and lays the
+    /// QML out at. Valid after initialize(); follows resize().
+    int width() const { return mWidth; }
+    int height() const { return mHeight; }
+
     /// Look up a QML item by its objectName (used to wire controls from C++).
     QQuickItem* itemByName(const QString& objectName) const;
 

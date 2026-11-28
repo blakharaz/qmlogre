@@ -395,6 +395,21 @@ uses EGL. Consequences observed:
       `Using render system ... with SDL windowing` and no `QmlOverlay:` warnings, i.e. sync,
       readback and the texture upload all worked. Whether the panel is actually on screen and
       clickable there is a visual judgement - checklist sent to the user.
+- [x] Two SDL-only bugs the first visual check found, both fixed:
+      **first frame at "half size"** - the panel's UV was only ever set by the resize
+      handler, while the Ogre texture is allocated for the whole *screen*
+      (`QmlOverlay::initialize`), so the initial (0,0)-(1,1) UV squeezed a screen-sized
+      texture into the window (1024x768 on a 1920x1080 screen = 53% - read as "half").
+      The Qt host hides this because Qt delivers a resize event while its window is
+      created; SDL sends none. `setupQmlOverlay()` now takes the overlay size and calls
+      `resizeQmlOverlay()` once, so the window-sized region is mapped from frame one.
+      **the window's X button did nothing** - Bites ignores `SDL_WINDOWEVENT_CLOSE`, and
+      SDL only posts `SDL_QUIT` after the last window is *destroyed*, which Bites never
+      does. An `SDL_AddEventWatch` in the SDL host now turns the close request into a
+      queued `QCoreApplication::quit` (verified by sending a synthetic
+      `WM_DELETE_WINDOW`: clean exit 0, no leftovers).
+      Also confirmed: the first drag-resize stall from §14 does **not** happen on the SDL
+      host (no `_NET_WM_SYNC_REQUEST` involvement) - that workaround is Qt-host-only.
 - [x] Startup guards replace the crash paths: with `--windowing=qt` any Qt platform plugin
       but `xcb` is rejected before `initApp()` (this Ogre build only has X11 windowing, and
       eglfs/linuxfb/vkkhrdisplay have no window to share with it). Verified: `wayland`,

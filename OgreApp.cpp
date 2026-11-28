@@ -71,7 +71,7 @@ void createOverlayMaterial(const Ogre::String& matName, const Ogre::TexturePtr& 
     tu->setTextureAddressingMode(Ogre::TextureUnitState::TAM_CLAMP);
 }
 
-QmlOverlayStage setupQmlOverlay(const Ogre::TexturePtr& tex)
+QmlOverlayStage setupQmlOverlay(const Ogre::TexturePtr& tex, int winW, int winH)
 {
     Ogre::OverlayManager& om = Ogre::OverlayManager::getSingleton();
 
@@ -100,6 +100,14 @@ QmlOverlayStage setupQmlOverlay(const Ogre::TexturePtr& tex)
 
     stage.overlay->add2D(stage.panel);
     stage.overlay->show();
+
+    // A fresh panel maps the whole texture, but the texture is allocated for the
+    // whole screen, not for the window (QmlOverlay::initialize): map only the
+    // window-sized region now, otherwise the first frame shows the UI shrunk into
+    // the panel until some resize event fixes the UV. The Qt host happens to get
+    // a resize event while its window is created; SDL does not, which is where
+    // this showed up as "rendered at half size until the first resize".
+    resizeQmlOverlay(stage, tex, winW, winH);
 
     return stage;
 }

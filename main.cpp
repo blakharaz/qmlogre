@@ -10,6 +10,8 @@
 #include <OgreOverlaySystem.h>
 #include <OgreRoot.h>
 
+#include <SDL.h>
+
 #include <functional>
 #include <memory>
 #include <optional>
@@ -407,7 +409,7 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
     QmlOverlayStage stage;
     if (overlay->isInitialized())
     {
-        stage = setupQmlOverlay(overlay->getOgreTexture());
+        stage = setupQmlOverlay(overlay->getOgreTexture(), overlay->width(), overlay->height());
     }
 
     ctx.setResizeHandler(
@@ -438,6 +440,20 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
     {
         syncAck.emplace(static_cast<unsigned>(ctx.nativeWindow()->winId()));
         app.installNativeEventFilter(&*syncAck);
+    }
+    else
+    {
+        // Bites ignores SDL_WINDOWEVENT_CLOSE, and SDL only posts SDL_QUIT once the
+        // last window is *destroyed* - which never happens here, so the window's
+        // close button would do nothing at all. Treat the WM's close request as
+        // "quit the app". The watch runs on this thread inside ctx.pollEvents().
+        SDL_AddEventWatch(
+            [](void*, SDL_Event* e) -> int {
+                if (e->type == SDL_WINDOWEVENT && e->window.event == SDL_WINDOWEVENT_CLOSE)
+                    QMetaObject::invokeMethod(QCoreApplication::instance(), &QCoreApplication::quit, Qt::QueuedConnection);
+                return 0;
+            },
+            nullptr);
     }
 
     QTimer renderTimer;
