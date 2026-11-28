@@ -77,7 +77,13 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
         return false;
 
     // _NET_WM_SYNC_REQUEST: data32[0] = _NET_WM_SYNC_REQUEST atom,
-    // data32[1..2] = requested counter value (64-bit, big-endian halves).
+    // data32[1] = timestamp, data32[2..3] = requested counter value (lo, hi) -
+    // the same layout QXcbWindow reads (`m_syncValue.lo = data32[2]`).
+    // The value must be written *exactly*: KWin's SyncAlarmX11Filter acks only if
+    // the alarm's counter_value equals what it sent, so a value polluted by the
+    // timestamp fires the alarm but is rejected, and commits stay blocked until
+    // KWin's 10 s timeout disables sync for the window (the "first drag stalls,
+    // second works" bug).
     if (static const xcb_atom_t syncReqAtom =
             []
         {
@@ -87,6 +93,8 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
         !syncReqAtom || cm->data.data32[0] != static_cast<uint32_t>(syncReqAtom))
         return false;
 
+    // Set once by Qt when the window is created (QXcbWindow::create) and never
+    // changed afterwards, so reading it on the first request is enough.
     if (!mCounter)
         mCounter = readSyncCounterXid(x11Display(), mWinId);
     if (!mCounter)
@@ -95,13 +103,10 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
         return false;
     }
 
-    const long long quantum = (static_cast<long long>(static_cast<unsigned int>(cm->data.data32[1])) << 32) |
-                              static_cast<unsigned int>(cm->data.data32[2]);
-
     Display* dpy = x11Display();
     XSyncValue val;
-    val.hi = static_cast<int>(static_cast<unsigned int>(quantum >> 32));
-    val.lo = static_cast<unsigned int>(quantum & 0xffffffffu);
+    val.lo = static_cast<int>(static_cast<unsigned int>(cm->data.data32[2]));
+    val.hi = static_cast<int>(static_cast<unsigned int>(cm->data.data32[3]));
     XSyncSetCounter(dpy, static_cast<XSyncCounter>(mCounter), val);
     XFlush(dpy);
 

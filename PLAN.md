@@ -641,27 +641,32 @@ Fix workflow:
       — safe here because XWayland composites the surface atomically. Always on.
       (The raw-XCB tracer that produced this evidence was removed with the other
       probes; see the cleanup note below.)
-      **Status: root cause identified, fix drafted, shelved on request.**
-      The ack demonstrably fires, but the *value* it wrote was wrong:
-      `XcbSyncAck::nativeEventFilter()` built the 64-bit counter value from
-      `data32[1]` (the **timestamp**) and `data32[2]` (the low word), ignoring
-      `data32[3]`. KWin sends `data32[1] = time, data32[2] = lo, data32[3] = hi`
+      **Status: fixed, verified mechanically (2026-11-28); real drag-resize is the
+      remaining visual check.** The first theory ("the ack never fires") was wrong:
+      the ack fired, with the wrong *value*. `_NET_WM_SYNC_REQUEST` carries
+      `data32[1] = timestamp`, `data32[2] = value.lo`, `data32[3] = value.hi`
       (`X11Window::sendClientMessage` in kwin `src/x11window.cpp`; Qt reads the same
-      layout in `QXcbWindow`). So the counter jumped to `(timestamp << 32) | lo`
-      instead of 1 — far past KWin's alarm, and *negative* once the X server time
-      passes 2^31 ms. KWin creates the alarm with `CA_ValueType=Relative`,
-      `CA_TestType=PositiveTransition`, value/delta 1, so a non-crossing (or
-      one-shot) jump never fires it: KWin waits out its 10 s timeout and then sets
-      `m_syncRequest.enabled = false` (`ackSyncTimeout`), which is exactly why the
-      *second* drag works. 13 s silence in the trace = 10 s timeout + slack.
-      Drafted fix (reverted, not applied): `val.lo = data32[2]; val.hi = data32[3];`
-      in `XcbSyncAck.cpp`. Verification without a physical drag: create our own
-      counter + alarm the way KWin does, send the ClientMessage, and wait for the
-      `XSyncAlarmNotify` — the app's filter has to make it fire. User asked to
-      postpone; revisit when the resize track is picked up again.
-      Related, same host: the §11 Vulkan run shows this exact stall, because it
-      defaults to the Qt host. It is **not** renderer-specific —
-      `--renderer=vulkan --windowing=sdl` runs fine (no sync negotiation on SDL).
+      layout in `QXcbWindow`), but the filter built the 64-bit value from
+      `data32[1]` (the timestamp) and `data32[2]`, ignoring `data32[3]` - so it
+      wrote `(timestamp << 32) | lo` instead of 1. Such a jump *does* fire the
+      alarm (measured: 0 -> `(ts<<32)|1` triggers a relative positive-transition
+      alarm), but `SyncAlarmX11Filter::event()` acks only if
+      `alarmEvent->counter_value` equals `syncRequest.value` **exactly**, so KWin
+      rejected every ack, kept `setAllowCommits(false)`, and timed out after 10 s
+      (`ackSyncTimeout` -> `m_syncRequest.enabled = false`) - which is why the
+      second drag works. 13 s silence in the trace = 10 s timeout + slack.
+      Fix: `val.lo = data32[2]; val.hi = data32[3];`.
+      Verification without a physical drag (`/tmp/syncprobe.c`, not in the tree):
+      create a counter, set `_NET_WM_SYNC_REQUEST_COUNTER`, create the alarm exactly
+      as KWin does (Relative / PositiveTransition, value 1 delta 1), send the
+      ClientMessage with a real timestamp, then apply KWin's exact-match test to the
+      `XSyncAlarmNotify`. Before: `counter_value=(12692852,1)` -> REJECT. After:
+      `(0,1)`, `(0,2)`, `(0,3)` for three sequential requests -> ACK every time
+      (alarm auto-rearm included).
+      Related, same host: the §11 Vulkan run showed this exact stall, because it
+      defaults to the Qt host. It is **not** renderer-specific -
+      `--renderer=vulkan --windowing=sdl` runs fine (no sync negotiation on SDL),
+      and the fix is host-level, so both renderers benefit.
 - [x] Temporary probe code **removed** (render/resize/dump/autoprobe harness,
       QML probe markers, `[stage]`/`[tex]`/`[qmlgeom]`/`[resize]` logs,
       `OGREQML_AUTOPROBE`/`DUMPFRAMES`/`DUMPQML`/`PROBE_SIZES`). The input trace
