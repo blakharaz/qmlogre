@@ -30,7 +30,7 @@ void loadSceneResources(const Ogre::String& mediaDir);
 
 /// The Ogre side of the QML overlay: a full-screen panel drawing the QML texture.
 /// `winW`/`winH` are the overlay's pixel size: the texture itself is allocated for
-/// the whole screen (see QmlOverlay::initialize), so the panel has to start out
+/// the whole screen (see QmlRenderTarget::initialize), so the panel has to start out
 /// mapping only the window-sized top-left region of it.
 struct QmlOverlayStage
 {

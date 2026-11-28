@@ -48,7 +48,7 @@ bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
         return false;
     }
 
-    // Intentionally left current: QmlOverlay creates the render control and sets
+    // Intentionally left current: QmlRenderTarget creates the render control and sets
     // the graphics device next, which needs it (see OverlayBackend::create()).
     return true;
 }

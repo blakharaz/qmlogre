@@ -145,7 +145,7 @@ QmlOverlayStage setupQmlOverlay(const Ogre::TexturePtr& tex, int winW, int winH)
     stage.overlay->show();
 
     // A fresh panel maps the whole texture, but the texture is allocated for the
-    // whole screen, not for the window (QmlOverlay::initialize): map only the
+    // whole screen, not for the window (QmlRenderTarget::initialize): map only the
     // window-sized region now, otherwise the first frame shows the UI shrunk into
     // the panel until some resize event fixes the UV. The Qt host happens to get
     // a resize event while its window is created; SDL does not, which is where

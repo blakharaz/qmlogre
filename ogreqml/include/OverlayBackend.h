@@ -19,7 +19,7 @@ namespace Ogre
 ///
 /// The cut follows the "Reference: what is API-specific today" list in PLAN.md -
 /// a Qt-side context/device/render-target for the scene graph, a readback of the
-/// rendered frame, and Ogre's own context. Everything else in `QmlOverlay`
+/// rendered frame, and Ogre's own context. Everything else in `QmlRenderTarget`
 /// (QQuickRenderControl, the QML engine, input forwarding, the Ogre manual texture
 /// and the panel UV) is render-system agnostic and stays there.
 ///

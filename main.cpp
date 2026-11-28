@@ -19,14 +19,14 @@
 #include <type_traits>
 
 #include "OgreApp.h"
-#include "QmlOverlay.h"
+#include "QmlRenderTarget.h"
 #include "SceneControls.h"
 #include "XcbSyncAck.h"
 
 class QmlInputForwarder : public OgreBites::InputListener
 {
 public:
-    explicit QmlInputForwarder(QmlOverlay* overlay) : mOverlay(overlay)
+    explicit QmlInputForwarder(QmlRenderTarget* overlay) : mOverlay(overlay)
     {
     }
     bool mousePressed(const OgreBites::MouseButtonEvent& evt) override
@@ -43,7 +43,7 @@ public:
     }
 
 private:
-    QmlOverlay* mOverlay;
+    QmlRenderTarget* mOverlay;
 };
 
 namespace {
@@ -89,7 +89,7 @@ static void installSwapchainLogFilter()
 }
 
 /// Initial window size. The QML layout is designed for this size (see
-/// QmlOverlay's kDesignWidth/kDesignHeight). It must not come from the render
+/// QmlRenderTarget's kDesignWidth/kDesignHeight). It must not come from the render
 /// system's "Video Mode" default: that differs per system (legacy GL defaults to
 /// 320x200, GL3+ to 1024x768), so the window would change size with --renderer.
 static constexpr uint32_t kInitialWidth = 1024;
@@ -279,7 +279,7 @@ using QmlApplicationContextSdl = QmlApplicationContextT<OgreBites::ApplicationCo
 /// --help and a bad --renderer/--windowing value never start the engine.
 struct AppSettings
 {
-    /// Overlay scaling rule: --ui-scale=none|area|width|height. QmlOverlay validates it.
+    /// Overlay scaling rule: --ui-scale=none|area|width|height. QmlRenderTarget validates it.
     QString uiScaleMode;
     /// Render system name to force instead of the Bites config file (--renderer=).
     QString renderer;
@@ -450,7 +450,7 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
 
     // Owned here, used by the resize handler, the hit test, the input
     // forwarder and the frame timer - all of which only need a raw pointer.
-    auto qmlOverlay = std::make_unique<QmlOverlay>(win);
+    auto qmlOverlay = std::make_unique<QmlRenderTarget>(win);
     // The Qt Quick scene graph must use the same graphics API as the render system
     // Ogre actually ended up with (the overlay picks its backend from it). This is
     // a global setting and it has to be applied before any QQuickWindow exists,
@@ -463,7 +463,7 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
     {
         qWarning() << "Failed to initialize QML overlay, continuing without it";
     }
-    QmlOverlay* overlay = qmlOverlay.get();
+    QmlRenderTarget* overlay = qmlOverlay.get();
 
     QmlOverlayStage stage;
     if (overlay->isInitialized())

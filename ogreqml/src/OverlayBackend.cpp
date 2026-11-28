@@ -21,7 +21,7 @@ std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& r
     // what Ogre draws, not the Qt Quick side.
     if (name != "OpenGL 3+ Rendering Subsystem"
         && name != "OpenGL Rendering Subsystem") {
-        qWarning() << "QmlOverlay: no backend known for render system"
+        qWarning() << "QmlRenderTarget: no backend known for render system"
                    << QString::fromStdString(name) << "- assuming OpenGL";
     }
 

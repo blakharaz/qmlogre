@@ -21,41 +21,65 @@ pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11 xext xcb)
 find_package(Qt6 REQUIRED COMPONENTS Gui Core Quick QuickControls2 Qml OpenGL)
 qt_standard_project_setup(REQUIRES 6.8)
 
+# ---------------------------------------------------------------------------
+# ogreqml: the reusable part (PLAN.md §13) - QML overlay render target, the
+# OverlayBackend seam (the public extension point) and the Bites host that wires
+# them into a render loop. The demo application below is its consumer.
+# ---------------------------------------------------------------------------
+add_library(ogreqml STATIC
+    ogreqml/include/OverlayBackend.h
+    ogreqml/include/QmlRenderTarget.h
+    ogreqml/src/QmlRenderTarget.cpp
+    ogreqml/src/OverlayBackend.cpp
+    ogreqml/src/QtGlBackend.h
+    ogreqml/src/QtGlBackend.cpp
+    ogreqml/src/GlBackend.h
+    ogreqml/src/GlBackend.cpp
+    ogreqml/src/VulkanBackend.h
+    ogreqml/src/VulkanBackend.cpp
+    ogreqml/include/XcbSyncAck.h
+    ogreqml/src/XcbSyncAck.cpp
+)
+
+target_include_directories(ogreqml
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/src
+)
+
+target_link_libraries(ogreqml PUBLIC
+    PkgConfig::OGRE
+    PkgConfig::OGRE_BITES
+    PkgConfig::OGRE_BITESQT
+    PkgConfig::OGRE_OVERLAY
+    PkgConfig::SDL2
+    PkgConfig::X11
+    Qt6::Gui
+    Qt6::Core
+    Qt6::Quick
+    Qt6::Qml
+    Qt6::OpenGL
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(ogreqml PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# The prototype application: scene + QML UI, built on ogreqml.
+# ---------------------------------------------------------------------------
 qt_add_executable(${PROJECT_NAME}
     main.cpp
     OgreApp.h
     OgreApp.cpp
-    QmlOverlay.h
-    QmlOverlay.cpp
-    OverlayBackend.h
-    OverlayBackend.cpp
-    QtGlBackend.h
-    QtGlBackend.cpp
-    GlBackend.h
-    GlBackend.cpp
-    VulkanBackend.h
-    VulkanBackend.cpp
     SceneControls.h
     SceneControls.cpp
-    XcbSyncAck.h
-    XcbSyncAck.cpp
     overlay.qml
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    PkgConfig::OGRE
-    PkgConfig::OGRE_BITES
-    PkgConfig::OGRE_BITESQT
+    ogreqml
     PkgConfig::OGRE_RTSS
-    PkgConfig::OGRE_OVERLAY
-    PkgConfig::SDL2
-    Qt6::Gui
-    Qt6::Core
-    Qt6::Quick
     Qt6::QuickControls2
-    Qt6::Qml
-    Qt6::OpenGL
-    PkgConfig::X11
 )
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

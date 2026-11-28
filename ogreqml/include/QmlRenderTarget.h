@@ -17,12 +17,12 @@
 #include <Ogre.h>
 #include <OgreInput.h>
 
-class QmlOverlay : public QObject
+class QmlRenderTarget : public QObject
 {
     Q_OBJECT
 public:
-    explicit QmlOverlay(Ogre::RenderWindow* win);
-    ~QmlOverlay() override;
+    explicit QmlRenderTarget(Ogre::RenderWindow* win);
+    ~QmlRenderTarget() override;
 
     /// Graphics API the chosen backend needs, for the global
     /// QQuickWindow::setGraphicsApi(). Must be applied before initialize() (and
