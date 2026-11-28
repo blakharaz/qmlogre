@@ -28,7 +28,13 @@ qt_standard_project_setup(REQUIRES 6.8)
 # ---------------------------------------------------------------------------
 add_library(ogreqml STATIC
     ogreqml/include/OverlayBackend.h
+    ogreqml/include/QmlOverlayApplication.h
+    ogreqml/include/QmlOverlayHost.h
+    ogreqml/include/QmlOverlayPanel.h
     ogreqml/include/QmlRenderTarget.h
+    ogreqml/src/QmlOverlayApplication.cpp
+    ogreqml/src/QmlOverlayHost.cpp
+    ogreqml/src/QmlOverlayPanel.cpp
     ogreqml/src/QmlRenderTarget.cpp
     ogreqml/src/OverlayBackend.cpp
     ogreqml/src/QtGlBackend.h
@@ -37,7 +43,7 @@ add_library(ogreqml STATIC
     ogreqml/src/GlBackend.cpp
     ogreqml/src/VulkanBackend.h
     ogreqml/src/VulkanBackend.cpp
-    ogreqml/include/XcbSyncAck.h
+    ogreqml/src/XcbSyncAck.h
     ogreqml/src/XcbSyncAck.cpp
 )
 
@@ -50,6 +56,9 @@ target_link_libraries(ogreqml PUBLIC
     PkgConfig::OGRE
     PkgConfig::OGRE_BITES
     PkgConfig::OGRE_BITESQT
+    # Bites' ApplicationContextBase.h includes OgreRTShaderSystem.h, so anyone
+    # using the Bites host needs it too.
+    PkgConfig::OGRE_RTSS
     PkgConfig::OGRE_OVERLAY
     PkgConfig::SDL2
     PkgConfig::X11

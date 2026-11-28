@@ -4,9 +4,6 @@
 
 #include <Ogre.h>
 #include <OgreInput.h>
-#include <OgreOverlay.h>
-#include <OgreOverlayManager.h>
-#include <OgrePanelOverlayElement.h>
 
 struct Scene
 {
@@ -27,24 +24,6 @@ Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win);
 /// materials are left out.
 void declareSceneResources(const Ogre::String& mediaDir);
 void loadSceneResources(const Ogre::String& mediaDir);
-
-/// The Ogre side of the QML overlay: a full-screen panel drawing the QML texture.
-/// `winW`/`winH` are the overlay's pixel size: the texture itself is allocated for
-/// the whole screen (see QmlRenderTarget::initialize), so the panel has to start out
-/// mapping only the window-sized top-left region of it.
-struct QmlOverlayStage
-{
-    Ogre::Overlay* overlay = nullptr;
-    Ogre::PanelOverlayElement* panel = nullptr;
-};
-
-QmlOverlayStage setupQmlOverlay(const Ogre::TexturePtr& tex, int winW, int winH);
-
-/// Keeps the panel and its material in sync with a resized QML texture.
-void resizeQmlOverlay(const QmlOverlayStage& stage, const Ogre::TexturePtr& tex, int winW, int winH);
-
-/// Tears the overlay and panel back down (names in OverlayManager are global).
-void destroyQmlOverlay(const QmlOverlayStage& stage);
 
 class OrbitInput : public OgreBites::InputListener
 {

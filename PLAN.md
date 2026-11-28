@@ -514,7 +514,52 @@ uses EGL. Consequences observed:
   (`--renderer='OpenGL Rendering Subsystem'`) and `--windowing=sdl` all log 0 errors.
   Scene media stays app-side - a component cannot know a consumer's assets - so the component
   only has to document the pattern.
-- Support requirement: the component must work on the major renderer/platform combinations,
+ - Second slice, done: the `ogreqml` **static library** target and the core rename
+   (`QmlOverlay` -> `QmlRenderTarget`). Public headers `ogreqml/include/OverlayBackend.h`,
+   `QmlRenderTarget.h`; the Qt-side backends and the X11 sync-ack helper live in `ogreqml/src/`.
+   The demo target links the library; the Ogre object names (overlay `QmlOverlay`, element
+   `QmlPanel`, material `QmlOverlayMaterial`) are unchanged so measured behaviour stays comparable.
+ - Third slice, done: the **"new Bite"**, so `main.cpp` is a plain consumer. Three layers:
+   - `QmlOverlayPanel` (`include/QmlOverlayPanel.h` + `src/`): the `PanelOverlayElement` plus the
+     material that samples the QML texture - `show()/resize()/hide()`, keeping both fixes measured
+     earlier (map only the window-sized top-left region of the over-allocated texture; rebind the
+     sampler only when the allocation actually grew).
+   - `QmlOverlayHost` (`include/QmlOverlayHost.h` + `src/`): everything independent of the window
+     host - render target, panel, input forwarder (kept private to the library), frame timer, and
+     the render-queue listeners of the scene managers registered through `attachSceneManager()`.
+     `startRenderLoop()` warns when no scene manager was attached: the 2b "texture has content,
+     nothing is drawn" failure is now the component's job to catch. Fixed teardown order: stop the
+     timer -> remove the render-queue listeners -> hide the panel (its material samples the
+     texture) -> clear the forwarder's target -> destroy the render target.
+   - `QmlOverlayApplicationT<Base>` (`include/QmlOverlayApplication.h`, the non-Bites details in
+     `src/QmlOverlayApplication.cpp`), aliased as `QmlOverlayApplication` /
+     `QmlOverlayApplicationSdl`: renderer selection (9/10), the unsupported-render-system check
+     (12), the swapchain log filter (11), the KWin `_NET_WM_SYNC_REQUEST` ack on the Qt host (14),
+     the SDL close watch (12), the design-size window (`createWindow`), `windowResized` -> host
+     resize, `useQtEventLoop(true)`, and `removeWindowInputListener()` so an application can unhook
+     its own listener before destroying it. SDL and X11 headers no longer leak to consumers: both
+     workarounds are `installSdlCloseWatch()` / `installXcbSyncAck(QWindow*)` defined in the .cpp,
+     which is why `XcbSyncAck.h` moved from `include/` to `src/`.
+   - Ordering hook: `virtual void createScene()` runs after `Base::setup()` (window, render system
+     and resource groups exist) and **before** the overlay is created, so a scene object can be
+     exposed to QML - exactly what `SceneControls` needs. It gained a default constructor plus
+     `setTarget(headNode, headEntity)` for the same reason: values set before the scene exists are
+     remembered and applied when the target arrives. `QmlRenderTarget::setDesignSize()` replaces
+     the private `kDesignWidth/kDesignHeight`, so the design size is app-owned and also drives
+     `createWindow()` - which is why the window is 1024x768 for every renderer, not whatever the
+     render system's video mode happens to be.
+   - `attachSceneManager(smgr, overlaySystem)` stays explicit: `Ogre::Root` offers no way to
+     enumerate scene managers, and Bites registers its `OverlaySystem` on the internal dummy scene
+     only. The component supplies the `OverlaySystem` and remembers the pairing so shutdown
+     removes it again.
+   - Finding while wiring the end of the run: **Bites' `closeApp()` calls `Root::saveConfig()`**
+     (`OgreApplicationContextBase.cpp:87`), so an application that ends with it persists the render
+     system of that run. Measured: one `--renderer=vulkan` run rewrote `Render System=` in
+     `~/.cache/OgreQmlProto/ogre.cfg`, and the next plain run came up on Vulkan (`Using render
+     system Vulkan Rendering Subsystem`, 430 log lines where the GL3+ baseline is 325). The demo
+     ends with Bites' `shutdown()` instead - the same teardown without the save - which is what
+     keeps `--renderer` the per-run override 9 promised; the component's class comment says so.
+ - Support requirement: the component must work on the major renderer/platform combinations,
   not just today's GL3Plus + xcb. Tiers (this promotes steps 9/10 from "optional" to required
   for the component, and gives 11/12 a defined role):
   | Tier | Configuration | Status / plan link |
@@ -533,11 +578,11 @@ uses EGL. Consequences observed:
         (`createOverlayBackend(rs, /*allowFallback=*/...)` or an error return), so
         Experimental-tier misconfiguration is loud.
 - Layering (the step-8 seam is the library boundary):
-  - [ ] `QmlRenderTarget` — core, mostly today's `QmlOverlay`: RenderControl + `OverlayBackend`
+  - [x] `QmlRenderTarget` — core, mostly today's `QmlOverlay`: RenderControl + `OverlayBackend`
         + Ogre texture. API: `initialize(qmlUrl)`, `render()`, `resize(w,h)`, input forwarders,
         `setContextObject()`, `wantsMouse()`, `getOgreTexture()`. No hard-coded QML file or
         control wiring.
-  - [ ] `QmlOverlayApplication` — the "new Bite": subclass of `ApplicationContextQt` that owns
+  - [x] `QmlOverlayApplication` — the "new Bite": subclass of `ApplicationContextQt` that owns
         a `QmlRenderTarget`, wires `windowResized()`, installs the input forwarder, registers
         the overlay-system render-queue listener on every scene manager (the 2b bug becomes the
         component's job, not the app's), and runs the frame timer with the step-7 dirty flag.
@@ -547,14 +592,14 @@ uses EGL. Consequences observed:
         an `Ogre::Plugin` that only registers the factory (keeps the plugin Qt-free? no — it
         registers an element backed by the Qt core, so this stays an optional extra, static
         first).
-  - [ ] `SceneControls` stays app-side (it knows the scene); only the `setContextObject`
+  - [x] `SceneControls` stays app-side (it knows the scene); only the `setContextObject`
         channel moves into the component.
-- [ ] CMake: build as a separate `ogreqml` target (static library first, shared later if
+- [x] CMake: build as a separate `ogreqml` target (static library first, shared later if
       needed); consider a package config so consumers use `find_package(OgreQml)`.
 - [ ] `run.sh` env requirements (`QT_XCB_GL_INTEGRATION=xcb_egl` etc.) documented in the
       component README; optionally an `checkGlIntegration()` helper that warns early when the
       Qt/Ogre context bridge would fail.
-- [ ] Acceptance: the prototype `main.cpp` becomes a plain consumer of the component — same
+- [x] Acceptance: the prototype `main.cpp` becomes a plain consumer of the component — same
       behaviour, `main()` reduced to scene setup + `SceneControls` + flags.
 - [ ] Acceptance: the example runs (build + `timeout 5s` smoke + user visual check) in the
       Required tier and, before a 1.0 label, in both Supported configurations —

@@ -199,8 +199,8 @@ bool QmlRenderTarget::initialize(const QString& qmlFile)
         mQmlEngine->setIncubationController(mQuickWindow->incubationController());
     mQmlEngine->rootContext()->setContextProperty("overlayConfig", QVariantMap{
                                                                        {"uiScaleMode", normalizedScaleMode()},
-                                                                       {"designWidth", kDesignWidth},
-                                                                       {"designHeight", kDesignHeight},
+                                                                       {"designWidth", mDesignW},
+                                                                       {"designHeight", mDesignH},
                                                                    });
     for (auto it = mContextObjects.cbegin(); it != mContextObjects.cend(); ++it)
         mQmlEngine->rootContext()->setContextProperty(it.key(), it.value());

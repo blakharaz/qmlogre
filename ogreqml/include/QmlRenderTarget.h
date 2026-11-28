@@ -50,14 +50,15 @@ public:
         return mUiScaleMode;
     }
 
-    Ogre::TexturePtr getOgreTexture() const
-    {
-        return mTexture;
-    }
-    bool isInitialized() const
-    {
-        return mInitialized;
-    }
+    /// The size the QML layout was designed for, handed to the QML file as
+    /// `overlayConfig.designWidth/Height`; the "area"/"width"/"height" scale modes
+    /// are all relative to it. Must be set before initialize().
+    void setDesignSize(int w, int h) { mDesignW = w; mDesignH = h; }
+    int designWidth() const { return mDesignW; }
+    int designHeight() const { return mDesignH; }
+
+    Ogre::TexturePtr getOgreTexture() const { return mTexture; }
+    bool isInitialized() const { return mInitialized; }
 
     /// The overlay's current pixel size - the window size it renders and lays the
     /// QML out at. Valid after initialize(); follows resize().
@@ -112,15 +113,14 @@ private:
     void destroyOgreTexture();
     void uploadToOgre(const QImage& img) const;
 
-    /// The layout in overlay.qml was designed for this window size; the scale
-    /// modes are all relative to it.
-    static constexpr int kDesignWidth = 1024;
-    static constexpr int kDesignHeight = 768;
-
     /// Validates mUiScaleMode, warning and falling back to "none" if unknown.
     QString normalizedScaleMode() const;
 
     Ogre::RenderWindow* mWindow;
+
+    /// The layout in the QML file was designed for this size; see setDesignSize().
+    int mDesignW = 1024;
+    int mDesignH = 768;
 
     Ogre::TexturePtr mTexture;
     Ogre::String mTexName;

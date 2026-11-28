@@ -1,0 +1,83 @@
+# ogreqml — QML (Qt Quick) overlay on an Ogre 3D scene
+
+Renders a Qt Quick scene offscreen (`QQuickRenderControl`), copies each frame into an Ogre
+texture (CPU readback), and draws that texture full-screen through a `PanelOverlayElement`.
+The UI stays pixel-exact: no re-rasterising of the 3D scene, no scaling of font pixmaps.
+
+Three layers, one static library:
+
+| Class | Owns | Notes |
+|---|---|---|
+| `QmlRenderTarget` | the QML/Qt side: render control, quick window, QML engine, Ogre texture, input forwarding, context objects | driver-independent; picks a backend from the render system |
+| `QmlOverlayPanel` | the `PanelOverlayElement` + the material that samples the texture | `show() / resize() / hide()` |
+| `QmlOverlayHost` | render target + panel + input forwarder + frame timer + scene-manager listeners | window-host independent, no Bites dependency |
+| `QmlOverlayApplication` (and `…Sdl`) | all of the above plus the Bites application context: renderer choice, window size, resize hook, host workarounds | the "new Bite" — derive from it |
+| `OverlayBackend` | the driver-specific half: Qt-side context/surface, readback, Ogre context | **the public extension point** |
+
+## Using it
+
+```cpp
+class MyApplication : public QmlOverlayApplication      // or QmlOverlayApplicationSdl
+{
+protected:
+    void createScene() override            // window, render system and resource groups exist
+    {                                      // ... and this runs BEFORE the overlay is created,
+        mScene = setupScene(getRoot(), getRenderWindow());   // so scene objects can be exposed
+        attachSceneManager(mScene.smgr);   // to QML through addContextObject()
+        addContextObject("controls", new MyControls(mScene));
+    }
+};
+
+MyApplication app("MyApp");
+app.setQmlSource(":/overlay.qml");
+app.setUiScaleMode("none");                // none (reflow, fixed text) | area | width | height
+app.setRenderer("vulkan");                 // optional per-run override of ogre.cfg
+app.initApp();
+if (app.configFailed())
+    return 1;
+app.startRenderLoop();                     // QML only when dirty, then Ogre, on a QTimer
+QGuiApplication::exec();
+app.shutdownOverlay();                     // before the objects QML sees go away
+app.shutdown();                            // not closeApp(): see "Ending the application"
+```
+
+`createScene()` is the ordering hook: `setup()` would otherwise leave nothing to expose to
+QML before the QML file is loaded.
+
+**`attachSceneManager()` is required** for every scene manager that should draw the overlay.
+The overlay is drawn by an `OverlaySystem` render-queue listener, and Bites registers its own
+on an internal dummy scene only; forgetting this gives a texture with content and nothing on
+screen (`startRenderLoop()` warns about it).
+
+**Ending the application:** `shutdownOverlay()` first, while the objects exposed to QML are
+still alive — destroying the QML engine can evaluate bindings against them. Then Bites'
+`shutdown()`, *not* `closeApp()`: `closeApp()` additionally calls `Root::saveConfig()`, which
+writes the render system of the current run into `ogre.cfg` and would turn a one-off
+`--renderer=` into a permanent default.
+
+## Adding a renderer or platform
+
+`createOverlayBackend(const Ogre::RenderSystem&)` in `include/OverlayBackend.h` maps a render
+system name to a backend (`GlBackend`, `VulkanBackend`, …, all in `src/`). A new driver is a
+new backend class plus one factory key — never a change inside the core. An unknown render
+system logs a warning and falls back to GL so a typo does not kill the app; the check in
+`overlayUnsupportedReason()` rejects combinations that cannot work (desktop GLES2) before a
+window is created.
+
+## Support matrix
+
+| Tier | Configuration | Environment / caveats |
+|---|---|---|
+| **Required** | Ogre GL3Plus + Qt `xcb`, readback path | `QT_QPA_PLATFORM=xcb`, `EGL_PLATFORM=x11`, `QT_XCB_GL_INTEGRATION=xcb_egl` — Ogre's GL3+ uses EGL while Qt's default xcb GL integration is GLX, and the two cannot share a context (the app runs through XWayland on a Wayland session) |
+| **Supported** | `setRenderer()` selection; legacy `RenderSystem_GL` (`setRenderer("OpenGL Rendering Subsystem")` — `GL` alone is ambiguous); `QmlOverlayApplicationSdl` | SDL needs `SDL_VIDEODRIVER=x11` (this Ogre build's GL plugins are X11-only and Bites' SDL path forwards an X11 window handle); SDL swallows `SIGTERM`, so stop it by closing the window |
+| **Experimental** | Ogre Vulkan render system, native Wayland, eglfs/embedded, Windows/macOS + D3D11/Metal | Vulkan works through the `VulkanBackend` (Qt's scene graph is switched to `QSGRendererInterface::Vulkan` before any `QQuickWindow` exists); a native Wayland window needs Wayland-capable Ogre windowing, which this build lacks — the SDL host is the Wayland-session workaround; the per-API direct-texture path (no readback) is not implemented |
+| **Unsupported** | GLES2 on desktop; any Qt platform plugin but `xcb` with the Qt host | fails at startup with a message, never a crash |
+
+## Scene media
+
+The component does not touch resource groups: an application declares its own in
+`locateResources()` / `loadResources()`. Do not make `Media/materials/scripts` a resource
+location — the group scan pulls in every sample material of the installed media tree (measured
+on the demo: 111 script parses and 39 error lines before the first frame, down to 6 parses and
+0 errors once only the one needed script is parsed explicitly into `General`).
+
