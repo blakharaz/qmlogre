@@ -5,9 +5,11 @@ Ogre texture → `PanelOverlayElement`) but make it correct, stable and resize/i
 Every step ends with a build; runtime checks are done with a short `timeout` run. Any step
 that needs a human visual check stops and asks for verification.
 
-Steps 1-7 (plus 7b and the §14 bug hunt) are the hardening pass — **complete**, with two
-deliberate exceptions left in §14: the first-drag window-resize stall (shelved) and the
-§7 "direct texture sharing instead of readback" stretch (not started, ask first).
+Steps 1-7 (plus 7b and the §14 bug hunt) are the hardening pass — **complete**, with one
+deliberate exception left in §14: the §7 "direct texture sharing instead of readback" stretch
+(not started, ask first). The first-drag window-resize stall is fixed (`XcbSyncAck`) and the
+real drag was confirmed by the user on the step-13 build.
+Step 13 (reuse) is complete apart from its optional `QmlPanelOverlayElement`.
 Steps 8-12 are the portability track:
 supporting other Ogre render systems and other platforms. 8-10 are cheap and done; 11-12 need
 external work (an Ogre rebuild, or an upstream Wayland fix) and are optional *for the
@@ -575,6 +577,13 @@ uses EGL. Consequences observed:
   | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12; stop it with `SIGTERM` - that reaches the ordered teardown, `SIGINT`/Ctrl-C is swallowed by SDL) | required for a 1.0 component |
   | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | a native Wayland window (impossible with these X11-only GL plugins - `--windowing=sdl` is the Wayland-session workaround), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (needs the §7-stretch per-API texture path) | track per item, not release-blocking |
   | **Unsupported** | GLES2 on desktop (no X11 windowing, step 10); any Qt platform plugin but `xcb` with `--windowing=qt` (step 12) | implemented: `overlayUnsupportedReason()` + the platform check in `runApp()` → clear startup error |
+  Verification of the rows above, on the step-13 build: all four configurations (GL3Plus + Qt,
+  Vulkan + Qt, legacy GL + Qt, GL3Plus + SDL) were each smoke-run (`timeout 8`, log line counts
+  and error counts identical to the pre-extraction baseline: 325 / 431 / 282 / 326 lines,
+  0 errors) **and** looked at by the user -
+  textured head, working controls, no camera orbit while dragging a slider, drag-resize with
+  pixel-exact text and no stall, SDL close quitting. The Unsupported rows are verified as
+  *failures*: exit 1 with the message named in the row, before a window is created.
   - [x] The `OverlayBackend` factory from step 8 becomes the component's **public extension
         point**: a new renderer/platform is a new backend class + a factory key, never a change
         inside the core. Header and contract documented in the component.
@@ -648,15 +657,18 @@ uses EGL. Consequences observed:
       Qt/Ogre context bridge would fail is not implemented.
 - [x] Acceptance: the prototype `main.cpp` becomes a plain consumer of the component — same
       behaviour, `main()` reduced to scene setup + `SceneControls` + flags.
-- [ ] Acceptance: the example runs (build + `timeout 5s` smoke + user visual check) in the
+- [x] Acceptance: the example runs (build + `timeout 5s` smoke + user visual check) in the
       Required tier and, before a 1.0 label, in both Supported configurations —
       `--renderer=OpenGL Rendering Subsystem` and `--windowing=sdl`. Steps 9 and 10 are hard
       prerequisites for this step, not optional extras.
- - Still open in 13: the optional
-   `QmlPanelOverlayElement` + `OverlayElementFactory` (and the plugin that would register it);
-   and the visual acceptance below (the `--renderer='OpenGL Rendering Subsystem'` and
-   `--windowing=sdl` runs are mechanically clean, but the tiers are only confirmed once the same
-   build has been looked at).
+      Confirmed by the user on the component-extracted build, all four configurations (GL3+
+      default, `--renderer=vulkan`, legacy `OpenGL Rendering Subsystem`, `--windowing=sdl`) and
+      all checklist behaviours: textured head, Reset View / Wireframe / sliders working, dragging
+      a slider not orbiting the camera, resize keeping text pixel-exact with the §14 first-drag
+      stall absent, SDL close quitting. So the §3/§14 resize results hold after the extraction,
+      and the §14 stall stays shelved without having come back.
+ - Still open in 13: only the optional
+   `QmlPanelOverlayElement` + `OverlayElementFactory` (and the plugin that would register it).
 - Non-goals here: QML module / qmldir packaging, dynamic plugin ABI, docs beyond a README.
 
 ### General rule: visual checks are the user's
@@ -669,7 +681,7 @@ uses EGL. Consequences observed:
   `qWarning` probes, QML `console.log`). When a symptom is reported, ask for the log output
   first — only the parts of a checklist that cannot be seen in logs need a human eye.
 
-### 14. Bug hunt from the 3/7b visual check (closed except the shelved drag-resize item)
+### 14. Bug hunt from the 3/7b visual check (closed)
 
 Reported by the user during the step-3/7b visual check:
 
@@ -760,8 +772,9 @@ Fix workflow:
       — safe here because XWayland composites the surface atomically. Always on.
       (The raw-XCB tracer that produced this evidence was removed with the other
       probes; see the cleanup note below.)
-      **Status: fixed, verified mechanically (2026-11-28); real drag-resize is the
-      remaining visual check.** The first theory ("the ack never fires") was wrong:
+      **Status: fixed, verified mechanically (2026-11-28), and the real drag-resize gesture was
+      confirmed by the user on the step-13 component build** (drag-resize with pixel-exact text,
+      no stall, in all four configurations). The first theory ("the ack never fires") was wrong:
       the ack fired, with the wrong *value*. `_NET_WM_SYNC_REQUEST` carries
       `data32[1] = timestamp`, `data32[2] = value.lo`, `data32[3] = value.hi`
       (`X11Window::sendClientMessage` in kwin `src/x11window.cpp`; Qt reads the same
