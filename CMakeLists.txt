@@ -4,6 +4,17 @@ project(OgreQmlProto VERSION 0.3 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# The component builds static by default; the shared form is offered so a consumer
+# can replace it without relinking (same headers, same package config). No visibility
+# macros: the code exports everything, which is what an internal prototype library
+# needs to keep the Ogre/Qt templates usable from both forms.
+option(OGREQML_SHARED "Build the ogreqml component as a shared library" OFF)
+if(OGREQML_SHARED)
+    set(OGREQML_LINKAGE SHARED)
+else()
+    set(OGREQML_LINKAGE STATIC)
+endif()
+
 # The Ogre install this build uses. The package config file bakes the path in, so a
 # consumer of find_package(OgreQml) does not have to set PKG_CONFIG_PATH itself.
 set(OGRE_PKGCONFIG_DIR "/usr/local/ogre/lib/pkgconfig")
@@ -29,7 +40,7 @@ qt_standard_project_setup(REQUIRES 6.8)
 # OverlayBackend seam (the public extension point) and the Bites host that wires
 # them into a render loop. The demo application below is its consumer.
 # ---------------------------------------------------------------------------
-add_library(ogreqml STATIC
+add_library(ogreqml ${OGREQML_LINKAGE}
     ogreqml/include/OverlayBackend.h
     ogreqml/include/QmlOverlayApplication.h
     ogreqml/include/QmlOverlayHost.h
@@ -80,6 +91,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(ogreqml PRIVATE -Wall -Wextra)
 endif()
 
+if(OGREQML_SHARED)
+    set_target_properties(ogreqml PROPERTIES
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR}
+    )
+endif()
+
 # ---------------------------------------------------------------------------
 # Installing the component as a package: find_package(OgreQml) +
 # target_link_libraries(app PRIVATE OgreQml::ogreqml).
@@ -89,6 +107,8 @@ include(CMakePackageConfigHelpers)
 
 install(TARGETS ogreqml EXPORT ogreqmlTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ogreqml
 )
 install(DIRECTORY ogreqml/include/

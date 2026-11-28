@@ -617,7 +617,14 @@ uses EGL. Consequences observed:
         channel moves into the component.
 - [x] CMake: build as a separate `ogreqml` target (static library first, shared later if
       needed); consider a package config so consumers use `find_package(OgreQml)`.
-      Done: `install(TARGETS ogreqml EXPORT ogreqmlTargets)` + header install +
+      Done, including the shared form: `option(OGREQML_SHARED ...)` (off by default) builds
+      `libogreqml.so.0.3` with `VERSION`/`SOVERSION`, same headers, same package config, no
+      visibility macros (nothing is hidden, which is what both forms need while the component is
+      a prototype). Measured in a second build tree (`-DOGREQML_SHARED=ON`): Qt+GL3+ 325 lines /
+      0 errors, Qt+Vulkan 431/0, legacy GL 282/0, SDL 326/0, `ogrehead.mesh` loaded in each -
+      byte-for-byte the same counts as the static build - and the external consumer above links
+      `libogreqml.so.0` from an installed prefix with the same result (501 lines, no QML error).
+      Package config: `install(TARGETS ogreqml EXPORT ogreqmlTargets)` + header install +
       `OgreQmlConfig.cmake`/`OgreQmlConfigVersion.cmake` (`configure_package_config_file`,
       `SameMajorVersion`), namespace `OgreQml::`. The pkg-config targets only exist inside this
       build tree, so the interface links are wrapped in `$<BUILD_INTERFACE:...>` and the package
@@ -647,9 +654,9 @@ uses EGL. Consequences observed:
       prerequisites for this step, not optional extras.
  - Still open in 13: the optional
    `QmlPanelOverlayElement` + `OverlayElementFactory` (and the plugin that would register it);
-   the shared-library form if someone wants it; and the visual acceptance below (the
-   `--renderer='OpenGL Rendering Subsystem'` and `--windowing=sdl` runs are mechanically clean,
-   but the tiers are only confirmed once the same build has been looked at).
+   and the visual acceptance below (the `--renderer='OpenGL Rendering Subsystem'` and
+   `--windowing=sdl` runs are mechanically clean, but the tiers are only confirmed once the same
+   build has been looked at).
 - Non-goals here: QML module / qmldir packaging, dynamic plugin ABI, docs beyond a README.
 
 ### General rule: visual checks are the user's

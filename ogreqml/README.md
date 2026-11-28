@@ -100,7 +100,7 @@ Measured on this machine: 667 log lines / 39 script errors / 111 script parses b
 frame for the naive scope, 431 / 0 / 11 for the scoped one; the scene is identical either way, so
 the cost is startup time and log noise. Skipping the override entirely (Bites' default) costs the
 same way: a minimal consumer of the installed package logged 7 script errors from `pbr_filament`,
-`glTF2_PBR` and `Examples-Water` - sample content that application never draws.
+`glTF2_PBR` and `Examples-Water` - sample content that the application never draws.
 
 ## Using it from another project
 
@@ -109,6 +109,10 @@ The tree installs the component as a CMake package:
 ```sh
 cmake --install build --prefix /your/prefix        # library, headers, OgreQmlConfig.cmake
 ```
+
+`-DOGREQML_SHARED=ON` builds the same component as `libogreqml.so.<version>` instead of an
+archive (SONAME + SOVERSION set, no visibility macros, so both forms export the same symbols);
+the package config and the consumer code are unchanged.
 
 ```cmake
 find_package(OgreQml REQUIRED)
