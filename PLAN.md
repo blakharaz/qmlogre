@@ -342,13 +342,30 @@ uses EGL. Consequences observed:
       there is nothing else to classify yet.
 
 ### 11. Vulkan render system (optional; needs an Ogre rebuild)
-- Facts: the RS is in the source tree but off (`OGRE_BUILD_RENDERSYSTEM_VULKAN` defaults
-  FALSE, `ogre/CMakeLists.txt:300`; glslang plugin follows it). The SDK is installed here
-  (`vulkan.h`, `glslangValidator`, `glslc`, `libvulkan.so.1`).
-- [ ] Rebuild + install Ogre with the Vulkan RS and `Plugin_GLSLANG`, add
-      `Plugin=RenderSystem_Vulkan` to `plugins.cfg`.
-- [ ] Keep QML on Qt's GL backend, Ogre on Vulkan, keep the CPU upload: the only real work is
-      a Vulkan `activateOgreContext()` (device/queue, no `GLCONTEXT` attribute).
+- Facts (updated): the local install (`/usr/local/ogre`, Ogre 14.5.2 built from
+  `~/Projects/rl/deps/ogre`) was configured with `OGRE_BUILD_RENDERSYSTEM_VULKAN=ON` - the
+  plugin, the headers and `Plugin=RenderSystem_Vulkan` in `plugins.cfg` are all there, so
+  **no rebuild was needed** to reach the render system. What is missing is
+  `OGRE_BUILD_PLUGIN_GLSLANG=OFF` (no `Plugin_GLSLangProgramManager`), i.e. no GLSL->SPIRV
+  program writer; the Vulkan SDK, glslang and SPIRV-Tools libraries are installed. The
+  existing build tree (`~/Projects/rl/deps/build/ogre`, Release, prefix /usr/local/ogre) is
+  still populated, so enabling that one plugin is an incremental build - but it is the
+  user's other project's tree and installing needs sudo, so ask first.
+- [x] Device check: Intel Iris Xe (TGL GT2) via ANV, Vulkan 1.4, `vulkaninfo` clean.
+- [x] Keep QML on Qt's GL backend, Ogre on Vulkan, keep the CPU upload. Done as the
+      `QtGlBackend` split (Qt context/surface/FBO/readback) + `GlBackend` (GLCONTEXT bridge)
+      + `VulkanBackend` (nothing to activate: Vulkan has no per-thread context, and Ogre's
+      `blitFromMemory` runs on its own staging buffers - the call releases our GL context
+      instead). Factory key "Vulkan Rendering Subsystem". Measured: window creation on the
+      X11 handle, device selection, GL/QML scene graph, manual texture and the upload path
+      all work; the first frame then dies in RTShaderSystem with
+      `No program writer for language null` - the missing GLSLang plugin.
+- [x] Also fixed on the way: the 1x1 "force the texture to exist" blit now passes a
+      matching destination box, because `VulkanHardwarePixelBuffer::blitFromMemory` rejects
+      the scaling blit that the single-argument overload asks for (GL silently stretched).
+- [ ] **Blocked on** `Plugin_GLSLangProgramManager`: build it from the existing tree and
+      make the app load it (project-local plugin path, no sudo), then re-run
+      `--renderer=vulkan` and check the scene + overlay.
 - [ ] **Ask before starting** the Qt-Vulkan half: `QQuickRenderTarget::fromVulkanImage` and
       `QQuickGraphicsDevice::{fromPhysicalDevice, fromDeviceObjects}` exist in Qt 6.12, but
       `QQuickVulkanRenderControl` is *not* in the installed private headers, so driving
