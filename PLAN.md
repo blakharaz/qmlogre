@@ -559,6 +559,13 @@ uses EGL. Consequences observed:
      system Vulkan Rendering Subsystem`, 430 log lines where the GL3+ baseline is 325). The demo
      ends with Bites' `shutdown()` instead - the same teardown without the save - which is what
      keeps `--renderer` the per-run override 9 promised; the component's class comment says so.
+     Measured after the extraction, same procedure as the previous slice (`timeout 8`, log lines /
+     `Error:` lines): Qt+GL3+ 325/0, Qt+Vulkan 431/0, legacy GL 282/0 (the earlier 280 plus the two
+     renderer diagnostics the component now logs), SDL+GL3+ 326/0. No run logs an overlay init
+     failure and `ogrehead.mesh` loads in all four. With a WM resize (`_NET_MOVERESIZE_WINDOW` to
+     900x600) followed by a WM close: the window follows the request, stays alive through the
+     resize, and closing exits 0 in all four combinations - SDL's close watch included. A clean
+     `--renderer=vulkan` exit leaves `ogre.cfg` byte-identical.
  - Support requirement: the component must work on the major renderer/platform combinations,
   not just today's GL3Plus + xcb. Tiers (this promotes steps 9/10 from "optional" to required
   for the component, and gives 11/12 a defined role):
@@ -568,10 +575,10 @@ uses EGL. Consequences observed:
   | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12; stop it with `SIGTERM` - that reaches the ordered teardown, `SIGINT`/Ctrl-C is swallowed by SDL) | required for a 1.0 component |
   | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | a native Wayland window (impossible with these X11-only GL plugins - `--windowing=sdl` is the Wayland-session workaround), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (needs the §7-stretch per-API texture path) | track per item, not release-blocking |
   | **Unsupported** | GLES2 on desktop (no X11 windowing, step 10); any Qt platform plugin but `xcb` with `--windowing=qt` (step 12) | implemented: `overlayUnsupportedReason()` + the platform check in `runApp()` → clear startup error |
-  - [ ] The `OverlayBackend` factory from step 8 becomes the component's **public extension
+  - [x] The `OverlayBackend` factory from step 8 becomes the component's **public extension
         point**: a new renderer/platform is a new backend class + a factory key, never a change
         inside the core. Header and contract documented in the component.
-  - [ ] The tier table ships in the README as the support matrix; each Supported/Experimental
+  - [x] The tier table ships in the README as the support matrix; each Supported/Experimental
         row lists its platform env requirements (the things `run.sh` hard-sets today).
   - [ ] `createOverlayBackend()` failure policy: unknown render system → warning + GL fallback
         stays for the prototype, but the component API makes fallback an explicit opt-in
@@ -596,15 +603,21 @@ uses EGL. Consequences observed:
         channel moves into the component.
 - [x] CMake: build as a separate `ogreqml` target (static library first, shared later if
       needed); consider a package config so consumers use `find_package(OgreQml)`.
-- [ ] `run.sh` env requirements (`QT_XCB_GL_INTEGRATION=xcb_egl` etc.) documented in the
-      component README; optionally an `checkGlIntegration()` helper that warns early when the
-      Qt/Ogre context bridge would fail.
+- [x] `run.sh` env requirements (`QT_XCB_GL_INTEGRATION=xcb_egl` etc.) documented in the
+      component README; the optional `checkGlIntegration()` helper that would warn early when the
+      Qt/Ogre context bridge would fail is not implemented.
 - [x] Acceptance: the prototype `main.cpp` becomes a plain consumer of the component — same
       behaviour, `main()` reduced to scene setup + `SceneControls` + flags.
 - [ ] Acceptance: the example runs (build + `timeout 5s` smoke + user visual check) in the
       Required tier and, before a 1.0 label, in both Supported configurations —
       `--renderer=OpenGL Rendering Subsystem` and `--windowing=sdl`. Steps 9 and 10 are hard
       prerequisites for this step, not optional extras.
+ - Still open in 13: `createOverlayBackend()`'s fallback as an explicit opt-in; the optional
+   `QmlPanelOverlayElement` + `OverlayElementFactory` (and the plugin that would register it); a
+   CMake package config so consumers can `find_package(OgreQml)`; the shared-library form if
+   someone wants it; and the visual acceptance below (the `--renderer='OpenGL Rendering
+   Subsystem'` and `--windowing=sdl` runs are mechanically clean, but the tiers are only
+   confirmed once the same build has been looked at).
 - Non-goals here: QML module / qmldir packaging, dynamic plugin ABI, docs beyond a README.
 
 ### General rule: visual checks are the user's
@@ -811,7 +824,7 @@ Fix workflow:
 ### Reference: what is API-specific (now behind `OverlayBackend`)
 | Where | Coupling |
 |---|---|
-| `main.cpp` (`initApp()` after, overlay `initialize()` before) | `QQuickWindow::setGraphicsApi(qmlOverlay->graphicsApi())` |
+| `ogreqml/src/QmlOverlayHost.cpp` (`initialize()`, before the QML window exists) | `QQuickWindow::setGraphicsApi(target->graphicsApi())` |
 | `GlBackend.cpp` (`create`/`createFbo`/`resize`/`graphicsDevice`/`renderTarget`/`readback`) | `QOpenGLContext`, `QOffscreenSurface`, `QOpenGLFramebufferObject`, `fromOpenGLContext`, `fromOpenGLTexture`, `mFbo->toImage()` |
 | `GlBackend.cpp` (`activateOgreContext`) | `getCustomAttribute("GLCONTEXT")`, `RenderSystems/GL3Plus/OgreGLContext.h` |
 | `OverlayBackend.cpp` (`createOverlayBackend`) | mapping `RenderSystem::getName()` -> backend |
