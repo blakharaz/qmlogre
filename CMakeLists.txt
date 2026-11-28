@@ -1,10 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
-project(OgreQmlProto LANGUAGES CXX)
+project(OgreQmlProto VERSION 0.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(ENV{PKG_CONFIG_PATH} "/usr/local/ogre/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+# The Ogre install this build uses. The package config file bakes the path in, so a
+# consumer of find_package(OgreQml) does not have to set PKG_CONFIG_PATH itself.
+set(OGRE_PKGCONFIG_DIR "/usr/local/ogre/lib/pkgconfig")
+set(ENV{PKG_CONFIG_PATH} "${OGRE_PKGCONFIG_DIR}:$ENV{PKG_CONFIG_PATH}")
 
 find_package(PkgConfig REQUIRED)
 # IMPORTED_TARGET so the dependency headers are used as SYSTEM includes
@@ -48,20 +51,24 @@ add_library(ogreqml STATIC
 )
 
 target_include_directories(ogreqml
-    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/include
+    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/include>
+           $<INSTALL_INTERFACE:include/ogreqml>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/src
 )
 
+# The Qt targets are exportable (Qt exports them); the pkg-config ones only exist
+# inside this build tree, so they are wrapped in BUILD_INTERFACE and re-attached by
+# OgreQmlConfig.cmake for anyone using the installed package.
 target_link_libraries(ogreqml PUBLIC
-    PkgConfig::OGRE
-    PkgConfig::OGRE_BITES
-    PkgConfig::OGRE_BITESQT
+    $<BUILD_INTERFACE:PkgConfig::OGRE>
+    $<BUILD_INTERFACE:PkgConfig::OGRE_BITES>
+    $<BUILD_INTERFACE:PkgConfig::OGRE_BITESQT>
     # Bites' ApplicationContextBase.h includes OgreRTShaderSystem.h, so anyone
     # using the Bites host needs it too.
-    PkgConfig::OGRE_RTSS
-    PkgConfig::OGRE_OVERLAY
-    PkgConfig::SDL2
-    PkgConfig::X11
+    $<BUILD_INTERFACE:PkgConfig::OGRE_RTSS>
+    $<BUILD_INTERFACE:PkgConfig::OGRE_OVERLAY>
+    $<BUILD_INTERFACE:PkgConfig::SDL2>
+    $<BUILD_INTERFACE:PkgConfig::X11>
     Qt6::Gui
     Qt6::Core
     Qt6::Quick
@@ -72,6 +79,40 @@ target_link_libraries(ogreqml PUBLIC
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(ogreqml PRIVATE -Wall -Wextra)
 endif()
+
+# ---------------------------------------------------------------------------
+# Installing the component as a package: find_package(OgreQml) +
+# target_link_libraries(app PRIVATE OgreQml::ogreqml).
+# ---------------------------------------------------------------------------
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+install(TARGETS ogreqml EXPORT ogreqmlTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ogreqml
+)
+install(DIRECTORY ogreqml/include/
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ogreqml
+    FILES_MATCHING PATTERN "*.h"
+)
+install(EXPORT ogreqmlTargets
+    FILE OgreQmlTargets.cmake
+    NAMESPACE OgreQml::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/OgreQml
+)
+configure_package_config_file(cmake/OgreQmlConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/OgreQml
+)
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/OgreQml
+)
 
 # ---------------------------------------------------------------------------
 # The prototype application: scene + QML UI, built on ogreqml.

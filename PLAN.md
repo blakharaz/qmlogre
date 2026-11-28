@@ -617,6 +617,25 @@ uses EGL. Consequences observed:
         channel moves into the component.
 - [x] CMake: build as a separate `ogreqml` target (static library first, shared later if
       needed); consider a package config so consumers use `find_package(OgreQml)`.
+      Done: `install(TARGETS ogreqml EXPORT ogreqmlTargets)` + header install +
+      `OgreQmlConfig.cmake`/`OgreQmlConfigVersion.cmake` (`configure_package_config_file`,
+      `SameMajorVersion`), namespace `OgreQml::`. The pkg-config targets only exist inside this
+      build tree, so the interface links are wrapped in `$<BUILD_INTERFACE:...>` and the package
+      config re-runs `pkg_check_modules` and re-adds the Ogre `pkgconfig` dir to
+      `PKG_CONFIG_PATH` (`@OGRE_PKGCONFIG_DIR@` baked in at configure time).
+      Verified with a separate 60-line application built against
+      `cmake --install build --prefix /tmp/ogreqml-prefix`: `find_package(OgreQml REQUIRED)` +
+      `OgreQml::ogreqml`, nothing from this tree, `QmlOverlayApplication` + a dummy scene +
+      `attachSceneManager()`. It needed two things the component cannot do for it -
+      `RTShader::ShaderGenerator::addSceneManager(smgr)` (Bites turns the shader generator on
+      globally, and RTSS then asserts `no active SceneManager` on the first frame) and
+      `setRenderer()`, because with no `ogre.cfg` for its app name Bites sits in its config
+      dialog. Run: 1024x768 window mapped, 501 log lines, no QML errors, no overlay failure, and
+      7 media script errors from the default (unscoped) resource groups - see the media note.
+      Two side findings worth keeping: `--renderer` is not read by a consumer (it is the demo's
+      own flag parsing, `setRenderer()` is the API), and X11-side pixel grabbing is useless here -
+      `XGetImage` on the Qt window raises `BadMatch` under the compositor and X11 root coordinates
+      for an XWayland window are not its screen position, so visual acceptance stays manual.
 - [x] `run.sh` env requirements (`QT_XCB_GL_INTEGRATION=xcb_egl` etc.) documented in the
       component README; the optional `checkGlIntegration()` helper that would warn early when the
       Qt/Ogre context bridge would fail is not implemented.
@@ -627,11 +646,10 @@ uses EGL. Consequences observed:
       `--renderer=OpenGL Rendering Subsystem` and `--windowing=sdl`. Steps 9 and 10 are hard
       prerequisites for this step, not optional extras.
  - Still open in 13: the optional
-   `QmlPanelOverlayElement` + `OverlayElementFactory` (and the plugin that would register it); a
-   CMake package config so consumers can `find_package(OgreQml)`; the shared-library form if
-   someone wants it; and the visual acceptance below (the `--renderer='OpenGL Rendering
-   Subsystem'` and `--windowing=sdl` runs are mechanically clean, but the tiers are only
-   confirmed once the same build has been looked at).
+   `QmlPanelOverlayElement` + `OverlayElementFactory` (and the plugin that would register it);
+   the shared-library form if someone wants it; and the visual acceptance below (the
+   `--renderer='OpenGL Rendering Subsystem'` and `--windowing=sdl` runs are mechanically clean,
+   but the tiers are only confirmed once the same build has been looked at).
 - Non-goals here: QML module / qmldir packaging, dynamic plugin ABI, docs beyond a README.
 
 ### General rule: visual checks are the user's

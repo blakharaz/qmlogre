@@ -71,6 +71,15 @@ that is reported once instead of aborting, but the overlay cannot update. The ch
 `overlayUnsupportedReason()` rejects combinations that cannot work at all (desktop GLES2) before
 a window is created.
 
+### Talking to the application
+
+The QML root context always has `screenSize` (a `QSize` that follows the window). Anything the UI
+needs from the application - a controls bridge, sliders bound to scene state - is registered by
+name with `addContextObject("sceneControls", &bridge)` before `startRenderLoop()`. The component
+deliberately knows nothing about scenes, so a QML file that uses such a name must tolerate it
+being absent (check `typeof name === "object"` before using it): that is what lets the same QML
+run in a minimal application that registers nothing.
+
 ## Support matrix
 
 | Tier | Configuration | Environment / caveats |
@@ -84,7 +93,33 @@ a window is created.
 
 The component does not touch resource groups: an application declares its own in
 `locateResources()` / `loadResources()`. Do not make `Media/materials/scripts` a resource
-location — the group scan pulls in every sample material of the installed media tree (measured
-on the demo: 111 script parses and 39 error lines before the first frame, down to 6 parses and
-0 errors once only the one needed script is parsed explicitly into `General`).
+location, and parse `Media/materials/scripts/Ogre.material` explicitly into `General` with
+`Ogre::ResourceManager::parseScript` + `Ogre::FileStreamDataStream` — `loadResources()` runs the
+loader for every location in a group, so a whole-tree include drags in the entire sample tree.
+Measured on this machine: 667 log lines / 39 script errors / 111 script parses before the first
+frame for the naive scope, 431 / 0 / 11 for the scoped one; the scene is identical either way, so
+the cost is startup time and log noise. Skipping the override entirely (Bites' default) costs the
+same way: a minimal consumer of the installed package logged 7 script errors from `pbr_filament`,
+`glTF2_PBR` and `Examples-Water` - sample content that application never draws.
+
+## Using it from another project
+
+The tree installs the component as a CMake package:
+
+```sh
+cmake --install build --prefix /your/prefix        # library, headers, OgreQmlConfig.cmake
+```
+
+```cmake
+find_package(OgreQml REQUIRED)
+target_link_libraries(myapp PRIVATE OgreQml::ogreqml)
+```
+
+The package config re-finds Qt and the Ogre pkg-config modules, and re-adds the Ogre install's
+`pkgconfig` directory to `PKG_CONFIG_PATH`, so a consumer needs no setup beyond
+`CMAKE_PREFIX_PATH`. Verified with a 60-line application outside this tree: Bites host +
+`attachSceneManager()` + `setQmlSource()`, no scene, no flags - it starts under X11, maps a
+1024x768 window and runs until killed (501 log lines, 0 errors from the component, 7 script
+errors from its own unscoped media, see above). The QML file is not part of the package: an
+application ships its own.
 

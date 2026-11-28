@@ -1,0 +1,35 @@
+@PACKAGE_INIT@
+
+# ogreqml links against the pkg-config supplied Ogre libraries. Remember where the
+# .pc files were when the package was built, so a consumer does not have to know.
+set(_ogreqml_pkgconfig_dir "@OGRE_PKGCONFIG_DIR@")
+if(_ogreqml_pkgconfig_dir AND NOT "$ENV{PKG_CONFIG_PATH}" MATCHES "${_ogreqml_pkgconfig_dir}")
+    set(ENV{PKG_CONFIG_PATH} "${_ogreqml_pkgconfig_dir}:$ENV{PKG_CONFIG_PATH}")
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Qml OpenGL)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(OGRE REQUIRED IMPORTED_TARGET OGRE>=14.5)
+pkg_check_modules(OGRE_BITES REQUIRED IMPORTED_TARGET OGRE-Bites)
+pkg_check_modules(OGRE_BITESQT REQUIRED IMPORTED_TARGET OGRE-BitesQt)
+pkg_check_modules(OGRE_RTSS REQUIRED IMPORTED_TARGET OGRE-RTShaderSystem)
+pkg_check_modules(OGRE_OVERLAY REQUIRED IMPORTED_TARGET OGRE-Overlay)
+pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+# XcbSyncAck answers the window manager's _NET_WM_SYNC_REQUEST (PLAN.md §14).
+pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11 xext xcb)
+
+include("${CMAKE_CURRENT_LIST_DIR}/OgreQmlTargets.cmake")
+
+# The pkg-config targets exist per project, so they cannot be part of the exported
+# target; they are attached here instead. Qt targets are exported by Qt itself and
+# therefore already resolved by the find_package above.
+target_link_libraries(OgreQml::ogreqml INTERFACE
+    PkgConfig::OGRE
+    PkgConfig::OGRE_BITES
+    PkgConfig::OGRE_BITESQT
+    PkgConfig::OGRE_RTSS
+    PkgConfig::OGRE_OVERLAY
+    PkgConfig::SDL2
+    PkgConfig::X11)
+
+check_required_components(OgreQml)
