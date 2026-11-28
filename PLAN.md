@@ -373,8 +373,16 @@ uses EGL. Consequences observed:
       and `Examples/OffsetMapping/IntegratedShadows` with
       `ERROR: -1:5: '#define' : must be followed by macro name` - the same class of noise as
       the pre-existing `ScriptCompiler - invalid parameters` warnings, not fixed.
-- [ ] Visual confirmation of the Vulkan run (scene, overlay panel, controls, resize) - sent
-      to the user; log-level checks cannot judge the picture.
+- [x] Visual confirmation of the Vulkan run: user reports "same as for GL" - scene, overlay
+      panel, controls and rendering all match GL3+. The only difference is the window-resize
+      stall, which is the §14 **Qt-host** bug, not the renderer: `--renderer=vulkan` defaults
+      to `--windowing=qt`, and `--renderer=vulkan --windowing=sdl` runs fine (measured: full
+      10 s run, no `QmlOverlay:` warnings). Resize is therefore tracked in §14 only.
+- [x] `[VulkanWindow] presentMode` / `[VulkanWindow::swapBuffers] swapchain suboptimal or out
+      fo date` are Ogre's own logging, not errors: the swapchain is created and then recreated
+      once at startup because the surface size does not match the requested one, and again on
+      every resize (`windowMovedOrResized` -> recreate). Measured: 2 `presentMode` + 1
+      `suboptimal` in a 6 s run with no resize. Benign; left as-is (the typo is Ogre's).
 - [ ] **Ask before starting** the Qt-Vulkan half: `QQuickRenderTarget::fromVulkanImage` and
       `QQuickGraphicsDevice::{fromPhysicalDevice, fromDeviceObjects}` exist in Qt 6.12, but
       `QQuickVulkanRenderControl` is *not* in the installed private headers, so driving
@@ -633,12 +641,27 @@ Fix workflow:
       — safe here because XWayland composites the surface atomically. Always on.
       (The raw-XCB tracer that produced this evidence was removed with the other
       probes; see the cleanup note below.)
-      **Status: implemented but ineffective, shelved.** The ack demonstrably fires
-      (`[x11 …] sync ack: counter 0x… <- …`) yet KWin still stalls the first drag,
-      so the counter is not what (or not all that) KWin waits for. Root cause
-      unconfirmed; the user asked to focus on the click bug first. Revisit later —
-      note that the current answer is the pragmatic one: a second drag works
-      because KWin drops sync negotiation after its timeout.
+      **Status: root cause identified, fix drafted, shelved on request.**
+      The ack demonstrably fires, but the *value* it wrote was wrong:
+      `XcbSyncAck::nativeEventFilter()` built the 64-bit counter value from
+      `data32[1]` (the **timestamp**) and `data32[2]` (the low word), ignoring
+      `data32[3]`. KWin sends `data32[1] = time, data32[2] = lo, data32[3] = hi`
+      (`X11Window::sendClientMessage` in kwin `src/x11window.cpp`; Qt reads the same
+      layout in `QXcbWindow`). So the counter jumped to `(timestamp << 32) | lo`
+      instead of 1 — far past KWin's alarm, and *negative* once the X server time
+      passes 2^31 ms. KWin creates the alarm with `CA_ValueType=Relative`,
+      `CA_TestType=PositiveTransition`, value/delta 1, so a non-crossing (or
+      one-shot) jump never fires it: KWin waits out its 10 s timeout and then sets
+      `m_syncRequest.enabled = false` (`ackSyncTimeout`), which is exactly why the
+      *second* drag works. 13 s silence in the trace = 10 s timeout + slack.
+      Drafted fix (reverted, not applied): `val.lo = data32[2]; val.hi = data32[3];`
+      in `XcbSyncAck.cpp`. Verification without a physical drag: create our own
+      counter + alarm the way KWin does, send the ClientMessage, and wait for the
+      `XSyncAlarmNotify` — the app's filter has to make it fire. User asked to
+      postpone; revisit when the resize track is picked up again.
+      Related, same host: the §11 Vulkan run shows this exact stall, because it
+      defaults to the Qt host. It is **not** renderer-specific —
+      `--renderer=vulkan --windowing=sdl` runs fine (no sync negotiation on SDL).
 - [x] Temporary probe code **removed** (render/resize/dump/autoprobe harness,
       QML probe markers, `[stage]`/`[tex]`/`[qmlgeom]`/`[resize]` logs,
       `OGREQML_AUTOPROBE`/`DUMPFRAMES`/`DUMPQML`/`PROBE_SIZES`). The input trace
