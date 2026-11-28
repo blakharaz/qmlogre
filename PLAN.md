@@ -363,9 +363,18 @@ uses EGL. Consequences observed:
 - [x] Also fixed on the way: the 1x1 "force the texture to exist" blit now passes a
       matching destination box, because `VulkanHardwarePixelBuffer::blitFromMemory` rejects
       the scaling blit that the single-argument overload asks for (GL silently stretched).
-- [ ] **Blocked on** `Plugin_GLSLangProgramManager`: build it from the existing tree and
-      make the app load it (project-local plugin path, no sudo), then re-run
-      `--renderer=vulkan` and check the scene + overlay.
+- [x] **Blocked on** `Plugin_GLSLangProgramManager` → resolved: built and installed from the
+      existing tree, enabled in `plugins.cfg`. `--renderer=vulkan` now reaches the render loop
+      (timeout 124, no `QmlOverlay:` warnings, no crash), the overlay texture path runs
+      silently, the window closes cleanly, and idle cost is *lower* than the GL path:
+      0.48 s CPU per 10 s idle (~4.8% of one core) vs 1.28 s per 12 s for GL3+ (§7).
+      Remaining noise, all from sample media this app never draws (shadows are off):
+      five RTSS/GLSLang failures for `Ogre/DepthShadowmap/Receiver/{RockWall,Athene}(/PCF)`
+      and `Examples/OffsetMapping/IntegratedShadows` with
+      `ERROR: -1:5: '#define' : must be followed by macro name` - the same class of noise as
+      the pre-existing `ScriptCompiler - invalid parameters` warnings, not fixed.
+- [ ] Visual confirmation of the Vulkan run (scene, overlay panel, controls, resize) - sent
+      to the user; log-level checks cannot judge the picture.
 - [ ] **Ask before starting** the Qt-Vulkan half: `QQuickRenderTarget::fromVulkanImage` and
       `QQuickGraphicsDevice::{fromPhysicalDevice, fromDeviceObjects}` exist in Qt 6.12, but
       `QQuickVulkanRenderControl` is *not* in the installed private headers, so driving
