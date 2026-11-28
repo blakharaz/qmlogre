@@ -580,10 +580,24 @@ uses EGL. Consequences observed:
         inside the core. Header and contract documented in the component.
   - [x] The tier table ships in the README as the support matrix; each Supported/Experimental
         row lists its platform env requirements (the things `run.sh` hard-sets today).
-  - [ ] `createOverlayBackend()` failure policy: unknown render system → warning + GL fallback
+  - [x] `createOverlayBackend()` failure policy: unknown render system → warning + GL fallback
         stays for the prototype, but the component API makes fallback an explicit opt-in
         (`createOverlayBackend(rs, /*allowFallback=*/...)` or an error return), so
-        Experimental-tier misconfiguration is loud.
+        Experimental-tier misconfiguration is loud. Done as
+        `createOverlayBackend(rs, BackendFallback)` - default `None` returns nullptr, the overlay
+        stays off with a message naming the render system and `knownOverlayBackends()`, and the
+        application carries on rendering its scene. The opt-in is reachable as
+        `QmlRenderTarget(win, BackendFallback::Gl)` / `QmlOverlayHost::setBackendFallback()` /
+        `QmlOverlayApplication::setBackendFallback()`.
+        Measured with the Vulkan factory key deliberately broken in a scratch build: strict →
+        `no backend known for render system "Vulkan Rendering Subsystem" - the overlay stays
+        off`, the host logs `failed to initialize the QML overlay, continuing without it`, the app
+        keeps running (434 log lines, 0 errors); with the opt-in → `assuming OpenGL` and the frame
+        loop called `RenderTarget::getCustomAttribute("GLCONTEXT")` on a Vulkan window, i.e. an
+        uncaught `Ogre::InvalidParametersException` → **abort (exit 134)**. Hence
+        `GlBackend::activateOgreContext()` now catches it and warns once: the run survives
+        (exit 124, one warning line) with a stale overlay, which is the honest outcome for
+        "try an untested renderer anyway".
 - Layering (the step-8 seam is the library boundary):
   - [x] `QmlRenderTarget` — core, mostly today's `QmlOverlay`: RenderControl + `OverlayBackend`
         + Ogre texture. API: `initialize(qmlUrl)`, `render()`, `resize(w,h)`, input forwarders,
@@ -612,7 +626,7 @@ uses EGL. Consequences observed:
       Required tier and, before a 1.0 label, in both Supported configurations —
       `--renderer=OpenGL Rendering Subsystem` and `--windowing=sdl`. Steps 9 and 10 are hard
       prerequisites for this step, not optional extras.
- - Still open in 13: `createOverlayBackend()`'s fallback as an explicit opt-in; the optional
+ - Still open in 13: the optional
    `QmlPanelOverlayElement` + `OverlayElementFactory` (and the plugin that would register it); a
    CMake package config so consumers can `find_package(OgreQml)`; the shared-library form if
    someone wants it; and the visual acceptance below (the `--renderer='OpenGL Rendering

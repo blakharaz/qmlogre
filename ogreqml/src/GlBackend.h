@@ -13,4 +13,8 @@ public:
     GlBackend() = default;
 
     void activateOgreContext() override;
+
+private:
+    /// The "no GLCONTEXT on this window" warning is per frame otherwise; once is enough.
+    bool mMissingContextReported = false;
 };

@@ -48,6 +48,11 @@ public:
     /// "none" (reflow, fixed text) | "area" | "width" | "height".
     void setUiScaleMode(const QString& mode) { mUiScaleMode = mode; }
 
+    /// What to do with a render system the component has no backend for: by default
+    /// the overlay stays off with a clear message, `BackendFallback::Gl` assumes the
+    /// OpenGL backend so an untested renderer can be tried out.
+    void setBackendFallback(BackendFallback fallback) { mBackendFallback = fallback; }
+
     /// Exposes a QObject to the QML file under `name` (the control bridge).
     void addContextObject(const QString& name, QObject* object) { mContextObjects.insert(name, object); }
 
@@ -111,4 +116,5 @@ private:
     QHash<QString, QObject*> mContextObjects;
     int mDesignW = 1024;
     int mDesignH = 768;
+    BackendFallback mBackendFallback = BackendFallback::None;
 };

@@ -21,7 +21,10 @@ class QmlRenderTarget : public QObject
 {
     Q_OBJECT
 public:
-    explicit QmlRenderTarget(Ogre::RenderWindow* win);
+    /// `fallback` decides what an unknown render system does: by default the overlay
+    /// stays off with a clear message; BackendFallback::Gl assumes the OpenGL backend
+    /// (the only way to try the component on a renderer it has no backend for).
+    explicit QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback = BackendFallback::None);
     ~QmlRenderTarget() override;
 
     /// Graphics API the chosen backend needs, for the global

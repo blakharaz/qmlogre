@@ -13,15 +13,15 @@
 #include <algorithm>
 #include <format>
 
-QmlRenderTarget::QmlRenderTarget(Ogre::RenderWindow* win) : mWindow(win)
+QmlRenderTarget::QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback) : mWindow(win)
 {
     // The render system is already chosen when the overlay is constructed (after
     // ApplicationContext::initApp), so everything driver-specific is picked here.
     // RenderSystem is a global singleton owned by Ogre::Root, always alive while
     // the overlay exists.
     if (Ogre::Root* root = Ogre::Root::getSingletonPtr())
-        if (const Ogre::RenderSystem* rs = root->getRenderSystem())
-            mBackend = createOverlayBackend(*rs);
+        if (Ogre::RenderSystem* rs = root->getRenderSystem())
+            mBackend = createOverlayBackend(*rs, fallback);
 }
 
 QSGRendererInterface::GraphicsApi QmlRenderTarget::graphicsApi() const

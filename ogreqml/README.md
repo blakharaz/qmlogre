@@ -59,10 +59,17 @@ writes the render system of the current run into `ogre.cfg` and would turn a one
 
 `createOverlayBackend(const Ogre::RenderSystem&)` in `include/OverlayBackend.h` maps a render
 system name to a backend (`GlBackend`, `VulkanBackend`, …, all in `src/`). A new driver is a
-new backend class plus one factory key — never a change inside the core. An unknown render
-system logs a warning and falls back to GL so a typo does not kill the app; the check in
-`overlayUnsupportedReason()` rejects combinations that cannot work (desktop GLES2) before a
-window is created.
+new backend class plus one factory key — never a change inside the core. `knownOverlayBackends()`
+lists the names the factory knows.
+
+A render system it has no backend for **fails loudly**: the factory returns null, the overlay
+stays off with a message naming the render system, and the application carries on rendering its
+scene. Trying an untested renderer anyway is an explicit opt-in
+(`setBackendFallback(BackendFallback::Gl)`), and worth knowing about: measured on the Vulkan
+render system with the GL backend, the frame loop then finds no `GLCONTEXT` on the Ogre window —
+that is reported once instead of aborting, but the overlay cannot update. The check in
+`overlayUnsupportedReason()` rejects combinations that cannot work at all (desktop GLES2) before
+a window is created.
 
 ## Support matrix
 

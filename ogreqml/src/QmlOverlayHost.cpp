@@ -48,7 +48,7 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
         return false;
     }
 
-    mTarget = std::make_unique<QmlRenderTarget>(win);
+    mTarget = std::make_unique<QmlRenderTarget>(win, mBackendFallback);
 
     // The Qt Quick scene graph has to speak the same graphics API as the render
     // system Ogre ended up with, because that is the context the overlay's backend

@@ -5,9 +5,18 @@
 #include <OgreRenderSystem.h>
 
 #include <QDebug>
+#include <QStringList>
 #include <memory>
 
-std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem)
+QStringList knownOverlayBackends()
+{
+    return { QStringLiteral("OpenGL 3+ Rendering Subsystem"),
+             QStringLiteral("OpenGL Rendering Subsystem"),
+             QStringLiteral("Vulkan Rendering Subsystem") };
+}
+
+std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem,
+                                                    BackendFallback fallback)
 {
     const Ogre::String name = renderSystem.getName();
 
@@ -19,13 +28,19 @@ std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& r
     // Both OpenGL subsystems give us an OpenGL context to activate before writing to
     // an Ogre texture; whether the fixed pipeline is in play (legacy GL) only concerns
     // what Ogre draws, not the Qt Quick side.
-    if (name != "OpenGL 3+ Rendering Subsystem"
-        && name != "OpenGL Rendering Subsystem") {
+    if (name == "OpenGL 3+ Rendering Subsystem" || name == "OpenGL Rendering Subsystem")
+        return std::make_unique<GlBackend>();
+
+    if (fallback == BackendFallback::Gl) {
         qWarning() << "QmlRenderTarget: no backend known for render system"
                    << QString::fromStdString(name) << "- assuming OpenGL";
+        return std::make_unique<GlBackend>();
     }
 
-    return std::make_unique<GlBackend>();
+    qWarning() << "QmlRenderTarget: no backend known for render system"
+               << QString::fromStdString(name) << "- the overlay stays off. Backends exist for"
+               << knownOverlayBackends().join(QStringLiteral(", "));
+    return nullptr;
 }
 
 QString overlayUnsupportedReason(const Ogre::RenderSystem& renderSystem)

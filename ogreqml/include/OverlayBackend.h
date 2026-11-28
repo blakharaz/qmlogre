@@ -71,10 +71,26 @@ public:
     virtual void activateOgreContext() = 0;
 };
 
+/// What to do with a render system the component has no backend for.
+///
+/// The default is deliberately strict: silently drawing the overlay through GL on a
+/// render system the component was never tested with turns a configuration mistake
+/// into a mystery picture (PLAN.md §13: an Experimental-tier mismatch has to fail
+/// loudly, not quietly keep working).
+enum class BackendFallback
+{
+    None,       ///< no backend, no overlay: `createOverlayBackend()` returns nullptr
+    Gl,         ///< assume the OpenGL backend and warn
+};
+
 /// Chooses the backend for the render system Ogre actually ended up using
-/// (`RenderSystem::getName()`, i.e. after config restore / dialog). Unknown names
-/// warn and fall back to the GL backend.
-std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem);
+/// (`RenderSystem::getName()`, i.e. after config restore / dialog).
+std::unique_ptr<OverlayBackend> createOverlayBackend(
+    const Ogre::RenderSystem& renderSystem, BackendFallback fallback = BackendFallback::None);
+
+/// The render system names `createOverlayBackend()` has a backend for, for the
+/// "no backend for X" message and for whoever adds one.
+QStringList knownOverlayBackends();
 
 /// Empty when the overlay is expected to work with this render system, otherwise a
 /// human-readable reason why it cannot. Currently only the desktop GLES2 case: its

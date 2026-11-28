@@ -88,6 +88,10 @@ public:
     /// "width" or "height".
     void setUiScaleMode(const QString& mode) { mHost.setUiScaleMode(mode); }
 
+    /// Opt in to assuming the OpenGL backend for a render system the component has
+    /// no backend for; without it such a run logs the reason and runs without overlay.
+    void setBackendFallback(BackendFallback fallback) { mHost.setBackendFallback(fallback); }
+
     /// Exposes a QObject to the QML file under `name`.
     void addContextObject(const QString& name, QObject* object) { mHost.addContextObject(name, object); }
 
