@@ -88,6 +88,16 @@ enum class BackendFallback
 std::unique_ptr<OverlayBackend> createOverlayBackend(
     const Ogre::RenderSystem& renderSystem, BackendFallback fallback = BackendFallback::None);
 
+/// Checks early whether Qt's OpenGL and the Ogre window's GL context can be paired
+/// on this platform — the failure PLAN.md measured without it: Qt's default xcb GL
+/// integration (GLX) cannot make its context current while Ogre's EGL context is,
+/// and that otherwise only surfaces as a dead overlay mid frame loop. Returns an
+/// empty string when the pairing works, otherwise the reason and its fix. Needs a
+/// QGuiApplication to exist; `win` may be null, which checks the Qt side only.
+/// Side effect: with an OpenGL window the probe may leave that window's context
+/// current on the calling thread - harmless before the first frame.
+QString checkGlIntegration(Ogre::RenderWindow* win = nullptr);
+
 /// The render system names `createOverlayBackend()` has a backend for, for the
 /// "no backend for X" message and for whoever adds one.
 QStringList knownOverlayBackends();

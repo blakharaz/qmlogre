@@ -129,6 +129,13 @@ cannot name the texture - its name is generated at runtime).
 | **Experimental** | Ogre Vulkan render system, native Wayland, eglfs/embedded, Windows/macOS + D3D11/Metal | Vulkan works through the `VulkanBackend` (Qt's scene graph is switched to `QSGRendererInterface::Vulkan` before any `QQuickWindow` exists); a native Wayland window needs Wayland-capable Ogre windowing, which this build lacks — the SDL host is the Wayland-session workaround; the per-API direct-texture path (no readback) is not implemented |
 | **Unsupported** | GLES2 on desktop; any Qt platform plugin but `xcb` with the Qt host | fails at startup with a message, never a crash |
 
+The two GL tiers need the three environment exports in the Required row; `checkGlIntegration(window)`
+(`<OgreQml/OverlayBackend.h>`) probes exactly that pairing at startup — Ogre's context current, then
+Qt's `makeCurrent()` through the render system's own backend bridge — and returns the reason and its
+fix as a string (empty = fine). The demo calls it right after `initApp()`: with
+`QT_XCB_GL_INTEGRATION=glx` the app then exits 1 with "Qt could not make its OpenGL context current
+… set QT_XCB_GL_INTEGRATION=xcb_egl" instead of running with a silently dead overlay.
+
 ## Scene media
 
 The component does not touch resource groups: an application declares its own in

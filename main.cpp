@@ -135,6 +135,15 @@ int runApp(const AppSettings& settings)
     if (context.configFailed())
         return 1;
 
+    // Fail early with the reason when the platform's GL integration cannot pair the
+    // Qt and Ogre contexts - otherwise the overlay just goes dead mid-run, which is
+    // how this misconfiguration looked before run.sh existed (PLAN.md).
+    if (const QString why = checkGlIntegration(context.getRenderWindow()); !why.isEmpty()) {
+        qCritical().noquote() << "GL integration check:" << why;
+        context.shutdown();
+        return 1;
+    }
+
     // Orbit uses the scene the app built in createScene(). Its hit test skips the
     // drag when an interactive QML control is under the cursor.
     context.orbit()->setUiHitTest([&context](float x, float y) { return context.wantsMouse(x, y); });

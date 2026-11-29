@@ -686,7 +686,19 @@ uses EGL. Consequences observed:
       for an XWayland window are not its screen position, so visual acceptance stays manual.
 - [x] `run.sh` env requirements (`QT_XCB_GL_INTEGRATION=xcb_egl` etc.) documented in the
       component README; the optional `checkGlIntegration()` helper that would warn early when the
-      Qt/Ogre context bridge would fail is not implemented.
+      Qt/Ogre context bridge would fail - implemented since
+      (`checkGlIntegration(Ogre::RenderWindow*)` in `OverlayBackend.h`, `GlIntegration.cpp`):
+      builds a Qt GL context, makes the Ogre window's context current **through the backend that
+      matches the render system** (the same split as the §10 debt closure: `GlBackend` is now a
+      shared base - attribute fetch, once-only warning - with `Gl3PlusBackend` and
+      `GlLegacyBackend` leaves, each including its own plugin's `OgreGLContext.h`, one TU per
+      render system), then probes Qt's `makeCurrent()`. Returns the reason + fix as a string;
+      `BackendFallback::Gl` now assumes GL3+ explicitly. Measured: `QT_XCB_GL_INTEGRATION=glx`
+      → exit 1 with "Qt could not make its OpenGL context current while the Ogre window's
+      context was current … set QT_XCB_GL_INTEGRATION=xcb_egl" (demo calls it in `runApp` after
+      `initApp()`); correct env → silent. Log lines/errors after the split: GL3+ 326/0, legacy
+      GL 283/0, Vulkan 432/0, SDL 327/0 - each +1 line over the earlier baseline, the
+      uncommitted §7-stretch work's "Overlay path:" startup log, not the backend split.
 - [x] Acceptance: the prototype `main.cpp` becomes a plain consumer of the component — same
       behaviour, `main()` reduced to scene setup + `SceneControls` + flags.
 - [x] Acceptance: the example runs (build + `timeout 5s` smoke + user visual check) in the
