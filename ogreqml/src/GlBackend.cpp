@@ -5,16 +5,27 @@
 
 #include <QDebug>
 
-// Ogre's GL3Plus context wrapper, for the getCustomAttribute("GLCONTEXT") bridge.
-// A legacy-GL render system would need its own header/variant (PLAN.md §10).
-#include <RenderSystems/GL3Plus/OgreGLContext.h>
+bool GlBackend::setWindowContextCurrent(Ogre::RenderWindow* win)
+{
+    void* ogreCtx = nullptr;
+    try {
+        win->getCustomAttribute("GLCONTEXT", &ogreCtx);
+    } catch (const Ogre::Exception&) {
+        return false;
+    }
+    if (!ogreCtx)
+        return false;
+
+    setCurrentContext(ogreCtx);
+    return true;
+}
 
 void GlBackend::activateOgreContext()
 {
     if (!mWin)
         return;
 
-    Ogre::GLContext* ogreCtx = nullptr;
+    void* ogreCtx = nullptr;
     try {
         mWin->getCustomAttribute("GLCONTEXT", &ogreCtx);
     } catch (const Ogre::Exception& e) {
@@ -31,5 +42,5 @@ void GlBackend::activateOgreContext()
     }
 
     if (ogreCtx)
-        ogreCtx->setCurrent();
+        setCurrentContext(ogreCtx);
 }

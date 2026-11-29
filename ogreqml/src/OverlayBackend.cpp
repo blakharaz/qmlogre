@@ -27,14 +27,17 @@ std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& r
 
     // Both OpenGL subsystems give us an OpenGL context to activate before writing to
     // an Ogre texture; whether the fixed pipeline is in play (legacy GL) only concerns
-    // what Ogre draws, not the Qt Quick side.
-    if (name == "OpenGL 3+ Rendering Subsystem" || name == "OpenGL Rendering Subsystem")
-        return std::make_unique<GlBackend>();
+    // what Ogre draws, not the Qt Quick side. Each still gets its own backend, because
+    // each is bound to its plugin's own context header (PLAN.md §10).
+    if (name == "OpenGL 3+ Rendering Subsystem")
+        return std::make_unique<Gl3PlusBackend>();
+    if (name == "OpenGL Rendering Subsystem")
+        return std::make_unique<GlLegacyBackend>();
 
     if (fallback == BackendFallback::Gl) {
         qWarning() << "QmlRenderTarget: no backend known for render system"
-                   << QString::fromStdString(name) << "- assuming OpenGL";
-        return std::make_unique<GlBackend>();
+                   << QString::fromStdString(name) << "- assuming OpenGL 3+";
+        return std::make_unique<Gl3PlusBackend>();
     }
 
     qWarning() << "QmlRenderTarget: no backend known for render system"

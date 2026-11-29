@@ -339,7 +339,11 @@ uses EGL. Consequences observed:
 - [x] Decisions: **GL3+** = required tier (unchanged); **legacy GL** = supported, with the
       caveats above and the note that `GlBackend` reuses the GL3Plus `Ogre::GLContext` header
       (identical class, same export macro) - the component (§13) should give each render system
-      its own backend or a generic context accessor instead of relying on that; **GLES2 on
+      its own backend or a generic context accessor instead of relying on that. **Closed in 13:** the
+      component now has `Gl3PlusBackend`/`GlLegacyBackend`, each binding its own plugin's header -
+      checked first: in 14.5.2 `RenderSystems/GL/OgreGLContext.h` and
+      `RenderSystems/GL3Plus/OgreGLContext.h` (and their prerequisite headers) are byte-identical
+      (`diff` empty), which is why the shared cast worked; **GLES2 on
       desktop** = unsupported, loud startup error; no other render systems are installed, so
       there is nothing else to classify yet.
 

@@ -58,6 +58,8 @@ add_library(ogreqml ${OGREQML_LINKAGE}
     ogreqml/src/QtGlBackend.cpp
     ogreqml/src/GlBackend.h
     ogreqml/src/GlBackend.cpp
+    ogreqml/src/Gl3PlusBackend.cpp
+    ogreqml/src/GlLegacyBackend.cpp
     ogreqml/src/VulkanBackend.h
     ogreqml/src/VulkanBackend.cpp
     ogreqml/src/XcbSyncAck.h
