@@ -646,6 +646,9 @@ uses EGL. Consequences observed:
         is silently dropped (no script error), leaving the element at its default `1x1` (element
         log: l=0.5 t=0 w=1 h=1 - so the corner copy looked like a second full-screen copy). One
         property per line measures l=0.5 t=0.5 w=0.5 h=0.5; README fixed and warns about it.
+        Visually confirmed by the user on the corrected build: the XML-declared panel draws the
+        QML texture in the bottom-right quarter over the programmatic full-screen one, and stays
+        pinned to that quarter across resizes.
   - [x] `SceneControls` stays app-side (it knows the scene); only the `setContextObject`
         channel moves into the component.
 - [x] CMake: build as a separate `ogreqml` target (static library first, shared later if
