@@ -487,7 +487,8 @@ uses EGL. Consequences observed:
       windowing path this build does not have. HiDPI/DPR stays open.
 - [ ] Windows/macOS notes for later: vcpkg Ogre (no pkg-config), D3D11/Metal RS and
       `QQuickRenderTarget::{fromD3D11Texture, fromMetalTexture}`, and drop the `run.sh`
-      GL-integration exports entirely.
+      GL-integration exports entirely. The full porting strategy (what is OS-gated, what a new
+      backend must implement, sequencing, readback-as-baseline rule) is written up in §15.
 
 ### 13. Reuse: package QML-in-Ogre as a component (after 6-10; parts of 11/12 are the tiers below)
 - Facts: the prototype already splits into driver-specific code (the step-8 `OverlayBackend`
@@ -917,6 +918,73 @@ Everything else (`createManual(PF_A8R8G8B8, TU_DYNAMIC_WRITE_ONLY)`, `blitFromMe
 panel material, overlay/panel plumbing) is render-system agnostic — which is why the
 readback path keeps working for any Ogre render system while direct texture sharing
 (§7 stretch) is per-API work.
+
+### 15. Porting to Windows/macOS (planning note; not started)
+
+Facts, checked in this tree (Ogre 14.5.2 + Qt 6, Linux/X11 reference):
+
+- Ogre gates both APIs at CMake level, so neither configures here:
+  `cmake_dependent_option(OGRE_BUILD_RENDERSYSTEM_D3D11 ... "WIN32;DirectX11_FOUND ..." FALSE)`
+  and `cmake_dependent_option(OGRE_BUILD_RENDERSYSTEM_METAL ... FALSE "APPLE" FALSE)`; the Metal
+  target links `-framework Metal`/`QuartzCore` and compiles ObjC++ with ARC.
+- Qt is equally OS-bound: `QQuickWindow::setGraphicsApi()` must match the render system, and the
+  RHI backends exist per OS (D3D11/D3D12 only on Windows, Metal only on macOS).
+- So neither Metal nor D3D11 can be tested on Linux. Wine's D3D11→vkd3d path would test Wine's
+  translation layer rather than the real driver path (and needs a Windows Ogre+Qt build anyway);
+  Metal has no Linux implementation at all.
+- Vulkan is the one genuinely cross-platform renderer: the same `VulkanBackend` code covers
+  Windows, so that port is mostly build plumbing.
+
+What Linux can still cover: the whole render-system-agnostic core (render target, host, XML
+element, packaging, readback/upload, the seam), compile-only validation of an OS backend via
+mingw-w64 + Qt6 for Windows (`#ifdef` rot, wrong API use), and optional Wine/WARP smoke runs
+("does not crash at startup", nothing more).
+
+| Renderer | Where it can be tested | Notes |
+|---|---|---|
+| GL3+ / legacy GL | Linux (reference) | already measured here |
+| Vulkan | Linux now, Windows later | same API on both, cheapest port |
+| D3D11 | Windows box/VM with a GPU (or WARP), or CI | Qt's default RHI on Windows, so users hit it first |
+| Metal | macOS hardware or Apple-silicon CI | Qt's default on macOS; most different backend |
+
+Sequencing (deliberate, not opportunistic):
+
+1. Finish the Linux track first, including the §7-stretch zero-copy work. The `OverlayBackend`
+   seam is the extension point for new backends, and it is better designed against two real
+   backends than four half-written ones.
+2. Windows next: D3D11 is the default there, so that is where real users land. It needs a real
+   Windows environment; a CI spike (WARP needs no GPU, but window creation needs a session) is
+   optional, not a substitute.
+3. macOS last: Metal is not a variant of the GL backend but a different design (below), and it
+   cannot be validated without a Mac.
+
+What a new backend has to implement (`OverlayBackend.h` is the contract): `graphicsApi()`,
+`create()`, `resize()`, `graphicsDevice()`, `renderTarget()`, `makeCurrent()`/`doneCurrent()`,
+`readback()`, `activateOgreContext()`, plus the mapping in `createOverlayBackend()`/
+`knownOverlayBackends()` and the OS-specific Qt platform guard in `overlayUnsupportedReason()`.
+
+Design reality for the two zero-copy ports (to verify on the target OS, not assumed):
+
+- D3D11: Qt Quick creates its own `ID3D11Device` (Qt exposes no RHI init params for Quick), and
+  Ogre's D3D11 RS creates its own as well (`D3D11CreateDeviceN` internally; the 14.5.2 headers
+  have no `setExternalDevice`). Sharing therefore means a shared texture: `CreateSharedHandle`
+  + `OpenSharedResource` on the same adapter, with one GPU-side copy per frame.
+- Metal: same shape — OgreMetal has no public device-injection hook in 14.5.2, so the path is an
+  `IOSurface`-backed texture: Qt renders/copies into it, Ogre wraps it on its own `MTLDevice`.
+  Both designs need a prototype on the target OS before any estimate is meaningful.
+
+Rule that keeps ports cheap: the CPU readback path stays the portable baseline. A new OS is
+brought up with readback first (it only needs the platform's Qt render-target API plus Ogre's
+`blitFromMemory`), and a zero-copy backend is an optimization on the same seam — never the
+prerequisite for the platform working at all.
+
+Packaging side, for when it starts: vcpkg Ogre has no pkg-config, so `OgreQmlConfig.cmake`'s
+`pkg_check_modules` path needs a `find_package(Ogre)`/imported-target alternative, and the
+`run.sh` GL-integration exports (`QT_QPA_PLATFORM`, `EGL_PLATFORM`, `QT_XCB_GL_INTEGRATION`) are
+X11-only and must not be carried over.
+
+Not accepted as port evidence: a Wine-only run, a compile-only build, or a blind backend written
+without the target OS.
 
 ## Notes / non-goals
 - Keyboard and double-click forwarding are out of scope for this prototype pass (Ogre's Qt
