@@ -1,6 +1,14 @@
 # CI_PLAN.md — GitHub pipeline for building and testing PRs
 
-Status: plan (no workflows exist yet — the repo has no `.github/`).
+Status: plan + phase 1. D1 is resolved: the repo is public, so SonarQube Cloud
+is the Sonar path (§5). Phase 1 (§8) adds `.github/workflows/ci.yml`: a fast
+`validate` lane (actionlint + source inspection), a source-path gate, and a
+`deps` job (Qt + Ogre built once, cached as installed trees: §1 option B as the
+stopgap until the option A image exists) plus a 4-leg build matrix, pinned to
+the dev machine's Ogre v14.5.2 and Qt 6.12.1. A bootstrap `main.cpp` /
+`CMakeLists.txt` gives the matrix a real (tiny) target: the heavy toolchain only
+activates once CMakeLists declares Qt/Ogre, so this infrastructure lands fast
+and later source PRs get full coverage automatically.
 Scope: everything GitHub runs per PR and per push to `main` for `blakharaz/qmlogre`,
 including SonarQube static analysis. Release packaging is out of scope (a later
 phase can add it).
@@ -48,25 +56,30 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential cmake ninja-build pkg-config git python3 ccache \
     libfreetype6-dev libfreeimage-dev libzzip-dev libglvnd-dev libgl1-mesa-dev \
-    libvulkan-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxtst-dev \
+    libvulkan-dev libvulkan-volk-dev libglslang-dev libspirv-tools-dev spirv-headers \
+    libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxtst-dev \
     libglu1-mesa-dev libxext-dev libxcb1-dev xcb default-jre-headless \
     xvfb libegl1-mesa libgl1-mesa-dri
 
-# Qt 6.8: aqtinstall, because 24.04's apt Qt is 6.4.
-ARG QT_VERSION=6.8.3
+# Qt 6.12.1 (= the dev machine): aqtinstall, because 24.04's apt Qt is 6.4.
+# Its linux binaries bundle ICU (RHEL-built), so no distro-ICU linkage games.
+ARG QT_VERSION=6.12.1
 RUN apt-get install -y python3-pip && pip install aqtinstall \
- && aqt install-qt linux desktop ${QT_VERSION} gcc_64 \
-      -O /usr/local/Qt && rm -rf /usr/local/Qt/*/**/{doc,examples,translations}
+ && aqt install-qt linux desktop ${QT_VERSION} gcc_64 -O /usr/local/Qt \
+      --archives qtbase qtdeclarative qtshadertools qtsvg
 ENV QT_DIR=/usr/local/Qt/${QT_VERSION}/gcc_64
 ENV CMAKE_PREFIX_PATH=/usr/local/Qt/${QT_VERSION}/gcc_64
 
-# Ogre 14.5 with everything this repo's pkg_check_modules() calls expect.
-ARG OGRE_VERSION=v14.5.3
+# Ogre 14.5.2 (= the dev machine) with everything this repo's pkg_check_modules()
+# calls expect; the option names below are already proven by the deps job in
+# .github/workflows/ci.yml (BitesQt needs Qt findable at Ogre configure time).
+ARG OGRE_VERSION=v14.5.2
 RUN git clone --depth 1 --branch ${OGRE_VERSION} https://github.com/OGRECave/ogre \
  && cmake -S ogre -B ogre-build -G Ninja \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local/ogre \
-      -DOGRE_BUILD_RENDERSYSTEM_GL=ON -DOGRE_BUILD_RENDERSYSTEM_VULKAN=ON \
-      -DOGRE_BUILD_PLUGIN_RTSHADERSYSTEM=ON -DOGRE_BUILD_COMPONENT_BITES=ON \
+      -DCMAKE_PREFIX_PATH=/usr/local/Qt/${QT_VERSION}/gcc_64 \
+      -DOGRE_BUILD_DEPENDENCIES=OFF -DOGRE_BUILD_SAMPLES=OFF \
+      -DOGRE_BUILD_RENDERSYSTEM_VULKAN=ON -DOGRE_BUILD_PLUGIN_GLSLANG=ON \
  && cmake --build ogre-build && cmake --install ogre-build \
  && rm -rf ogre ogre-build
 # /usr/local/ogre is exactly the prefix CMakeLists.txt bakes into OGRE_PKGCONFIG_DIR.
@@ -228,7 +241,7 @@ Verified against SonarSource docs (Dec 2026) — the edition question matters be
 | SonarQube **Server** ≥ Developer Edition (self-hosted) | Yes | paid license | only if the repo stays private and someone pays |
 | **SonarQube Cloud** (SonarCloud, SaaS) | Yes | **free for public GitHub repos**; private repos get a 14-day trial then paid | **recommended** — zero infra, GitHub-native PR decoration + quality gate |
 
-**Decision point D1 (the only one needing the user): is `blakharaz/qmlogre` public?**
+**Decision D1 (resolved): `blakharaz/qmlogre` is public → SonarQube Cloud.**
 If yes → SonarQube Cloud, free, full C++ rules. If it must stay private, the free
 alternatives are none: either pay (Server Developer / Cloud private), or run Sonar
 without C++ rules ( pointless here ) — so in the private case Sonar stays *wired but
@@ -309,7 +322,7 @@ Admin pushes: allowed during phase 1 (prototype), tightened once tests exist.
 
 | # | Question | Default proposed |
 |---|---|---|
-| D1 | Repo public or private? (drives SonarCloud free tier) | public → SonarCloud |
+| D1 | Repo public or private? (drives SonarCloud free tier) | **resolved: public → SonarCloud** |
 | D2 | `-Werror` in CI now or later? | later — report warnings first, fatal once the tree is clean per compiler |
 | D3 | Smoke test in the PR gate, or nightly only? | PR gate once it exists — it's ~seconds under llvmpipe at a small window size |
 | D4 | GHCR image or per-job cache (§1 A vs B)? | GHCR image |
@@ -317,9 +330,18 @@ Admin pushes: allowed during phase 1 (prototype), tightened once tests exist.
 
 ## 8. Rollout phases (each independently shippable)
 
-1. **Wire-up**: `ci.yml` build-only matrix on a first toolchain tag (option B
-   fallback if the image isn't ready), no tests, no Sonar. Acceptance: PR red/green
-   is trustworthy for build breaks on gcc+clang, Release+Debug, static+shared.
+1. **Wire-up** — *this change*: `ci.yml` with a fast `validate` lane
+   (pinned actionlint + source inspection), a source-path gate, a `deps` job
+   (Qt 6.12.1 via aqt + Ogre v14.5.2 into `/usr/local/ogre`, both cached as
+   installed trees — §1 option B as the stopgap) and a 4-leg build-only matrix
+   (gcc/clang × Release/Debug × static/SHARED, ccache, concurrency cancel, plus
+   an assert that the Vulkan direct path really compiled). A bootstrap
+   `main.cpp` / `CMakeLists.txt` make the matrix verifiable now without the
+   heavy toolchain; it activates when those files declare Qt/Ogre. No tests,
+   no Sonar, no style job yet.
+   Acceptance: PR red/green is trustworthy for build breaks — the bootstrap
+   matrix must go green in minutes, and once the renderer sources land,
+   `pkg-config --modversion` reports 14.5.2 for all five components.
 2. **Toolchain image**: `toolchain.yml` + self-check; PR jobs switch to the tag.
    Acceptance: PR wall time < 10 min, cache-hit predictable.
 3. **Tests**: `enable_testing()` + unit tests + `--frames/--exit` smoke test +

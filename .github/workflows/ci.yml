@@ -1,0 +1,260 @@
+# PR validation. Two lanes:
+#   1. validate/changes (always, ~1 min): workflow lint + source-change gate.
+#   2. deps/build (only when CMakeLists declares real dependencies): the full
+#      toolchain + 4-leg matrix (CI_PLAN.md §2.1/§8 phase 1).
+# The bootstrap main.cpp/CMakeLists.txt give the matrix something to compile
+# today without paying for an Ogre/Qt build; once the real sources land, the
+# same jobs switch to the pinned toolchain automatically.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Keep exactly one live run per PR/branch; a push supersedes the queued one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read     # paths-filter reads changed files through the API
+
+env:
+  QT_VERSION: "6.12.1"        # keep in sync with the dev machine (Qt 6.8 is the floor)
+  OGRE_VERSION: "v14.5.2"     # keep in sync with the dev machine
+  QT_DIR: /opt/Qt
+  OGRE_PREFIX: /usr/local/ogre
+
+jobs:
+  # Fast lane: runs on every PR in ~1 min. actionlint catches broken workflow
+  # syntax/expressions (critical while the workflow itself is under review).
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      has_sources: ${{ steps.src.outputs.has_sources }}
+      needs_ogre_qt: ${{ steps.src.outputs.needs_ogre_qt }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: actionlint (pinned)
+        run: |
+          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            | tar -xz -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+      - name: Inspect build inputs
+        id: src
+        run: |
+          if [ -f CMakeLists.txt ]; then
+            echo "has_sources=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_sources=false" >> "$GITHUB_OUTPUT"
+          fi
+          # Only start the heavy dependency build once CMakeLists actually
+          # declares those packages (the bootstrap target needs neither).
+          if grep -qE 'find_package\(Qt6|pkg_check_modules\(OGRE' CMakeLists.txt; then
+            echo "needs_ogre_qt=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_ogre_qt=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Doc-, plan- and workflow-only PRs stay in the fast lane. Skipped jobs
+  # count as successful for required checks.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.filter.outputs.build }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            build:
+              - 'CMakeLists.txt'
+              - 'cmake/**'
+              - 'ogreqml/**'
+              - '*.cpp'
+              - '*.h'
+              - '*.qml'
+
+  # Build Qt + Ogre once, so the four matrix legs only compile this repo.
+  deps:
+    needs: [validate, changes]
+    if: needs.validate.outputs.needs_ogre_qt == 'true' && needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      # System packages: the build toolchain, plus every package the repo's and
+      # Ogre's pkg_check_modules()/find_package() calls resolve against on a
+      # stock runner (Ogre's own linux CI is the reference for the graphics set).
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config git ccache \
+            python3 python3-pip python3-pipx \
+            libglvnd-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libgles2-mesa-dev mesa-vulkan-drivers \
+            libvulkan-dev libvulkan-volk-dev libglslang-dev libspirv-tools-dev \
+            spirv-headers \
+            libx11-dev libxext-dev libxcb1-dev libxcursor-dev libxrandr-dev \
+            libxi-dev libxtst-dev libxkbcommon-dev \
+            libfreetype6-dev libpugixml-dev libzzip-dev \
+            libsdl2-dev
+
+      # /usr/local/ogre and /opt/Qt must be writable by the runner user so the
+      # install trees can be cached and restored without root games.
+      - name: Prepare install directories
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
+
+      # Qt before Ogre: Ogre builds its BitesQt component only when it *finds*
+      # Qt at configure time, and the repo's find_package(OgreQml) consumer
+      # path hard-requires OGRE-BitesQt.pc.
+      - name: Cache Qt
+        id: cache-qt
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu24.04-v1
+
+      - name: Install Qt ${{ env.QT_VERSION }} (aqtinstall)
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pipx install aqtinstall
+          # Only the archives this project consumes (QuickControls2 is shipped
+          # inside qtdeclarative since Qt 6.4); skips docs/examples for cache size.
+          # Full path: pipx's ~/.local/bin is not on PATH within the same step.
+          ~/.local/bin/aqt install-qt linux desktop "$QT_VERSION" gcc_64 -O "$QT_DIR" \
+            --archives qtbase qtdeclarative qtshadertools qtsvg
+
+      - name: Cache Ogre
+        id: cache-ogre
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          # BitesQt links Qt, so the Qt version is part of Ogre's cache key.
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu24.04-v1
+
+      - name: Build and install Ogre ${{ env.OGRE_VERSION }}
+        if: steps.cache-ogre.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$OGRE_VERSION" https://github.com/OGRECave/ogre
+          cmake -S ogre -B ogre-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$OGRE_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64" \
+            -DOGRE_BUILD_DEPENDENCIES=OFF \
+            -DOGRE_BUILD_SAMPLES=OFF \
+            -DOGRE_BUILD_TESTS=OFF \
+            -DOGRE_BUILD_RENDERSYSTEM_GL=ON \
+            -DOGRE_BUILD_RENDERSYSTEM_GL3PLUS=ON \
+            -DOGRE_BUILD_RENDERSYSTEM_VULKAN=ON \
+            -DOGRE_BUILD_PLUGIN_GLSLANG=ON \
+            -DOGRE_BUILD_COMPONENT_OVERLAY=ON \
+            -DOGRE_BUILD_COMPONENT_BITES=ON \
+            -DOGRE_BUILD_COMPONENT_RTSHADERSYSTEM=ON
+          cmake --build ogre-build --parallel
+          cmake --install ogre-build
+
+      # Fail here, not in four matrix legs: everything the repo's configure
+      # stage requires must exist in the restored trees.
+      - name: Verify the dependency trees
+        run: |
+          export PKG_CONFIG_PATH="$OGRE_PREFIX/lib/pkgconfig"
+          pkg-config --modversion OGRE OGRE-Bites OGRE-BitesQt \
+            OGRE-RTShaderSystem OGRE-Overlay
+          test -f "$OGRE_PREFIX/include/OGRE/RenderSystems/Vulkan/OgreVulkanRenderSystem.h"
+          test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/cmake/Qt6/Qt6Config.cmake"
+
+  build:
+    runs-on: ubuntu-24.04
+    needs: [deps, validate, changes]
+    # Light mode when deps is skipped (bootstrap/no Ogre-Qt tree).
+    if: >-
+      always() && (needs.deps.result == 'success' || needs.deps.result == 'skipped') &&
+      needs.validate.outputs.has_sources == 'true' && needs.changes.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # gcc/Release/static is the configuration the dev machine uses.
+          - { cc: gcc,   cxx: g++,     build_type: Release, shared: OFF }
+          # clang exercises a second frontend; Debug catches UB-adjacent build
+          # breakage; SHARED=ON covers the other ogreqml linkage.
+          - { cc: clang, cxx: clang++, build_type: Debug,   shared: ON  }
+          - { cc: gcc,   cxx: g++,     build_type: Debug,   shared: OFF }
+          - { cc: clang, cxx: clang++, build_type: Release, shared: ON  }
+    name: build (${{ matrix.cc }}, ${{ matrix.build_type }}, shared=${{ matrix.shared }})
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system packages
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config ccache \
+            libglvnd-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxcb1-dev \
+            libvulkan-dev \
+            libfreetype6-dev \
+            libsdl2-dev
+
+      - name: Cache Qt
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu24.04-v1
+
+      - name: Cache Ogre
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu24.04-v1
+
+      - name: Cache ccache
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.cc }}-${{ matrix.build_type }}-v1
+
+      # Light mode: the bootstrap target only needs a compiler and CMake.
+      - name: Configure (bootstrap)
+        if: needs.validate.outputs.needs_ogre_qt != 'true'
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCMAKE_C_COMPILER=${{ matrix.cc }}
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+
+      - name: Configure (full toolchain)
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCMAKE_C_COMPILER=${{ matrix.cc }}
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
+          -DOGREQML_SHARED=${{ matrix.shared }}
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      - name: Build
+        run: cmake --build build --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      # The zero-copy overlay path is conditional by design; in CI it must be
+      # compiled, not silently skipped. Ninja object layout makes that checkable.
+      - name: Verify the Vulkan direct path was compiled
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: |
+          find build -name 'VulkanDirectBackend.cpp.o' | grep -q . \
+            || { echo "OGREQML_VULKAN_DIRECT was not enabled - toolchain is incomplete"; \
+                 grep -i vulkan build/CMakeFiles/CMakeConfigureLog.yaml || true; exit 1; }
