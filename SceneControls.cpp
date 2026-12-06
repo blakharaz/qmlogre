@@ -1,0 +1,124 @@
+#include "SceneControls.h"
+
+#include <QDebug>
+
+#include <cmath>
+
+SceneControls::SceneControls(Ogre::SceneNode* headNode, Ogre::Entity* headEntity, QObject* parent)
+    : QObject(parent), mHeadNode(headNode), mHeadEntity(headEntity)
+{
+}
+
+qreal SceneControls::wrapTo180(qreal degrees)
+{
+    qreal wrapped = std::fmod(degrees + 180.0, 360.0);
+    if (wrapped < 0.0)
+        wrapped += 360.0;
+    return wrapped - 180.0;
+}
+
+void SceneControls::setRotationX(qreal degrees)
+{
+    // The slider range is already [-180, 180], so clamp rather than wrap:
+    // wrapping would teleport the handle from one end to the other.
+    const qreal value = qBound(-180.0, degrees, 180.0);
+    if (qFuzzyCompare(value, mRotationX))
+        return;
+
+    mRotationX = value;
+    applyOrientation();
+    emit rotationChanged();
+}
+
+void SceneControls::setRotationY(qreal degrees)
+{
+    const qreal value = qBound(-180.0, degrees, 180.0);
+    if (qFuzzyCompare(value, mRotationY))
+        return;
+
+    mRotationY = value;
+    applyOrientation();
+    emit rotationChanged();
+}
+
+void SceneControls::rotateBy(qreal pitchDegrees, qreal yawDegrees)
+{
+    // Wrap so that spinning past an end continues into the opposite end in the
+    // same direction, and both sliders keep a meaningful position.
+    mRotationX = wrapTo180(mRotationX + pitchDegrees);
+    mRotationY = wrapTo180(mRotationY + yawDegrees);
+
+    applyOrientation();
+    emit rotationChanged();
+}
+
+void SceneControls::resetView()
+{
+    const bool hadRotation = !qFuzzyIsNull(mRotationX) || !qFuzzyIsNull(mRotationY);
+    const bool hadWireframe = mWireframe;
+
+    mRotationX = 0.0;
+    mRotationY = 0.0;
+    mWireframe = false;
+
+    if (hadRotation)
+    {
+        applyOrientation();
+        emit rotationChanged();
+    }
+    if (hadWireframe)
+    {
+        applyWireframe();
+        emit wireframeChanged();
+    }
+}
+
+void SceneControls::setWireframe(bool on)
+{
+    if (on == mWireframe)
+        return;
+
+    mWireframe = on;
+    applyWireframe();
+    emit wireframeChanged();
+}
+
+void SceneControls::applyOrientation()
+{
+    if (!mHeadNode)
+        return;
+
+    // Absolute rather than incremental: repeated drags cannot accumulate drift,
+    // and a value maps to one orientation no matter how it was reached.
+    mHeadNode->resetOrientation();
+    mHeadNode->yaw(Ogre::Degree(static_cast<float>(mRotationY)));
+    mHeadNode->pitch(Ogre::Degree(static_cast<float>(mRotationX)));
+}
+
+void SceneControls::applyWireframe() const
+{
+    if (!mHeadEntity)
+        return;
+
+    const Ogre::PolygonMode mode = mWireframe ? Ogre::PM_WIREFRAME : Ogre::PM_SOLID;
+
+    // ogrehead.mesh has several subentities, each with its own material.
+    // Those materials are shared resources, but this scene contains a single
+    // head, so editing their passes is contained; a scene that reuses the mesh
+    // would need a cloned material per entity instead.
+    for (const Ogre::SubEntity* sub : mHeadEntity->getSubEntities())
+    {
+        const Ogre::MaterialPtr& mat = sub->getMaterial();
+        if (!mat)
+            continue;
+
+        for (size_t t = 0; t < mat->getNumTechniques(); ++t)
+        {
+            const Ogre::Technique* tech = mat->getTechnique(t);
+            if (!tech)
+                continue;
+            for (size_t p = 0; p < tech->getNumPasses(); ++p)
+                tech->getPass(p)->setPolygonMode(mode);
+        }
+    }
+}

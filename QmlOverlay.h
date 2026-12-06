@@ -1,0 +1,157 @@
+#pragma once
+
+#include "OverlayBackend.h"
+
+#include <QHash>
+#include <QImage>
+#include <QObject>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQuickRenderControl>
+#include <QQuickRenderTarget>
+#include <QQuickWindow>
+#include <QSize>
+
+#include <memory>
+
+#include <Ogre.h>
+#include <OgreInput.h>
+
+class QmlOverlay : public QObject
+{
+    Q_OBJECT
+public:
+    explicit QmlOverlay(Ogre::RenderWindow* win);
+    ~QmlOverlay() override;
+
+    /// Graphics API the chosen backend needs, for the global
+    /// QQuickWindow::setGraphicsApi(). Must be applied before initialize() (and
+    /// before any other QQuickWindow exists).
+    QSGRendererInterface::GraphicsApi graphicsApi() const;
+
+    bool initialize(const QString& qmlFile);
+
+    /// The per-frame entry point: renders the QML scene into the FBO and copies
+    /// it into the Ogre texture, but only when the scene graph actually asked
+    /// for a new frame (see mDirty). Cheap to call every timer tick.
+    void renderIfDirty();
+
+    void resize(int w, int h);
+
+    /// How the QML UI scales with the window: "none" (fixed pixel design),
+    /// "area", "width" or "height". Must be set before initialize(); it is
+    /// handed to the QML file as part of the "overlayConfig" context property.
+    void setUiScaleMode(const QString& mode)
+    {
+        mUiScaleMode = mode;
+    }
+    QString uiScaleMode() const
+    {
+        return mUiScaleMode;
+    }
+
+    Ogre::TexturePtr getOgreTexture() const
+    {
+        return mTexture;
+    }
+    bool isInitialized() const
+    {
+        return mInitialized;
+    }
+
+    /// Look up a QML item by its objectName (used to wire controls from C++).
+    QQuickItem* itemByName(const QString& objectName) const;
+
+    /// Exposes a C++ object to the QML file under the given name, e.g. the
+    /// "sceneControls" bridge behind the sliders. Must be set before
+    /// initialize(); the overlay keeps ownership with the caller.
+    void setContextObject(const QString& name, QObject* object)
+    {
+        mContextObjects[name] = object;
+    }
+
+    void activateOgreContext();
+
+    /// True when an interactive Qt Quick control is under this window position.
+    /// Used to keep scene-orbiting and UI handling from fighting.
+    bool wantsMouse(float x, float y) const;
+
+    // Input forwarding
+    bool mousePressed(const OgreBites::MouseButtonEvent& evt);
+    bool mouseReleased(const OgreBites::MouseButtonEvent& evt);
+    bool mouseMoved(const OgreBites::MouseMotionEvent& evt) const;
+
+private:
+    /// Hands a mouse event to the Quick window, see the definition for why
+    /// synchronous delivery is required. The event is borrowed, not owned.
+    void deliverToQuick(QMouseEvent& evt) const;
+
+    /// The two halves of a QML frame; only renderIfDirty() calls them, so the
+    /// readback can never run against an FBO that was not just redrawn.
+    void render();
+    void updateOgreTexture();
+
+    /// Set by QQuickRenderControl::renderRequested/sceneChanged.
+    void markDirty()
+    {
+        mDirty = true;
+    }
+
+    /// Backend create + QQuickRenderControl/QQuickWindow setup around it.
+    bool createQuickResources();
+    bool createOgreTexture(int w, int h);
+    /// Grows the Ogre texture only when the window exceeds the current allocation.
+    /// Normal resizes never touch the texture, so the panel's sampler is never
+    /// rebound - which is what kept the GPU sampling a stale, original-size object.
+    void ensureOgreTexture(int w, int h);
+    void destroyOgreTexture();
+    void uploadToOgre(const QImage& img) const;
+
+    /// The layout in overlay.qml was designed for this window size; the scale
+    /// modes are all relative to it.
+    static constexpr int kDesignWidth = 1024;
+    static constexpr int kDesignHeight = 768;
+
+    /// Validates mUiScaleMode, warning and falling back to "none" if unknown.
+    QString normalizedScaleMode() const;
+
+    Ogre::RenderWindow* mWindow;
+
+    Ogre::TexturePtr mTexture;
+    Ogre::String mTexName;
+    int mTexCounter = 0;
+    /// Allocated texture dimensions; >= mWidth/mHeight and only ever grow.
+    int mTexW = 0;
+    int mTexH = 0;
+
+    /// The driver-specific half: Qt-side context/surface/render target, readback,
+    /// and Ogre's own context. Chosen from the render system Ogre actually uses.
+    std::unique_ptr<OverlayBackend> mBackend;
+
+    std::unique_ptr<QQuickRenderControl> mRenderControl;
+    std::unique_ptr<QQuickWindow> mQuickWindow;
+    std::unique_ptr<QQmlEngine> mQmlEngine;
+    /// Owned by mQmlEngine (Qt parent); raw pointer for readability.
+    QQmlComponent* mQmlComponent = nullptr;
+    std::unique_ptr<QObject> mRootObject;
+
+    int mWidth = 0;
+    int mHeight = 0;
+    bool mInitialized = false;
+
+    /// Set whenever the scene graph needs a new frame (Qt's
+    /// QQuickRenderControl::renderRequested/sceneChanged) and after a resize.
+    /// renderIfDirty() clears it; without it we would render + read back +
+    /// upload at the timer's rate even when the UI is completely idle.
+    bool mDirty = true;
+
+    /// "none" | "area" | "width" | "height", see setUiScaleMode().
+    QString mUiScaleMode = QStringLiteral("none");
+
+    /// Extra QML context properties (name -> object), see setContextObject().
+    QHash<QString, QObject*> mContextObjects;
+
+    /// Buttons currently held down, needed so that mouse-move events carry
+    /// Qt's `buttons` field (Qt Quick uses it to tell drag from hover).
+    Qt::MouseButtons mButtons = Qt::NoButton;
+};

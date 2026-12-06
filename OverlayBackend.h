@@ -1,0 +1,75 @@
+#pragma once
+
+#include <QImage>
+#include <QQuickGraphicsDevice>
+#include <QQuickRenderTarget>
+#include <QSGRendererInterface>
+
+#include <memory>
+
+namespace Ogre
+{
+    class RenderWindow;
+    class RenderSystem;
+} // namespace Ogre
+
+/// The driver-specific half of the QML overlay: everything that has to know which
+/// graphics API Qt Quick and Ogre are speaking.
+///
+/// The cut follows the "Reference: what is API-specific today" list in PLAN.md -
+/// a Qt-side context/device/render-target for the scene graph, a readback of the
+/// rendered frame, and Ogre's own context. Everything else in `QmlOverlay`
+/// (QQuickRenderControl, the QML engine, input forwarding, the Ogre manual texture
+/// and the panel UV) is render-system agnostic and stays there.
+///
+/// The current implementation is CPU-readback based (`readback()` -> Ogre
+/// `blitFromMemory`). Direct texture sharing (PLAN.md §7 stretch) would add a
+/// "give Ogre a handle to the render target" entry point here, which is exactly
+/// why the seam lives at this boundary.
+class OverlayBackend
+{
+public:
+    virtual ~OverlayBackend() = default;
+
+    /// Value for the global QQuickWindow::setGraphicsApi(). It must be applied
+    /// before any QQuickWindow, and therefore any scene graph, is created.
+    virtual QSGRendererInterface::GraphicsApi graphicsApi() const = 0;
+
+    /// Creates the Qt-side device/context/surface and a w x h render target for
+    /// rendering the QML scene. `win` is kept to reach that window's own graphics
+    /// context later (activateOgreContext()); it is not shared with the Qt-side one.
+    /// On success the device is left **current**: creating the
+    /// QQuickRenderControl, setting the graphics device and calling initialize()
+    /// all have to happen with it current, so the caller does that and then calls
+    /// doneCurrent(). On failure nothing is current.
+    virtual bool create(Ogre::RenderWindow* win, int w, int h) = 0;
+
+    /// Recreates the render target for the new size and returns it, still with the
+    /// device current; the old one is released. The caller hands the result to
+    /// QQuickWindow::setRenderTarget() - the previous target is owned by the scene
+    /// graph, which still holds a reference to it until this call.
+    virtual QQuickRenderTarget resize(int w, int h) = 0;
+
+    /// Device and target describing the current render target, for
+    /// QQuickWindow::setGraphicsDevice() and setRenderTarget().
+    virtual QQuickGraphicsDevice graphicsDevice() const = 0;
+    virtual QQuickRenderTarget renderTarget() const = 0;
+
+    /// Bracket the scene-graph frame (beginFrame()..endFrame()) and readback().
+    virtual bool makeCurrent() = 0;
+    virtual void doneCurrent() = 0;
+
+    /// Copies the rendered frame out of the render target, always ARGB32, size of
+    /// the last create()/resize(). Null image on failure.
+    virtual QImage readback() = 0;
+
+    /// Makes the *Ogre* render window's context current. Required before touching
+    /// an Ogre texture from application code (`blitFromMemory`), since that context
+    /// is not shared with the Qt-side one.
+    virtual void activateOgreContext() = 0;
+};
+
+/// Chooses the backend for the render system Ogre actually ended up using
+/// (`RenderSystem::getName()`, i.e. after config restore / dialog). Unknown names
+/// warn and fall back to the GL backend, the only one implemented so far.
+std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem);

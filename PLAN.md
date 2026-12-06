@@ -1,0 +1,604 @@
+# Ogre + QML overlay — prototype hardening plan
+
+Goal: keep the current architecture (offscreen `QQuickRenderControl` → CPU readback →
+Ogre texture → `PanelOverlayElement`) but make it correct, stable and resize/input aware.
+Every step ends with a build; runtime checks are done with a short `timeout` run. Any step
+that needs a human visual check stops and asks for verification.
+
+Steps 1-7 (plus 7b and the §14 bug hunt) are the hardening pass — **complete**, with two
+deliberate exceptions left in §14: the first-drag window-resize stall (shelved) and the
+§7 "direct texture sharing instead of readback" stretch (not started, ask first).
+Steps 8-12 are the portability track:
+supporting other Ogre render systems and other platforms. 8 and 9 are cheap and belong to the
+hardening pass in spirit (**both done**); 10-12 need external work (a second installed render
+system, an Ogre rebuild, or an upstream Wayland fix) and are optional *for the prototype*.
+Step 13 is the reuse track: packaging the result as a reusable component. The component must
+support the major renderer/platform combinations, so its support matrix (in step 13) decides
+which portability steps are required rather than optional — it depends on 6, 7, 8 at minimum,
+on 9 and 10 for its "supported" tier, and on parts of 11/12 for its experimental tier.
+
+## Baseline / commands
+
+- Configure + build: `cmake -S . -B build && cmake --build build -j`
+- Run: `./run.sh` (do not launch the binary directly, see below)
+- Options: `--ui-scale=none|area|width|height` (`OGREQML_UI_SCALE`),
+  `--renderer=<name or unique fragment>` (`OGREQML_RENDERER`); the flag wins over the env var.
+- Smoke run (does not block forever): `timeout 5s ./run.sh`
+- A timeout exit code of `124` means "still running when killed" (good); `134`/`139` mean
+  abort/segfault (bad).
+
+### General rule: visual checks are the user's
+
+- Never judge rendered output with LLM image analysis (no screenshot "review" by the model).
+  Any step that needs a look at the screen stops and hands a concrete checklist to the user.
+- In-app measurement is fine and preferred where possible (`copyContentsToMemory` probes,
+  value dumps) — that is measuring, not judging.
+
+### Why `run.sh` is needed (environment findings)
+
+This machine's shell has `EGL_PLATFORM=wayland` exported, and Ogre's GL3+ renderer
+uses EGL. Consequences observed:
+
+- Ogre's Wayland EGL path segfaults during render-system init (before our code runs).
+- Ogre on X11 EGL plus Qt's default `xcb` **GLX** integration is broken: Qt's
+  `QOpenGLContext::makeCurrent()` fails because a GLX context cannot be made current
+  while Ogre holds an EGL context.
+- Setting `QT_XCB_GL_INTEGRATION=xcb_egl` makes both use EGL and everything works.
+- This Qt build hides `qWarning()`/`qCritical()` when stderr is not a console unless
+  `QT_ASSUME_STDERR_HAS_CONSOLE=1` is set.
+
+`run.sh` exports all of these (`QT_QPA_PLATFORM=xcb`, `EGL_PLATFORM=x11`,
+`QT_XCB_GL_INTEGRATION=xcb_egl`, `QT_ASSUME_STDERR_HAS_CONSOLE=1`).
+
+## Steps
+
+### 1. GL context correctness (blocking)
+- [x] `QmlOverlay::initialize()`: create the Ogre texture with **Ogre's** GL context current
+      (`activateOgreContext()` before `createOgreTexture()`).
+- [x] `QmlOverlay::updateOgreTexture()`: do the FBO readback on the QML context, then switch
+      to Ogre's context before `uploadToOgre()`.
+- [x] Build + smoke run.
+- [x] Verified without a visual check: QML FBO and Ogre texture both contain 81,696
+      non-transparent pixels at 1024x768 (HUD + controls + info panels).
+
+### 2. Render-control hardening
+- [x] Set `QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL)` before creating the window.
+- [x] Give the scene graph our GL context via
+      `QQuickWindow::setGraphicsDevice(QQuickGraphicsDevice::fromOpenGLContext(...))`.
+- [x] Check `QQuickRenderControl::initialize()` / `sync()` return values.
+- [x] Remove manual `mFbo->bind()/release()` around `render()`.
+- [x] Remove per-frame `setGeometry()` (set size once).
+- [x] Remove the per-frame `qDebug` pixel dump.
+- [x] Build + smoke run.
+
+### 2b. Overlay was invisible even though the texture had content
+- [x] Root cause: Bites registers its `Ogre::OverlaySystem` as a render-queue listener only on
+      its internal `DummyScene` (`OgreApplicationContextBase.cpp:231`). Our own scene manager
+      had no listener, so nothing from the overlay was ever queued for rendering.
+- [x] Fix: `scene.smgr->addRenderQueueListener(ctx.getOverlaySystem());` in `main.cpp`.
+- [x] Verified by reading back the back buffer (`copyContentsToMemory`): the HUD spans
+      x=10..1013 at the top (y=10 start), two panels sit at the bottom corners, and the
+      panels read as 0.6 black over the grey background — orientation is correct.
+
+### 3. Resize handling
+- [x] Subclass `ApplicationContextQt` (`QmlApplicationContext`) and use `windowResized()` to
+      notify the overlay — Bites' Qt event filter fires it on `QEvent::Resize`
+      (`OgreApplicationContextQt.cpp:252`).
+- [x] `QmlOverlay::resize()`: recreate the FBO **and** re-apply
+      `mQuickWindow->setRenderTarget()` (the old render target pointed at the deleted FBO),
+      update window size and root item size.
+- [x] Ogre texture: **single fixed allocation, never recreated** (see §14 — a runtime
+      rebind to a recreated manual texture never takes on this GL/RTSS path).
+      `initialize()` allocates the blit target at ≥ primary-screen size;
+      `QmlOverlay::resize()` only grows it if the window exceeds that
+      (`ensureOgreTexture`), and `resizeQmlOverlay()` maps the window-sized
+      sub-region with `panel->setUV(0, 0, w/texW, h/texH)` and rebinds the
+      material only when the texture object actually changed.
+- [x] Panel stays `GMM_RELATIVE` 1x1 (covers the viewport at any size); pixel-metric
+      elements also follow the viewport, but for a full-screen blit relative is exact.
+- [x] `camera->setAutoAspectRatio(true)` so the viewport aspect follows the window.
+- [x] Verified automatically at 1024x768 / 1600x900 / 800x600 / 1280x720 / 1920x1022:
+      a QML marker at fixed QML coords 100,300 size 100x50 composites at exactly
+      100x50 px with correct placement at every window size — no stretch (§14 fix).
+- [x] Visual check feedback: "stretched/blurry" — partly QML layout (fixed by the
+      scaling config below), but a **real render-path stretch** also existed: after a
+      resize the composited overlay was scaled by window/1024. Root cause + fix in §14.
+- [x] Overlay scaling is now **configuration**, not hard-coded: `--ui-scale=none|area|width|height`
+      (or `OGREQML_UI_SCALE`), read in `main.cpp` and passed to QML as the `overlayConfig`
+      context property (`uiScaleMode`, `designWidth`, `designHeight`). `overlay.qml` derives a
+      `uiScale` factor from it and scales panel sizes, margins, spacing, radii and fonts.
+      Default is `none` (fixed pixel design, only anchors move), per user choice.
+      Modes: area → `sqrt(w*h / (1024*768))`, width → `w/1024`, height → `h/768`, floor 0.6.
+      Unknown values warn and fall back to `none`. Measured with `--ui-scale=area`:
+      controls 200x120 (1024x768) → 216.5x129.9 (1280x720) → 156.3x93.8 (800x600).
+- [x] `QmlOverlay::itemByName()` added so C++ can find named QML items, and the three panels
+      now have objectNames (`hud`, `controls`, `info`) next to the control ones.
+- [x] **Visual resize check passed** (user, combined pass with §7 and §14(c)):
+      UI not stretched/blurry across sizes, panel follows the window corner,
+      controls still react after a resize, and hover/press/slider all keep
+      repainting now that frames are only drawn when Qt asks for them.
+
+### 4. Input correctness  (done before step 3, because the UI was unresponsive)
+- [x] `OrbitInput`: only orbit on the left button; return `false` when not dragging.
+- [x] Add QML hit-testing (`QmlOverlay::wantsMouse`) so a press on a Qt Quick Control does
+      not rotate the scene; wired into `OrbitInput` via `setUiHitTest()`.
+      Qt Quick Controls 2 items report `acceptedMouseButtons() != Qt::NoButton`
+      (plain Rectangles/layouts do not), which is what the hit-test uses.
+- [x] `QmlOverlay`: track pressed buttons and pass them in move events — this is what made
+      slider drags dead (`buttons` was `Qt::NoButton`, so Qt Quick saw hover, not drag).
+- [x] Fix middle-button forwarding (Ogre's Qt bridge passes Qt's raw `4` through).
+- [x] Verified automatically by posting synthetic events through the same forwarding path:
+      slider value changed on press+drag, checkbox toggled on click, `wantsMouse`
+      returned 1 over slider/checkbox and 0 over empty space.
+- [x] User confirmed: sliders, checkbox and orbit all work, and dragging a slider does not
+      rotate the head.
+- [x] Input is delivered to the Quick window **synchronously** (see §14: posted delivery
+      loses the exclusive grab to the platform's own dispatch of the physical event).
+
+### 5. CMake cleanup  (done early: the new overlay include needed it)
+- [x] `qt_standard_project_setup(REQUIRES 6.8)` (was the invalid `REQUIRES QT6`).
+- [x] `pkg_check_modules(... IMPORTED_TARGET ...)` + `PkgConfig::*` link targets, so the
+      Ogre/SDL headers are SYSTEM includes and `-Wall -Wextra` no longer drowns in
+      third-party warnings. Hardcoded `/usr/include*` paths removed.
+- [x] `QApplication` → `QGuiApplication`, `Qt6::Widgets` dropped.
+- [x] `-Wall -Wextra` added; own code now builds warning-free (also replaced the deprecated
+      `SharedPtr::isNull()/setNull()` with `!ptr` / `reset()`).
+- [x] Build + smoke run.
+
+### 6. Lifecycle / robustness
+- [x] `QmlOverlay` destructor: make QML context current, destroy window before FBO,
+      then `doneCurrent()`.
+- [x] `doneCurrent()` on every early-return path after `makeCurrent()`.
+- [x] Guard `createOverlayMaterial()` against duplicate resources (now idempotent:
+      `mm.getByName` + `removeAllTechniques`, overlay/panel names cleaned up first).
+- [x] Simplify `setupQmlOverlay()`: returns `QmlOverlayStage{overlay, panel}`, with
+      `resizeQmlOverlay()` / `destroyQmlOverlay()`; texture recreation on resize is
+      handled by `QmlOverlay::createOgreTexture()` + `destroyOgreTexture()`.
+- [x] `main`: overlay owned by `std::make_unique<QmlOverlay>`, all users (resize
+      handler, hit test, `QmlInputForwarder`, frame timer) capture the raw pointer
+      **by value**; the frame timer quits when `Root::renderOneFrame()` returns
+      `false` (render system gone) instead of calling into a dead engine.
+      Also ordered the teardown: `renderTimer.stop()` → `ctx.setResizeHandler(nullptr)`
+      → `qmlOverlay.reset()` before returning, because `ctx` (Bites' Qt event
+      filter, and our resize handler) is destroyed *after* main's locals and could
+      otherwise call back into a destroyed overlay.
+- [x] QML URL handling: `QmlOverlay.cpp:qmlUrlFor()` — a `:`-prefixed path
+      (`":/overlay.qml"`) now becomes `qrc:/overlay.qml` instead of being
+      stat'ed as the file `:/:/overlay.qml`; a URL that already has a scheme
+      (`qrc:`, `file:`) is used as given; then resource-by-name, then local path,
+      then path relative to the binary (order unchanged from before).
+- [x] Move includes to the top (`OgreApp.h`); `OrbitInput`/helpers already in their own
+      header; deprecated `SharedPtr::isNull()/setNull()` replaced.
+- [x] Build + smoke run.
+
+### 7. Performance (keep readback for now)
+- [x] Dirty flag: `QmlOverlay` connects `QQuickRenderControl::renderRequested` and
+      `sceneChanged` to `markDirty()`, and the frame timer calls
+      `renderIfDirty()`, which skips scene-graph render **and** readback **and**
+      upload when nothing asked for a new frame (`mDirty` is also set by `resize()`,
+      and cleared before drawing so a change during a frame is picked up next tick).
+      Measured with a temporary counter (since removed), 13 s run, mouse untouched:
+        - 625 timer ticks → **2** overlay frames (the two startup ones);
+        - driving a `sceneControls` property from C++ once per second → exactly
+          ~2 frames per change (the overlay wakes up; the QML checkbox repaints).
+      Idle CPU of the whole app (`timeout 12 ./run.sh`, shell `time`, Ogre still
+      rendering at 16 ms): **7.02 s CPU (user 3.40 + sys 3.62) → 1.28 s CPU
+      (user 1.03 + sys 0.25)**, i.e. ~5.5x less; the sys time collapsing is the
+      per-frame 3 MB `glGetTexImage` readback + `blitFromMemory` going away.
+- [x] Build + smoke run + visual check **passed** (user): hover highlight, press
+      feedback, slider drags and the §3 resize pass all behave, i.e. gating frames
+      on `renderRequested`/`sceneChanged` did not freeze any UI feedback.
+      The "stalled animation" risk noted below did not materialize, so the
+      forwarder-side `markDirty()` fallback was not needed.
+- [ ] (Stretch, ask first) replace readback with direct texture sharing / rendering into an
+      Ogre-owned texture. Not part of the first pass because it is an architectural change.
+
+### 7b. QML controls are functional (done, ahead of 6/7 at the user's request)
+- [x] New `SceneControls.{h,cpp}`: a `QObject` that owns the head pose
+      (`rotationX` pitch, `rotationY` yaw, `wireframe`) and is exposed to QML as the
+      `sceneControls` context property (`Q_PROPERTY` + `NOTIFY`), so sliders, checkbox and
+      the mouse orbit all drive one state instead of three copies.
+- [x] `QmlOverlay::setContextObject(name, object)` — the generic hook for handing C++
+      objects to the QML file (applied in `initialize()` next to `overlayConfig`).
+- [x] `overlay.qml`: `value: scene.rotationX` + `onMoved: scene.rotationX = value`
+      (`onMoved` fires only on user interaction, which avoids a binding loop), same for
+      yaw and the checkbox (`checked` / `onToggled`), and "Reset View" → `scene.resetView()`.
+      Labels now show the signed angle. An `inertScene` fallback object keeps the file
+      loadable with plain `qmlscene`.
+- [x] Controls panel widened to 260x130 so the angle labels fit.
+- [x] `OrbitInput` no longer rotates the node itself: it emits a (pitch, yaw) delta to
+      `SceneControls::rotateBy()` via `setRotateHandler()`, so orbiting moves the sliders.
+      `Scene` now also carries `headNode`/`headEntity`.
+- [x] **Angles are bidirectional**: orientation is applied absolutely
+      (`resetOrientation()` + `yaw` + `pitch`) instead of accumulating `rotate()` calls, so
+      there is no drift. Drags *wrap* through ±180 and keep going in the same direction;
+      slider writes *clamp* to the slider range (wrapping would teleport the handle).
+- [x] Sign convention unified with the sliders: dragging right → positive yaw (handle
+      right), dragging down → positive pitch. Previously the yaw drag was inverted.
+- [x] Wireframe = polygon mode per pass on the head's subentity materials
+      (`Pass::setPolygonMode`, ogrehead.mesh has several subentities). Note: those materials
+      are shared resources; fine for one head, would need a per-entity clone otherwise.
+- [x] Verified automatically (temporary probe in `main`, since removed):
+      `setYaw=90` → node quaternion `(0,1,0 @ 90°)` **and** QML slider value 90;
+      `setPitch=-45` → slider -45 too; `wire=on` → checkbox `checked=1`, material pass
+      polygon mode = WIREFRAME; a real press+drag at 25% of the yaw slider moved the C++
+      yaw 90 → -31.7 (QML → C++ through the forwarded input path, orbit correctly ignored
+      it); an orbit drag of +60/+40 px moved the angles by exactly +24 yaw / +8 pitch and
+      the sliders followed; `resetView` returned everything to 0 and solid shading;
+      `rotateBy(+200)` → -160, `rotateBy(-400)` → +160 (wrap both ways), and a 300 write
+      clamped to 180.
+- [x] Visual check passed (user, after the §14 click fix): Reset View fires (slow and quick
+      clicks), Wireframe toggles, both sliders drag, orbit unaffected.
+
+### 8. Portability seam: `OverlayBackend`  (done; no behaviour change)
+- [x] `OverlayBackend.h` — the driver-specific contract: `graphicsApi()`,
+      `create(Ogre::RenderWindow*, w, h)`, `resize(w, h) -> QQuickRenderTarget`,
+      `graphicsDevice()`, `renderTarget()`, `makeCurrent()/doneCurrent()`,
+      `readback() -> QImage`, `activateOgreContext()`.
+      Two deliberate deviations from the original sketch:
+      * `beginRender()` became `makeCurrent()/doneCurrent()`. The scene-graph calls
+        (`beginFrame/polishItems/sync/render/endFrame`) are *not* API-specific — Qt
+        routes them through the device the window was given — so they stay in
+        `QmlOverlay::render()`; the backend only owns the context.
+      * `resize()` returns the new `QQuickRenderTarget` instead of setting it itself:
+        only `QmlOverlay` can call `QQuickWindow::setRenderTarget()`, and the old
+        target must stay referenced by the window until the new one is set.
+      `create()` deliberately leaves its device **current** on success — the render
+      control, `setGraphicsDevice()` and `initialize()` all need it current — and
+      releases it on failure.
+- [x] `GlBackend.{h,cpp}` — moved out of `QmlOverlay`: `QOpenGLContext`, `QOffscreenSurface`,
+      `QOpenGLFramebufferObject`, `QQuickGraphicsDevice::fromOpenGLContext`,
+      `QQuickRenderTarget::fromOpenGLTexture`, `mFbo->toImage()`, and the
+      `getCustomAttribute("GLCONTEXT")` call. `QmlOverlay` keeps engine / window / input /
+      QML / Ogre-texture logic (incl. the fixed-size blit target from §3) and only calls
+      the backend. Note: the QML context is created *unshared* — it never shared Ogre's;
+      the two only meet through the CPU readback, which is why `activateOgreContext()`
+      has to exist.
+- [x] `createOverlayBackend(const Ogre::RenderSystem&)` factory (`OverlayBackend.cpp`) keyed
+      on `RenderSystem::getName()`; unknown systems log a warning and fall back to the GL
+      backend. Called once from the `QmlOverlay` constructor — the render system is final
+      by then (`initApp()` ran before the overlay is built). Note: `RenderWindow` has no
+      `getRenderSystem()`; the system comes from `Ogre::Root::getSingletonPtr()`.
+- [x] `main.cpp`: `QQuickWindow::setGraphicsApi(qmlOverlay->graphicsApi())` now runs after
+      `initApp()` (render system known) and before `initialize()` creates the QML window;
+      the hard-coded pre-`initApp()` call is gone. `QmlOverlay::graphicsApi()` exposes it
+      without exposing the backend type.
+- [x] Build + smoke run at 1024x768: clean build, `timeout 6 ./run.sh` exits 124, no
+      backend/QML warnings in the log, and the factory did *not* warn, confirming the
+      restored renderer name `OpenGL 3+ Rendering Subsystem` (`~/.cache/OgreQmlProto/ogre.cfg:1`)
+      matches the factory's name list. No visual change expected or reported.
+
+### 9. Renderer selection: `--renderer=`  (done)
+- [x] Override `oneTimeConfig()` in `QmlApplicationContext` (virtual, `mRoot` is protected —
+      `OgreApplicationContextBase.h:176/302`, base impl at `:209`): when a name is requested,
+      it resolves to an installed render system and calls `mRoot->setRenderSystem(rs)`;
+      otherwise Bites' `restoreConfig()`/config-dialog path stays in charge unchanged.
+      Resolution is exact name first, then a **unique** case-insensitive fragment, so
+      `--renderer=3+` / `--renderer=gl3plus` / `--renderer=es 2` work. A fragment that matches
+      several systems (`--renderer=gl`) is treated like an unknown name, not resolved by
+      "first match".
+- [x] A name that does not resolve prints every available render system and exits 1
+      (`oneTimeConfig()` returns false → `initApp()` stops before `setup()`, `main` returns
+      after `ctx.initApp()`; nothing is rendered or created).
+- [x] Also reads `OGREQML_RENDERER`; flag wins over env (same pattern as `--ui-scale`).
+      Parsing moved into one `settingsFromCommandLine()` / `AppSettings` pair.
+- [x] Logs the requested name and the active one at startup (`Requested renderer …`,
+      `Using render system …`).
+- [x] Persisted choice: `~/.cache/OgreQmlProto/ogre.cfg` still contains
+      `Render System=OpenGL 3+ Rendering Subsystem` and is why no config dialog appears.
+      **Finding:** the flag is a per-run override only. Bites writes `ogre.cfg` from
+      `closeApp()`, which this app never calls (it owns the teardown in `main`), so running
+      with `--renderer="OpenGL Rendering Subsystem"` leaves `ogre.cfg` untouched — verified
+      after the legacy run below. If teardown ever switches to `closeApp()`, `saveConfig()`
+      will start persisting the override and that has to be revisited.
+- [x] Smoke tests: default (GL3+ from cfg) → 124; `--renderer=3+` → 124 with
+      `Using render system OpenGL 3+ Rendering Subsystem`; legacy GL (exact name, and via
+      `OGREQML_RENDERER`) → 124; `--renderer=nope` and `--renderer=gl` → exit 1 with the
+      three render systems listed; env+flag together → flag wins.
+
+### 10. First real second renderer: legacy `RenderSystem_GL`
+- Facts: `RenderSystem_GL`, `RenderSystem_GL3Plus`, `RenderSystem_GLES2` are all installed
+  (`/usr/local/ogre/share/OGRE/plugins.cfg:9-11`). `GLCONTEXT` is provided by **GLSupport**,
+  so all three expose it; the readback path only uses `TextureManager::createManual` +
+  `HardwarePixelBuffer::blitFromMemory`, which every render system implements.
+- [x] Run with legacy GL and record what breaks: it starts, creates the window, and the overlay
+      backend finds its `GLCONTEXT` (no `GlBackend:`/`QmlOverlay:` warnings, `timeout 8 ./run.sh
+      --renderer="OpenGL Rendering Subsystem"` exits 124). Both render systems declare
+      `Ogre::GLContext` from structurally identical headers (`setCurrent()` is the first virtual),
+      which is why the cast in `GlBackend::activateOgreContext()` works for both. Still to check
+      (needs the user's eyes, not logs): the overlay's panel material under the fixed pipeline —
+      sRGB/mipmap/filtering differences and whether the texture updates at all.
+- [ ] GLES2 is *not* a desktop option in 14.5: its windowing backends are EAGL/Android only
+      (`RenderSystems/GLES2/src/{EAGL,GLSLES}`), and it has no `GLCONTEXT` on X11.
+- [ ] For each failure decide: support it, or document it as a limitation.
+
+### 11. Vulkan render system (optional; needs an Ogre rebuild)
+- Facts: the RS is in the source tree but off (`OGRE_BUILD_RENDERSYSTEM_VULKAN` defaults
+  FALSE, `ogre/CMakeLists.txt:300`; glslang plugin follows it). The SDK is installed here
+  (`vulkan.h`, `glslangValidator`, `glslc`, `libvulkan.so.1`).
+- [ ] Rebuild + install Ogre with the Vulkan RS and `Plugin_GLSLANG`, add
+      `Plugin=RenderSystem_Vulkan` to `plugins.cfg`.
+- [ ] Keep QML on Qt's GL backend, Ogre on Vulkan, keep the CPU upload: the only real work is
+      a Vulkan `activateOgreContext()` (device/queue, no `GLCONTEXT` attribute).
+- [ ] **Ask before starting** the Qt-Vulkan half: `QQuickRenderTarget::fromVulkanImage` and
+      `QQuickGraphicsDevice::{fromPhysicalDevice, fromDeviceObjects}` exist in Qt 6.12, but
+      `QQuickVulkanRenderControl` is *not* in the installed private headers, so driving
+      `QQuickRenderControl` over Vulkan means hand-written QRhi command-buffer plumbing.
+
+### 12. Platform axis (optional)
+- Bites already abstracts windowing: `ApplicationContextQt` (ours), `ApplicationContextSDL`,
+  `ApplicationContextAndroid`. Installed Qt platform plugins: `xcb`, `wayland`, `eglfs`,
+  `linuxfb`, `vkkhrdisplay`, `offscreen`, `minimal`, `vnc`.
+- [ ] Wayland: minimal repro of the Ogre EGL-Wayland init crash
+      (`RenderSystems/GL3Plus/src/windowing/EGL/Wayland/`), then a `QT_QPA_PLATFORM=wayland`
+      profile in `run.sh` (it must still hard-set, not default, the GL env vars).
+- [ ] `--windowing=qt|sdl`: `ApplicationContextSDL` variant, then re-verify the context bridge
+      and the Ogre→Qt input mapping for that backend.
+- [ ] Embedded: eglfs / linuxfb / vkkhrdisplay — needs the platform's native surface instead of
+      `QOffscreenSurface`; known HiDPI/DPR limitation still open.
+- [ ] Windows/macOS notes for later: vcpkg Ogre (no pkg-config), D3D11/Metal RS and
+      `QQuickRenderTarget::{fromD3D11Texture, fromMetalTexture}`, and drop the `run.sh`
+      GL-integration exports entirely.
+
+### 13. Reuse: package QML-in-Ogre as a component (after 6-10; parts of 11/12 are the tiers below)
+- Facts: the prototype already splits into driver-specific code (the step-8 `OverlayBackend`
+  seam), a self-contained QML/Qt core (`QmlOverlay`: engine, window, render control, input
+  forwarding, context objects) and app-level glue that today lives in `main.cpp`
+  (`QmlApplicationContext` resize hook, `QmlInputForwarder`, `setupQmlOverlay()` material +
+  panel plumbing, the frame timer, the overlay-system render-queue listener).
+- Decision: **a C++ library with Bites-level glue, not an Ogre `Plugin` as the primary unit.**
+  Rationale: an `Ogre::Plugin` is loaded by `Root` during engine init and cannot own the Qt
+  side (a `QGuiApplication` must already exist, and the app must drive the frame timer), and
+  it would force a Qt-linked shared object on every consumer. The Bites application context is
+  where resize, input and the render loop already meet — that is the natural host. A plugin is
+  still the right mechanism for one narrow piece: a custom `OverlayElement` factory.
+- Support requirement: the component must work on the major renderer/platform combinations,
+  not just today's GL3Plus + xcb. Tiers (this promotes steps 9/10 from "optional" to required
+  for the component, and gives 11/12 a defined role):
+  | Tier | Configuration | Status / plan link |
+  |---|---|---|
+  | **Required** (must pass, tested in every smoke run) | Ogre GL3Plus + Qt `xcb`, readback path | today's path; steps 1-8 |
+  | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12) | required for a 1.0 component |
+  | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | Wayland (blocked by the Ogre EGL-Wayland init crash), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (needs the §7-stretch per-API texture path) | track per item, not release-blocking |
+  | **Unsupported** | GLES2 on desktop (no X11 windowing/`GLCONTEXT`, step 10) | detect at startup and abort with a clear message |
+  - [ ] The `OverlayBackend` factory from step 8 becomes the component's **public extension
+        point**: a new renderer/platform is a new backend class + a factory key, never a change
+        inside the core. Header and contract documented in the component.
+  - [ ] The tier table ships in the README as the support matrix; each Supported/Experimental
+        row lists its platform env requirements (the things `run.sh` hard-sets today).
+  - [ ] `createOverlayBackend()` failure policy: unknown render system → warning + GL fallback
+        stays for the prototype, but the component API makes fallback an explicit opt-in
+        (`createOverlayBackend(rs, /*allowFallback=*/...)` or an error return), so
+        Experimental-tier misconfiguration is loud.
+- Layering (the step-8 seam is the library boundary):
+  - [ ] `QmlRenderTarget` — core, mostly today's `QmlOverlay`: RenderControl + `OverlayBackend`
+        + Ogre texture. API: `initialize(qmlUrl)`, `render()`, `resize(w,h)`, input forwarders,
+        `setContextObject()`, `wantsMouse()`, `getOgreTexture()`. No hard-coded QML file or
+        control wiring.
+  - [ ] `QmlOverlayApplication` — the "new Bite": subclass of `ApplicationContextQt` that owns
+        a `QmlRenderTarget`, wires `windowResized()`, installs the input forwarder, registers
+        the overlay-system render-queue listener on every scene manager (the 2b bug becomes the
+        component's job, not the app's), and runs the frame timer with the step-7 dirty flag.
+        Hooks: `addContextObject()`, `setUiScaleMode()`.
+  - [ ] Optional `QmlPanelOverlayElement : Ogre::OverlayElement` + `OverlayElementFactory`, so
+        panels can be declared in `.overlay` XML like built-in elements; optionally shipped as
+        an `Ogre::Plugin` that only registers the factory (keeps the plugin Qt-free? no — it
+        registers an element backed by the Qt core, so this stays an optional extra, static
+        first).
+  - [ ] `SceneControls` stays app-side (it knows the scene); only the `setContextObject`
+        channel moves into the component.
+- [ ] CMake: build as a separate `ogreqml` target (static library first, shared later if
+      needed); consider a package config so consumers use `find_package(OgreQml)`.
+- [ ] `run.sh` env requirements (`QT_XCB_GL_INTEGRATION=xcb_egl` etc.) documented in the
+      component README; optionally an `checkGlIntegration()` helper that warns early when the
+      Qt/Ogre context bridge would fail.
+- [ ] Acceptance: the prototype `main.cpp` becomes a plain consumer of the component — same
+      behaviour, `main()` reduced to scene setup + `SceneControls` + flags.
+- [ ] Acceptance: the example runs (build + `timeout 5s` smoke + user visual check) in the
+      Required tier and, before a 1.0 label, in both Supported configurations —
+      `--renderer=OpenGL Rendering Subsystem` and `--windowing=sdl`. Steps 9 and 10 are hard
+      prerequisites for this step, not optional extras.
+- Non-goals here: QML module / qmldir packaging, dynamic plugin ABI, docs beyond a README.
+
+### General rule: visual checks are the user's
+
+- Never judge rendered output with LLM image analysis (no screenshot "review" by the model).
+  Any step that needs a look at the screen stops and hands a concrete checklist to the user.
+- In-app measurement is fine and preferred where possible (`copyContentsToMemory` probes,
+  value dumps) — that is measuring, not judging.
+- **Console/log output counts as measurement, not as a visual check** (`[fwd]` input lines,
+  `qWarning` probes, QML `console.log`). When a symptom is reported, ask for the log output
+  first — only the parts of a checklist that cannot be seen in logs need a human eye.
+
+### 14. Bug hunt from the 3/7b visual check (closed except the shelved drag-resize item)
+
+Reported by the user during the step-3/7b visual check:
+
+- "Reset View" button does not fire; checkbox does not fire.
+- Resize → UI looks stretched/blurry, and afterwards no QML control reacts at all
+  (suspected coordinate mismatch).
+
+Evidence so far:
+
+- Clicking Reset with a real mouse shows `[fwd] press btn=1 at 877,36` and
+  `[fwd] release btn=1 at 877,36` — press *and* release reach the C++ forwarder with the
+  correct button (`BUTTON_LEFT == 1`, the Qt bridge passes Qt's `LeftButton=1` through
+  unchanged) and plausible coordinates. So the break is **after** `postEvent(mQuickWindow, …)`
+  — in QML-side delivery/hit-testing. (Button/CheckBox need release; sliders only react to
+  press+move, which matches why sliders still worked.)
+- Bites facts read from `~/Projects/rl/deps/ogre/Components/Bites/`:
+  - the event filter is **application-wide**; `_fireInputEvent` runs for every event to every
+    `QWindow` — including events we post to the offscreen `QQuickWindow` (feedback-loop risk,
+    but user logs show one press/release pair per click → the winId filter in
+    `_fireInputEvent` does filter them out; needs confirming in the probe).
+  - listeners registered via the one-arg `addInputListener` are keyed on the **native
+    window's winId**, so probe events must be posted to the native `QWindow` to walk the same
+    chain as real OS events.
+- Step 7b's synthetic verification injected events directly into `QmlOverlay::mousePressed/…`
+  — it bypassed the Bites `eventFilter → convert → _fireInputEvent` hop. That gap is now
+  covered by an end-to-end probe.
+
+Fix workflow:
+
+- [x] Temporary probe harness (`OGREQML_AUTOPROBE=1`): programmatic clicks posted to the
+      **native** `QWindow` (full chain incl. Bites `eventFilter`), dumps of
+      native/Ogre/QQuickWindow/FBO/Ogre-texture/QML-root sizes and item
+      `pressed`/`containsMouse`/`checked`.
+- [x] Probe results — **not reproducible automatically**:
+      - startup click on resetButton: pressed → clicked → `[sc] resetView` ✓
+      - checkbox click: pressed → toggled → `[sc] setWireframe true` ✓
+      - hover-then-click (no jiggle move): ✓
+      - `showMaximized()` (→1920x1022): all sizes consistent, clicks work ✓
+      - `showNormal` + burst drag-resize (6 rapid steps to 1280x720): all sizes consistent,
+        both controls work ✓ (note: plain `resize()` while maximized is ignored by Qt/WM —
+        probe artifact, not an app bug)
+      - DPR 1; feedback-loop check: one `[fwd]` line per real X11 move — `_fireInputEvent`'s
+        winId filter does keep the offscreen QQuickWindow's posted events out of the listeners.
+- [x] Mechanism of the "canceled" symptom is now **identified and reproduced**:
+      `QQuickAbstractButtonPrivate::handleMove()` (qtdeclarative 6.12,
+      `src/quicktemplates/qquickabstractbutton.cpp:169`) does
+      `setPressed(keepPressed || q->contains(point))`. So *any* mouse-move event
+      delivered to the pressed control at a point outside its rect drops
+      `pressed`; the following release then takes the `else` branch in
+      `handleRelease()` and emits `canceled()` instead of `released()`/`clicked()`
+      (or `handleUngrab()` emits it directly). Probe evidence:
+      - press at button centre + move 200 px away + release at centre →
+        `[qml] resetCANCELED pressed=false`, no `clicked`  (reproduced)
+      - press + move +3,+2 inside + release → `clicked` ✓
+      - approach stream (20 hover moves at report rate) + press + jitter moves +
+        release → `clicked` ✓
+      So the chain itself is correct; a real click only cancels when a *forwarded
+      move lands outside the control* — which happens either because the user
+      really dragged off, or because the coordinates we forward do not match what
+      the user sees on screen.
+- [x] **Resize stretch/blur resolved** (sub-symptom (b)). Root cause, proven with
+      `saveOgreTexture` readbacks + pixel-bbox measurement: on this GL/RTSS path a
+      runtime rebind to a **recreated** manual texture never takes — the GPU sampler
+      stays latched to the original 1024x768 texture object even though the CPU
+      `TextureUnitState` and the texture readback are correct (texture content always
+      exact, composite scaled by window/1024).
+      Fix ("Option A"): allocate the blit target **once** in `initialize()` at
+      ≥ primary-screen size, never change the texture object; resize updates only
+      `panel->setUV(0,0, w/texW, h/texH)` + a 1:1 `blitFromMemory` into the top-left;
+      material rebind (`setTexture` + `mat->reload()`) happens only on an actual
+      grow. Measured exact at 1024x768 / 1600x900 / 800x600 / 1280x720 / 1920x1022
+      (QML marker 100x50 at 100,300 → composited 100x50 at 100,300 everywhere;
+      exactly one `[tex] created 1920x1080`, zero rebinds).
+      ("Option B" — recreate per resize + deferred rebind — was rejected: the
+      rebind is the broken link, B is a timing band-aid over it.)
+- [x] Window-resize **drag behavior**: the first drag-resize gesture is ignored /
+      only kicks in later. **Root cause found via raw-XCB trace + atom lookup:**
+      KWin starts an interactive resize with a `_NET_WM_SYNC_REQUEST`
+      (WM_PROTOCOLS ClientMessage, quantum = 2×configure-serial), applies one
+      configure, then *stalls the drag* until the window's
+      `_NET_WM_SYNC_REQUEST_COUNTER` (XSync resource) reaches the quantum. Qt
+      only bumps that counter from the QWidget paint path; our bare `QWindow`
+      never does, so KWin waits forever. Log evidence: first drag = exactly one
+      sync request + one 1023x767 configure, then 13 s silence; second drag
+      works because KWin drops sync negotiation for the window after timing out.
+      Fix attempt: `XcbSyncAck` native-event filter (`XcbSyncAck.h/.cpp`) answers every
+      `_NET_WM_SYNC_REQUEST` immediately with `XSyncSetCounter(counter, quantum)`
+      — safe here because XWayland composites the surface atomically. Always on.
+      (The raw-XCB tracer that produced this evidence was removed with the other
+      probes; see the cleanup note below.)
+      **Status: implemented but ineffective, shelved.** The ack demonstrably fires
+      (`[x11 …] sync ack: counter 0x… <- …`) yet KWin still stalls the first drag,
+      so the counter is not what (or not all that) KWin waits for. Root cause
+      unconfirmed; the user asked to focus on the click bug first. Revisit later —
+      note that the current answer is the pragmatic one: a second drag works
+      because KWin drops sync negotiation after its timeout.
+- [x] Temporary probe code **removed** (render/resize/dump/autoprobe harness,
+      QML probe markers, `[stage]`/`[tex]`/`[qmlgeom]`/`[resize]` logs,
+      `OGREQML_AUTOPROBE`/`DUMPFRAMES`/`DUMPQML`/`PROBE_SIZES`). The input trace
+      and click harness were removed too, once the click fix was verified
+      (see the two items below): `OGREQML_INPUTTRACE`/`OGREQML_TRACEFILE`
+      (`[ntv]` native events, `[rcv]` press/release receivers, `[fwd]` forwarder +
+      device state, `[evf]` Qt Quick delivery incl. grabber/point/device state,
+      `[grab]` grab transitions), `InputProbe.h`, `NativeEventTrace`,
+      `QmlOverlay::eventFilter`/`installInputTrace`, `X11Trace.{h,cpp}`
+      (kept only the useful part, as `XcbSyncAck.{h,cpp}`), the
+      `OGREQML_AUTOSTRIKE`/`_FWD` harness and `tools/` (see below), and the
+      `[sc]` logging in `SceneControls`. Side effect: no Qt private modules are
+      needed any more — `CMakeLists.txt` dropped `GuiPrivate`, `QuickPrivate`,
+      `QuickTemplates2(Private)` and `OGREQML_ASYNC_INPUT` is gone (synchronous
+      delivery is simply the implementation now).
+      Everything removed is documented here; rebuilding the input trace means:
+      an app-wide `eventFilter` printing press/release receivers, an
+      `installEventFilter` on the `QQuickWindow` + each control printing
+      `QEventPoint` state/pos and `QQuickWindowPrivate::touchPoints`-style grabber
+      info, a `QPointingDevice::grabChanged` connect (the decisive one — it names
+      the event that changes the exclusive grab), and
+      `QPointingDevicePrivate::activePoints` for device-level `grab=`/`passive=`.
+      All of it needs `Qt6::GuiPrivate` + `Qt6::QuickPrivate` +
+      `Qt6::QuickTemplates2Private`.
+- [x] **Click bug: root cause found and fixed.** The decisive measurement was the
+      device-level probe (`InputProbe.h`: `QPointingDevicePrivate::activePoints`,
+      plus a `QPointingDevice::grabChanged` hook logging the event that changes the
+      grab). Real click trace:
+      - press: `[grab] resetButton transition=0x10 ev=press` — grab taken, button pressed;
+      - release: `[fwd] release … {pt0 Released grab=resetButton}` — the grab is still
+        alive when the event is forwarded;
+      - then `[grab] resetButton transition=0x20 ev=release` **before** the forwarded
+        release is delivered, and the window filter sees `grabber=none`.
+      Explanation: Qt also dispatches the physical event to the Ogre render window in
+      the same call stack. When that platform delivery finishes, the *shared* pointing
+      device's point record (which is where the exclusive grab lives) is reset.
+      A **posted** release therefore reaches the Quick window with no grabber;
+      `deliverMatchingPointsToItem` early-returns for end events when the item is not
+      an exclusive grabber, so the release never reaches the button — it stays
+      `pressed` until the ungrab path emits `canceled()`.
+      Synthetic clicks (harness) never reproduced it because no platform delivery runs
+      between the posted press and the posted release.
+      Fix: forward input **synchronously** (`QCoreApplication::sendEvent` instead of
+      `postEvent`, `QmlOverlay::deliverToQuick()`), so press and release stay inside
+      one point lifetime; the button handles the release, fires `clicked()` and drops
+      its own grab before the platform bookkeeping can interfere.
+      `OGREQML_ASYNC_INPUT=1` (an A/B switch used while debugging; removed with the
+      other probes — switching `deliverToQuick()` back to `postEvent` reproduces it).
+      Verified: real-input trace now shows `[evf] <item> release … grabber=<item>`
+      followed by the ungrab for all 12 press/release pairs of the checklist run
+      (4× Reset View, 2× Wireframe, slider drags); `[sc] resetView` / `setWireframe`
+      fire from real clicks; user confirmed the UI behaves.
+- [x] Debug tooling **removed after the fix was verified** (it was opt-in and is
+      recorded here in case the bug family comes back):
+      - `OGREQML_AUTOSTRIKE=1` — built the same `QMouseEvent`s the forwarders build
+        and **posted** them at a named control (the async path, i.e. the bug), plus
+        `OGREQML_AUTOSTRIKE_FWD=1` which called `mousePressed`/`mouseReleased`
+        instead (the real forwarder path); `QQuickAbstractButton` signal watchers
+        logged `clicked`/`canceled`/`toggled`. Deterministic, no human clicking
+        needed — the cheapest thing to rebuild first.
+      - `tools/xstrike.cpp` (XTEST/XSendEvent injector + window lister) and
+        `tools/mousestrike.cpp` (uinput mouse): **unusable in this session** —
+        XTEST is ignored by XWayland, `XSendEvent` never becomes a Qt event, and a
+        uinput device registers but does not move the Wayland cursor. Deleted; the
+        finding stands, so do not retry that route — real input has to come from
+        the user's physical mouse, and deterministic synthetic input from the
+        in-app harness.
+- [x] Remaining symptom (c) "dead input after resize": **not reproducible** — the
+      resize/controls pass after the synchronous-delivery fix showed controls
+      working before and after resizing, at several sizes. It was the same
+      grab-lifetime bug, just noticed during a resize session.
+- [x] Re-run probe after the fix: §7b checklist confirmed by the user on real input.
+      The §3 resize checklist is still open (needs a resize pass with the current build).
+
+### Reference: what is API-specific (now behind `OverlayBackend`)
+| Where | Coupling |
+|---|---|
+| `main.cpp` (`initApp()` after, overlay `initialize()` before) | `QQuickWindow::setGraphicsApi(qmlOverlay->graphicsApi())` |
+| `GlBackend.cpp` (`create`/`createFbo`/`resize`/`graphicsDevice`/`renderTarget`/`readback`) | `QOpenGLContext`, `QOffscreenSurface`, `QOpenGLFramebufferObject`, `fromOpenGLContext`, `fromOpenGLTexture`, `mFbo->toImage()` |
+| `GlBackend.cpp` (`activateOgreContext`) | `getCustomAttribute("GLCONTEXT")`, `RenderSystems/GL3Plus/OgreGLContext.h` |
+| `OverlayBackend.cpp` (`createOverlayBackend`) | mapping `RenderSystem::getName()` -> backend |
+| `run.sh` | `QT_QPA_PLATFORM=xcb`, `EGL_PLATFORM=x11`, `QT_XCB_GL_INTEGRATION=xcb_egl` |
+
+`QmlOverlay.cpp` itself has no GL includes left (grep for `QOpenGL\|OgreGLContext` is empty);
+it only calls `OverlayBackend` virtuals plus the render-system-agnostic Ogre calls.
+
+Everything else (`createManual(PF_A8R8G8B8, TU_DYNAMIC_WRITE_ONLY)`, `blitFromMemory`,
+panel material, overlay/panel plumbing) is render-system agnostic — which is why the
+readback path keeps working for any Ogre render system while direct texture sharing
+(§7 stretch) is per-API work.
+
+## Notes / non-goals
+- Keyboard and double-click forwarding are out of scope for this prototype pass (Ogre's Qt
+  bridge does not deliver double-clicks and only gives SDL keycodes).
+- HiDPI coordinate scaling is a known limitation; the app is validated at DPR 1.
