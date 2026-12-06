@@ -168,9 +168,10 @@ target_link_libraries(myapp PRIVATE OgreQml::ogreqml)
 
 The package config re-finds Qt and the Ogre pkg-config modules, and re-adds the Ogre install's
 `pkgconfig` directory to `PKG_CONFIG_PATH`, so a consumer needs no setup beyond
-`CMAKE_PREFIX_PATH`. Verified with a 60-line application outside this tree: Bites host +
-`attachSceneManager()` + `setQmlSource()`, no scene, no flags - it starts under X11, maps a
-1024x768 window and runs until killed (501 log lines, 0 errors from the component, 7 script
-errors from its own unscoped media, see above). The QML file is not part of the package: an
-application ships its own.
+`CMAKE_PREFIX_PATH`. The tree keeps that check reproducible: `examples/consumer/` is a small
+external application (Bites host + `attachSceneManager()` + `setQmlSource()` + a QML bridge
+object) and `scripts/verify-installed-package.sh` runs the whole chain - build, install to a
+prefix, build the consumer against it, 5 s smoke run. Measured on this machine: 506 log lines,
+window mapped 1024x768, 0 errors from the component, 7 script errors from the consumer's own
+unscoped media (see above). The QML file is not part of the package: an application ships its own.
 

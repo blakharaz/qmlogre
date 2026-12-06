@@ -684,6 +684,14 @@ uses EGL. Consequences observed:
       own flag parsing, `setRenderer()` is the API), and X11-side pixel grabbing is useless here -
       `XGetImage` on the Qt window raises `BadMatch` under the compositor and X11 root coordinates
       for an XWayland window are not its screen position, so visual acceptance stays manual.
+      The PR that ships the component made this check reproducible: `examples/consumer` +
+      `scripts/verify-installed-package.sh` run install → build-against-prefix → 5 s smoke
+      (measured here: 506 log lines, "window mapped 1024x768", 0 component errors, the same
+      7 unscoped-media script errors). The fixes PR #46 reviewed on the windowing host were
+      reconciled into the extracted classes on the way: `glEnvironmentUsable()` + the SDL
+      pairing rejections + the `QT_XCB_GL_INTEGRATION` default back in app `main.cpp`, the
+      `Root::endRenderingQueued()` stop into `QmlOverlayHost::renderFrame()`, and the
+      unique_ptr member teardown into `QtGlBackend`.
 - [x] `run.sh` env requirements (`QT_XCB_GL_INTEGRATION=xcb_egl` etc.) documented in the
       component README; the optional `checkGlIntegration()` helper that would warn early when the
       Qt/Ogre context bridge would fail - implemented since
