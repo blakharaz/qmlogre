@@ -30,6 +30,9 @@ env:
   ACTIONLINT_VERSION: "1.7.12"       # rhysd/actionlint
   SONAR_SCAN_VERSION: "v8.5.1"       # SonarSource/sonarqube-scan-action
   PATHS_FILTER_VERSION: "v3"         # dorny/paths-filter
+  # The release tag is derived from these versions + revision at runtime
+  # (env values cannot reference other env values in GitHub Actions).
+  TOOLCHAIN_REVISION: "v1"    # bump when build flags/deps layout change
   QT_VERSION: "6.12.1"        # keep in sync with the dev machine (Qt 6.8 is the floor)
   OGRE_VERSION: "v14.5.2"     # keep in sync with the dev machine
   QT_DIR: /opt/Qt
@@ -128,33 +131,40 @@ jobs:
       # Qt before Ogre: Ogre builds its BitesQt component only when it *finds*
       # Qt at configure time, and the repo's find_package(OgreQml) consumer
       # path hard-requires OGRE-BitesQt.pc.
-      - name: Cache Qt
-        id: cache-qt
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.QT_DIR }}
-          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu24.04-v1
+      # Single source of truth for the release name: version variables + a
+      # revision bumped only when the toolchain build recipe changes.
+      - name: Derive toolchain tag
+        run: echo "TOOLCHAIN_TAG=toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}" >> "$GITHUB_ENV"
 
-      - name: Install Qt ${{ env.QT_VERSION }} (aqtinstall)
-        if: steps.cache-qt.outputs.cache-hit != 'true'
+      # Prebuilt trees first (published by toolchain.yml). Release assets of a
+      # public repo need no auth; TLS-only curl per the Sonar security rule.
+      - name: Download Qt ${{ env.QT_VERSION }}
+        id: dl-qt
+        continue-on-error: true
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/${{ github.repository }}/releases/download/$TOOLCHAIN_TAG/qt-${{ env.QT_VERSION }}-gcc_64.tar.gz" \
+            -o "$RUNNER_TEMP/qt.tgz"
+          tar -xzf "$RUNNER_TEMP/qt.tgz" -C /opt
+
+      - name: Install Qt ${{ env.QT_VERSION }} (source fallback)
+        if: steps.dl-qt.outcome != 'success'
         run: |
           python3 -m pipx install aqtinstall
-          # Only the archives this project consumes (QuickControls2 is shipped
-          # inside qtdeclarative since Qt 6.4); skips docs/examples for cache size.
-          # Full path: pipx's ~/.local/bin is not on PATH within the same step.
           ~/.local/bin/aqt install-qt linux desktop "$QT_VERSION" gcc_64 -O "$QT_DIR" \
             --archives qtbase qtdeclarative qtshadertools qtsvg
 
-      - name: Cache Ogre
-        id: cache-ogre
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.OGRE_PREFIX }}
-          # BitesQt links Qt, so the Qt version is part of Ogre's cache key.
-          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu24.04-v1
+      - name: Download Ogre ${{ env.OGRE_VERSION }}
+        id: dl-ogre
+        continue-on-error: true
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/${{ github.repository }}/releases/download/$TOOLCHAIN_TAG/ogre-${{ env.OGRE_VERSION }}.tar.gz" \
+            -o "$RUNNER_TEMP/ogre.tgz"
+          tar -xzf "$RUNNER_TEMP/ogre.tgz" -C /usr/local
 
-      - name: Build and install Ogre ${{ env.OGRE_VERSION }}
-        if: steps.cache-ogre.outputs.cache-hit != 'true'
+      - name: Build and install Ogre ${{ env.OGRE_VERSION }} (source fallback)
+        if: steps.dl-ogre.outcome != 'success'
         run: |
           git clone --depth 1 --branch "$OGRE_VERSION" https://github.com/OGRECave/ogre
           cmake -S ogre -B ogre-build -G Ninja \

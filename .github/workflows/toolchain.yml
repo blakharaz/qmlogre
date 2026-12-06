@@ -1,0 +1,137 @@
+# Reproducible Ogre + Qt provisioning (CI_PLAN.md §1 option A, §8 phase 2).
+# Builds the dependency trees ONCE per pinned version, publishes them as
+# versioned GitHub Release assets, and lets every PR job download them instead
+# of rebuilding Ogre from source. The release tag is derived from the version
+# variables + TOOLCHAIN_REVISION; bump a version or the revision (for build-flag
+# changes) to publish a new, immutable release.
+
+name: Toolchain
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 1 * *'   # monthly refresh of the base image packages
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: "6.12.1"
+  OGRE_VERSION: "v14.5.2"
+  TOOLCHAIN_REVISION: "v1"   # bump when the build recipe changes
+  QT_DIR: /opt/Qt
+  OGRE_PREFIX: /usr/local/ogre
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # create the release and upload assets
+    steps:
+      # Same dependency set as ci.yml's deps job (Ogre's own linux CI is the
+      # reference for the graphics packages).
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config git ccache \
+            python3 python3-pip python3-pipx \
+            libglvnd-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libgles2-mesa-dev mesa-vulkan-drivers \
+            libvulkan-dev libvulkan-volk-dev libglslang-dev libspirv-tools-dev \
+            spirv-headers \
+            libx11-dev libxext-dev libxcb1-dev libxcursor-dev libxrandr-dev \
+            libxi-dev libxtst-dev libxkbcommon-dev \
+            libfreetype6-dev libpugixml-dev libzzip-dev \
+            libsdl2-dev
+
+      - name: Prepare install directories
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
+
+      # Cache the same trees so the monthly job only repacks/publishes when
+      # nothing version-pinned changed.
+      - name: Cache Qt
+        id: cache-qt
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu24.04-v1
+
+      - name: Install Qt ${{ env.QT_VERSION }} (aqtinstall)
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pipx install aqtinstall
+          ~/.local/bin/aqt install-qt linux desktop "$QT_VERSION" gcc_64 -O "$QT_DIR" \
+            --archives qtbase qtdeclarative qtshadertools qtsvg
+
+      - name: Cache Ogre
+        id: cache-ogre
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu24.04-v1
+
+      # Qt must be present first: Ogre only builds BitesQt when it finds Qt
+      # at configure time, and the CMakeLists requires OGRE-BitesQt.pc.
+      - name: Build and install Ogre ${{ env.OGRE_VERSION }}
+        if: steps.cache-ogre.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$OGRE_VERSION" https://github.com/OGRECave/ogre
+          cmake -S ogre -B ogre-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$OGRE_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64" \
+            -DOGRE_BUILD_DEPENDENCIES=OFF \
+            -DOGRE_BUILD_SAMPLES=OFF \
+            -DOGRE_BUILD_TESTS=OFF \
+            -DOGRE_BUILD_RENDERSYSTEM_GL=ON \
+            -DOGRE_BUILD_RENDERSYSTEM_GL3PLUS=ON \
+            -DOGRE_BUILD_RENDERSYSTEM_VULKAN=ON \
+            -DOGRE_BUILD_PLUGIN_GLSLANG=ON \
+            -DOGRE_BUILD_COMPONENT_OVERLAY=ON \
+            -DOGRE_BUILD_COMPONENT_BITES=ON \
+            -DOGRE_BUILD_COMPONENT_RTSHADERSYSTEM=ON
+          cmake --build ogre-build --parallel
+          cmake --install ogre-build
+
+      - name: Verify the dependency trees
+        run: |
+          export PKG_CONFIG_PATH="$OGRE_PREFIX/lib/pkgconfig"
+          pkg-config --modversion OGRE OGRE-Bites OGRE-BitesQt \
+            OGRE-RTShaderSystem OGRE-Overlay
+          test -f "$OGRE_PREFIX/include/OGRE/RenderSystems/Vulkan/OgreVulkanRenderSystem.h"
+          test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/cmake/Qt6/Qt6Config.cmake"
+
+      # One place derives the release tag from the pinned versions + revision;
+      # ci.yml derives the identical string from the same variables.
+      - name: Derive toolchain tag
+        run: echo "TOOLCHAIN_TAG=toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}" >> "$GITHUB_ENV"
+
+      # The archives keep their install-relative top-level directories:
+      #   qt-<version>-gcc_64.tar.gz  -> extract with -C /opt
+      #   ogre-<version>.tar.gz       -> extract with -C /usr/local
+      - name: Pack the toolchain
+        run: |
+          tar -czf "$RUNNER_TEMP/qt-$QT_VERSION-gcc_64.tar.gz" -C /opt Qt
+          tar -czf "$RUNNER_TEMP/ogre-$OGRE_VERSION.tar.gz" -C /usr/local ogre
+          cd "$RUNNER_TEMP" && sha256sum qt-*.tar.gz ogre-*.tar.gz > SHA256SUMS
+          ls -lh "$RUNNER_TEMP"/*.tar.gz "$RUNNER_TEMP"/SHA256SUMS
+
+      # gh (preinstalled on GitHub runners) + GITHUB_TOKEN: no third-party
+      # action to pin, and least-privilege write scope on this job only.
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$TOOLCHAIN_TAG" >/dev/null 2>&1 \
+            || gh release create "$TOOLCHAIN_TAG" --target "$GITHUB_SHA" \
+                 --title "Toolchain $TOOLCHAIN_TAG" \
+                 --notes "Pinned Ogre $OGRE_VERSION + Qt $QT_VERSION for CI. Rebuild from .github/workflows/toolchain.yml; verify with SHA256SUMS."
+          gh release upload "$TOOLCHAIN_TAG" \
+            "$RUNNER_TEMP"/qt-*.tar.gz \
+            "$RUNNER_TEMP"/ogre-*.tar.gz \
+            "$RUNNER_TEMP"/SHA256SUMS --clobber
+          echo "### Toolchain $TOOLCHAIN_TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TOOLCHAIN_TAG" >> "$GITHUB_STEP_SUMMARY"

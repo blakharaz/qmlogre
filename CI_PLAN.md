@@ -192,8 +192,18 @@ See §5 for the edition/licensing choice and the required setup.
 
 ### 2.3 `toolchain.yml`
 
-`workflow_dispatch` + path filter + monthly schedule → build image → push to GHCR →
-job that runs the self-check configure. Bumping Qt/Ogre is *a PR to `ci/toolchain/`*,
+Manual dispatch + monthly schedule → build Qt 6.12.1 and Ogre v14.5.2 once →
+self-check the install trees → pack them as `qt-…tar.gz` / `ogre-…tar.gz` with
+`SHA256SUMS` → publish as assets of the immutable release tag
+`toolchain-ogre-14.5.2-qt-6.12.1-v1`, derived at runtime from the pinned
+`OGRE_VERSION` / `QT_VERSION` plus a `TOOLCHAIN_REVISION` bumped only when the
+build recipe changes. `ci.yml`'s `deps` job derives the same tag and downloads those
+assets (TLS-only `curl`) with the original source build as fallback. Bumping a
+version or a build flag means a new tag, published by this workflow.
+The original GHCR-image idea from §1 option A remains the longer-term upgrade;
+versioned tarballs are the simpler binary distribution for one toolchain.
+
+Bumping Qt/Ogre is *a PR to `ci/toolchain/`*,
 reviewed like any other change; PRs then build against the new tag by bumping
 `TOOLCHAIN_IMAGE` in `ci.yml`.
 
@@ -329,10 +339,15 @@ Variant if a paid self-hosted Server exists later: same workflow, point
 
 ## 6. Branch protection & merge flow
 
-`main` requires: `style`, all four `build (…)` legs, `analyze` (Sonar gate).
-Squash-merge only; PRs get the small `ci/` labels so the toolchain-bump PRs
-(different required checks: toolchain self-check) are distinguishable.
-Admin pushes: allowed during phase 1 (prototype), tightened once tests exist.
+`main` requires the single aggregate **`ci-gate`** check, which covers every
+gating job (`validate`, `changes`, `deps`, `build` matrix, `sonar`). Matrix job
+names are dynamic, so one stable context is required instead. Settings:
+strict (base must be up to date), `enforce_admins=true`, force pushes and branch
+deletion disabled, squash-only merges.
+
+When a new gating job is added, it must be added to `ci-gate`'s `needs` and
+result-check list — that is the only required status check on `main`.
+PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 
 ## 7. Decisions to make before implementing
 
