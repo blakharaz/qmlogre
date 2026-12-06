@@ -1,8 +1,9 @@
 # Reproducible Ogre + Qt provisioning (CI_PLAN.md §1 option A, §8 phase 2).
 # Builds the dependency trees ONCE per pinned version, publishes them as
 # versioned GitHub Release assets, and lets every PR job download them instead
-# of rebuilding Ogre from source. Releases are immutable-by-convention: bump
-# RELEASE_TAG when any input version or build flag changes.
+# of rebuilding Ogre from source. The release tag is derived from the version
+# variables + TOOLCHAIN_REVISION; bump a version or the revision (for build-flag
+# changes) to publish a new, immutable release.
 
 name: Toolchain
 
@@ -17,7 +18,7 @@ permissions:
 env:
   QT_VERSION: "6.12.1"
   OGRE_VERSION: "v14.5.2"
-  RELEASE_TAG: "toolchain-ogre-14.5.2-qt-6.12.1-v1"
+  TOOLCHAIN_REVISION: "v1"   # bump when the build recipe changes
   QT_DIR: /opt/Qt
   OGRE_PREFIX: /usr/local/ogre
 
@@ -103,6 +104,11 @@ jobs:
           test -f "$OGRE_PREFIX/include/OGRE/RenderSystems/Vulkan/OgreVulkanRenderSystem.h"
           test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/cmake/Qt6/Qt6Config.cmake"
 
+      # One place derives the release tag from the pinned versions + revision;
+      # ci.yml derives the identical string from the same variables.
+      - name: Derive toolchain tag
+        run: echo "TOOLCHAIN_TAG=toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}" >> "$GITHUB_ENV"
+
       # The archives keep their install-relative top-level directories:
       #   qt-<version>-gcc_64.tar.gz  -> extract with -C /opt
       #   ogre-<version>.tar.gz       -> extract with -C /usr/local
@@ -119,13 +125,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 \
-            || gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" \
-                 --title "Toolchain $RELEASE_TAG" \
+          gh release view "$TOOLCHAIN_TAG" >/dev/null 2>&1 \
+            || gh release create "$TOOLCHAIN_TAG" --target "$GITHUB_SHA" \
+                 --title "Toolchain $TOOLCHAIN_TAG" \
                  --notes "Pinned Ogre $OGRE_VERSION + Qt $QT_VERSION for CI. Rebuild from .github/workflows/toolchain.yml; verify with SHA256SUMS."
-          gh release upload "$RELEASE_TAG" \
+          gh release upload "$TOOLCHAIN_TAG" \
             "$RUNNER_TEMP"/qt-*.tar.gz \
             "$RUNNER_TEMP"/ogre-*.tar.gz \
             "$RUNNER_TEMP"/SHA256SUMS --clobber
-          echo "### Toolchain $RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
-          echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Toolchain $TOOLCHAIN_TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TOOLCHAIN_TAG" >> "$GITHUB_STEP_SUMMARY"

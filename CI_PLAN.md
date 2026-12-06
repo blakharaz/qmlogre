@@ -195,7 +195,9 @@ See §5 for the edition/licensing choice and the required setup.
 Manual dispatch + monthly schedule → build Qt 6.12.1 and Ogre v14.5.2 once →
 self-check the install trees → pack them as `qt-…tar.gz` / `ogre-…tar.gz` with
 `SHA256SUMS` → publish as assets of the immutable release tag
-`toolchain-ogre-14.5.2-qt-6.12.1-v1`. `ci.yml`'s `deps` job downloads those
+`toolchain-ogre-14.5.2-qt-6.12.1-v1`, derived at runtime from the pinned
+`OGRE_VERSION` / `QT_VERSION` plus a `TOOLCHAIN_REVISION` bumped only when the
+build recipe changes. `ci.yml`'s `deps` job derives the same tag and downloads those
 assets (TLS-only `curl`) with the original source build as fallback. Bumping a
 version or a build flag means a new tag, published by this workflow.
 The original GHCR-image idea from §1 option A remains the longer-term upgrade;

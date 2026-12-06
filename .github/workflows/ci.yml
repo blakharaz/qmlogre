@@ -30,8 +30,9 @@ env:
   ACTIONLINT_VERSION: "1.7.12"       # rhysd/actionlint
   SONAR_SCAN_VERSION: "v8.5.1"       # SonarSource/sonarqube-scan-action
   PATHS_FILTER_VERSION: "v3"         # dorny/paths-filter
-  # Release published by toolchain.yml; download beats rebuilding Ogre per PR.
-  TOOLCHAIN_TAG: "toolchain-ogre-14.5.2-qt-6.12.1-v1"
+  # The release tag is derived from these versions + revision at runtime
+  # (env values cannot reference other env values in GitHub Actions).
+  TOOLCHAIN_REVISION: "v1"    # bump when build flags/deps layout change
   QT_VERSION: "6.12.1"        # keep in sync with the dev machine (Qt 6.8 is the floor)
   OGRE_VERSION: "v14.5.2"     # keep in sync with the dev machine
   QT_DIR: /opt/Qt
@@ -130,6 +131,11 @@ jobs:
       # Qt before Ogre: Ogre builds its BitesQt component only when it *finds*
       # Qt at configure time, and the repo's find_package(OgreQml) consumer
       # path hard-requires OGRE-BitesQt.pc.
+      # Single source of truth for the release name: version variables + a
+      # revision bumped only when the toolchain build recipe changes.
+      - name: Derive toolchain tag
+        run: echo "TOOLCHAIN_TAG=toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}" >> "$GITHUB_ENV"
+
       # Prebuilt trees first (published by toolchain.yml). Release assets of a
       # public repo need no auth; TLS-only curl per the Sonar security rule.
       - name: Download Qt ${{ env.QT_VERSION }}
@@ -137,7 +143,7 @@ jobs:
         continue-on-error: true
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL \
-            "https://github.com/${{ github.repository }}/releases/download/${{ env.TOOLCHAIN_TAG }}/qt-${{ env.QT_VERSION }}-gcc_64.tar.gz" \
+            "https://github.com/${{ github.repository }}/releases/download/$TOOLCHAIN_TAG/qt-${{ env.QT_VERSION }}-gcc_64.tar.gz" \
             -o "$RUNNER_TEMP/qt.tgz"
           tar -xzf "$RUNNER_TEMP/qt.tgz" -C /opt
 
@@ -153,7 +159,7 @@ jobs:
         continue-on-error: true
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL \
-            "https://github.com/${{ github.repository }}/releases/download/${{ env.TOOLCHAIN_TAG }}/ogre-${{ env.OGRE_VERSION }}.tar.gz" \
+            "https://github.com/${{ github.repository }}/releases/download/$TOOLCHAIN_TAG/ogre-${{ env.OGRE_VERSION }}.tar.gz" \
             -o "$RUNNER_TEMP/ogre.tgz"
           tar -xzf "$RUNNER_TEMP/ogre.tgz" -C /usr/local
 
