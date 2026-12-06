@@ -394,12 +394,19 @@ uses EGL. Consequences observed:
       eglfs/linuxfb/vkkhrdisplay have no window to share with it). Verified: `wayland`,
       `eglfs`, `offscreen` → exit 1 with
       `Qt platform plugin <name> is not supported with --windowing=qt: this Ogre build only
-      has X11 windowing. Use QT_QPA_PLATFORM=xcb (see run.sh), or --windowing=sdl.` and no
+      has X11 windowing. Use QT_QPA_PLATFORM=xcb (see run.sh); --windowing=sdl only helps
+      where an X11 display exists (SDL opens its own X11 window).` and no
       `_createRenderWindow` line. An unknown `--windowing=` value is likewise exit 1.
-      The SDL host is not guarded: Qt there only provides the QML scene graph's GL, but it
-      still needs a plugin whose display matches Ogre's - `xcb` works, `offscreen` dies with
-      an X11 `BadAccess` in `X_GLXMakeCurrent`, `wayland` starts (SDL is kept on X11 with
+      The SDL host is guarded against the pairings that cannot work either: no `DISPLAY`
+      while SDL uses its default `x11` video driver, and a Qt platform plugin without an
+      X11 display (`offscreen` died with an X11 `BadAccess` in `X_GLXMakeCurrent`) both
+      exit 1 before `initApp()`. `xcb` works, `wayland` starts (SDL is kept on X11 with
       `SDL_VIDEODRIVER=x11`) with the EGL pairing unverified visually.
+      The frame timer also stops on `Root::endRenderingQueued()`, the flag Bites sets for
+      the quit requests it understands (`SDL_QUIT`, Qt's `QEvent::Quit`, its config
+      dialog) - we drive frames from a Qt timer, not `Root::startRendering()`, so nothing
+      else would notice it. Closing an SDL window still does not stop the loop: Bites
+      ignores `SDL_WINDOWEVENT_CLOSE`, so no end is ever queued (see below).
       Embedded platforms (eglfs / linuxfb / vkkhrdisplay) therefore stay unimplemented: they
       need the platform's native surface instead of `QOffscreenSurface` plus an Ogre
       windowing path this build does not have. HiDPI/DPR stays open.

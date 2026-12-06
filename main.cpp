@@ -288,11 +288,40 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
         {
             qCritical().noquote() << "Qt platform plugin" << QGuiApplication::platformName()
                                   << "is not supported with --windowing=qt: this Ogre build only has X11"
-                                  << "windowing. Use QT_QPA_PLATFORM=xcb (see run.sh), or --windowing=sdl.";
+                                  << "windowing. Use QT_QPA_PLATFORM=xcb (see run.sh); --windowing=sdl only"
+                                  << "helps where an X11 display exists (SDL opens its own X11 window).";
             return 1;
         }
 
         ctx.useQtEventLoop(true);
+    }
+    else
+    {
+        // The SDL host brings its own window, so Bites never hands Ogre a Qt window -
+        // but Qt's GL and that window still have to sit on one display, and SDL's
+        // default video driver is x11 (PLAN.md §12). Both failures below used to die
+        // inside Ogre/Mesa instead of reporting anything.
+        if (const QString videoDriver = qEnvironmentVariable("SDL_VIDEODRIVER", QStringLiteral("x11")).toLower();
+            videoDriver == QLatin1String("x11") && qEnvironmentVariableIsEmpty("DISPLAY"))
+        {
+            qCritical().noquote() << "--windowing=sdl needs an X11 display: SDL_VIDEODRIVER is" << videoDriver
+                                  << "and DISPLAY is not set, so neither SDL's window nor Ogre's X11 windowing"
+                                  << "can be created. Run under X11/XWayland (see run.sh), or use"
+                                  << "--windowing=qt with QT_QPA_PLATFORM=xcb.";
+            return 1;
+        }
+
+        if (const QString platform = QGuiApplication::platformName();
+            platform != QLatin1String("xcb") && platform != QLatin1String("wayland"))
+        {
+            // offscreen/minimal/eglfs/linuxfb/vkkhrdisplay have no X11 display for
+            // SDL's window to match, and Ogre's X11 windowing then dies with BadAccess
+            // in X_GLXMakeCurrent.
+            qCritical().noquote() << "Qt platform plugin" << platform
+                                  << "has no X11 display to share with --windowing=sdl (SDL_VIDEODRIVER=x11)."
+                                  << "Use QT_QPA_PLATFORM=xcb, or --windowing=qt on an X11 display.";
+            return 1;
+        }
     }
 
     if (!settings.renderer.isEmpty())
@@ -381,6 +410,17 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
                          // SDL has no Qt event loop feeding it, so its input, resize and close
                          // events have to be pumped here; the Qt host's pump is a no-op.
                          ctx.pumpWindowEvents();
+
+                         // A quit request that Bites understands (SDL_QUIT, Qt's QEvent::Quit,
+                         // its config dialog buttons) ends up as Root::queueEndRendering(). We
+                         // drive frames from this timer instead of Root::startRendering(), so
+                         // nothing else looks at that flag.
+                         if (root->endRenderingQueued())
+                         {
+                             qInfo() << "Render loop ended by a quit request, quitting";
+                             QCoreApplication::quit();
+                             return;
+                         }
 
                          overlay->renderIfDirty();
 
