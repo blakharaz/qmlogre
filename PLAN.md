@@ -385,6 +385,10 @@ uses EGL. Consequences observed:
       terminates the process - `timeout` has to escalate to SIGKILL (exit 137 instead of
       124) and Ctrl-C does not quit an SDL-windowed run; smoke tests clean up with
       `pkill -9 -x OgreQmlProto`.
+      Log-level verification only so far: both hosts reach the render loop with
+      `Using render system ... with SDL windowing` and no `QmlOverlay:` warnings, i.e. sync,
+      readback and the texture upload all worked. Whether the panel is actually on screen and
+      clickable there is a visual judgement - checklist sent to the user.
 - [x] Startup guards replace the crash paths: with `--windowing=qt` any Qt platform plugin
       but `xcb` is rejected before `initApp()` (this Ogre build only has X11 windowing, and
       eglfs/linuxfb/vkkhrdisplay have no window to share with it). Verified: `wayland`,
