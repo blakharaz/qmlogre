@@ -82,7 +82,8 @@ jobs:
         if: steps.cache-qt.outputs.cache-hit != 'true'
         run: |
           # pipx run avoids depending on where pipx places bin symlinks on the runner.
-          pipx run --spec aqtinstall==3.3.0 aqt install-qt linux desktop "$QT_VERSION" gcc_64 -O "$QT_DIR" \
+          # Qt 6.12's online repository names the arch linux_gcc_64 (install dir stays gcc_64).
+          pipx run --spec aqtinstall==3.3.0 aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O "$QT_DIR" \
             --archives qtbase qtdeclarative qtshadertools qtsvg
 
       - name: Cache Ogre
