@@ -18,7 +18,11 @@ class Bridge : public QObject
 
 public:
     using QObject::QObject;
-    QString label() const { return QStringLiteral("consumer: overlay from an installed package"); }
+
+    QString label() const
+    {
+        return QStringLiteral("consumer: overlay from an installed package");
+    }
 };
 
 class ConsumerApp : public QmlOverlayApplication
