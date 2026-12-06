@@ -1,0 +1,17 @@
+---
+# Mirrors OGRECave/ogre's `_clang-format` (v14.5.x) so code written against
+# Ogre's APIs keeps the same visual style as the engine itself.
+BasedOnStyle: LLVM
+UseTab: Never
+ColumnLimit: 120
+IndentWidth: 4
+AccessModifierOffset: -4
+PointerAlignment: Left
+Standard: Cpp11
+Cpp11BracedListStyle: true
+BreakBeforeBraces: Allman
+# From Rastullahs Lockenpracht's rl/.clang-format: keep Allman even for tiny
+# functions and indent namespaces, matching the existing code in this repo.
+AllowShortFunctionsOnASingleLine: None
+NamespaceIndentation: All
+...

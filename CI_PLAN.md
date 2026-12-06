@@ -127,18 +127,18 @@ env:
   TOOLCHAIN_IMAGE: ghcr.io/blakharaz/qmlogre-ci:ogre-14.5.3-qt-6.8.3-REPLACE
 
 jobs:
-  style:                     # fast, no Ogre needed beyond configure
+  style:                     # fast, always runs, part of ci-gate
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
-      - name: clang-format check
-        run: |
-          sudo apt-get update && sudo apt-get install -y clang-format
-          git ls-files '*.cpp' '*.h' | grep -v vulkan-shim \
-            | xargs clang-format --dry-run --Werror
-      - name: qmllint overlay.qml
-        # qmllint ships with Qt — this is the only static check QML files get.
-        run: docker run --rm -v $PWD:/src ${TOOLCHAIN_IMAGE} /usr/local/Qt/.../qmllint /src/overlay.qml
+      - uses: actions/checkout@v5
+      - apt install clang-format + qt6-declarative-dev-tools,
+        qt6-qmllint-plugins, qml6-module-qtquick[-controls]
+      - clang-format --dry-run --Werror on tracked C++ (excluding vendored shims)
+      - qmllint on tracked .qml files (a no-op until QML sources land)
+
+`.clang-format` mirrors Ogre's `_clang-format` (LLVM base, Allman, 120 cols,
+4 spaces) plus two settings from Rastullahs' `rl/.clang-format`
+(`NamespaceIndentation: All`, `AllowShortFunctionsOnASingleLine: None`).
 
   build:
     runs-on: ubuntu-26.04
@@ -361,7 +361,7 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 | D2 | `-Werror` in CI now or later? | later — report warnings first, fatal once the tree is clean per compiler |
 | D3 | Smoke test in the PR gate, or nightly only? | PR gate once it exists — it's ~seconds under llvmpipe at a small window size |
 | D4 | GHCR image or per-job cache (§1 A vs B)? | GHCR image |
-| D5 | `.clang-format` file — introduce one (churns the tree in one commit) or skip format enforcement? | introduce it, one dedicated commit |
+| D5 | `.clang-format` file — introduce one or skip format enforcement? | **resolved: Ogre-based config added; tree already conformed** |
 
 ## 8. Rollout phases (each independently shippable)
 
@@ -372,20 +372,22 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
    (gcc/clang × Release/Debug × static/SHARED, ccache, concurrency cancel, plus
    an assert that the Vulkan direct path really compiled). A bootstrap
    `main.cpp` / `CMakeLists.txt` make the matrix verifiable now without the
-   heavy toolchain; it activates when those files declare Qt/Ogre. No tests,
-   no Sonar, no style job yet.
+   heavy toolchain; it activates when those files declare Qt/Ogre. No tests
+   yet; Sonar and style/lint arrive in later phases.
    Acceptance: PR red/green is trustworthy for build breaks — the bootstrap
    matrix must go green in minutes, and once the renderer sources land,
    `pkg-config --modversion` reports 14.5.2 for all five components.
-2. **Toolchain image**: `toolchain.yml` + self-check; PR jobs switch to the tag.
-   Acceptance: PR wall time < 10 min, cache-hit predictable.
+2. **Toolchain artifacts** — done: `toolchain.yml` publishes versioned Qt/Ogre
+   tarballs + SHA256SUMS; `deps` downloads them with a source-build fallback.
+   Acceptance: PR wall time < 10 min once artifacts exist.
 3. **Tests**: `enable_testing()` + unit tests + `--frames/--exit` smoke test +
    ctest job. Acceptance: an intentional overlay-pump regression fails CI.
 4. **Sonar**: onboard SonarCloud, `sonar-project.properties`, dedicated `sonar`
    job. Acceptance: PRs show inline findings; red gate blocks
    merge; missing `SONAR_TOKEN` is an error, never a silent skip.
-5. **Hygiene**: `.clang-format` + `style` job, qmllint, badges in README, nightly
-   lavapipe job.
+5. **Hygiene** — style portion done: `.clang-format`, fast `style` job with
+   clang-format + qmllint, wired into `ci-gate`. Remaining: README badges and
+   the nightly lavapipe job (#8).
 
 ## 9. Open risks
 
