@@ -26,7 +26,7 @@ on:
         description: 'Build-recipe revision (same versions, different flags)'
         type: string
         required: true
-        default: 'v2'
+        default: 'v3'
   schedule:
     - cron: '17 3 1 * *'   # monthly refresh, always uses the defaults below
 
@@ -37,9 +37,16 @@ env:
   # `inputs` is empty for scheduled runs, so those always use the defaults.
   QT_VERSION: ${{ inputs.qt_version || '6.12.1' }}
   OGRE_VERSION: ${{ inputs.ogre_version || 'v14.5.2' }}
-  TOOLCHAIN_REVISION: ${{ inputs.toolchain_revision || 'v2' }}
+  # v3: vendored the ICU 73 runtime into the Qt tree (aqt's binaries link
+  # ICU 73; Ubuntu 26.04 ships ICU 78 and no release ships 73).
+  TOOLCHAIN_REVISION: ${{ inputs.toolchain_revision || 'v3' }}
   QT_DIR: /opt/Qt
   OGRE_PREFIX: /usr/local/ogre
+  # Debian sid snapshot of ICU 73, permanent snapshot.debian.org URL pinned
+  # by content hash. Extracted into Qt's own lib dir; Qt's binaries resolve
+  # it via their RUNPATH ($ORIGIN/../lib), making the tarball self-contained.
+  ICU73_DEB_URL: https://snapshot.debian.org/archive/debian/20230617T000000Z/pool/main/i/icu/libicu73_73.2-1_amd64.deb
+  ICU73_DEB_SHA256: 2ae3e9cb9ff6999c856177c1c49473c4b0d45a41672aca62ed07bf52a2fb0c1d
 
 jobs:
   build-and-publish:
@@ -76,7 +83,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ env.QT_DIR }}
-          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
 
       - name: Install Qt ${{ env.QT_VERSION }} (aqtinstall)
         if: steps.cache-qt.outputs.cache-hit != 'true'
@@ -86,12 +93,29 @@ jobs:
           pipx run --spec aqtinstall==3.3.0 aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O "$QT_DIR" \
             --archives qtbase qtdeclarative qtshadertools qtsvg
 
+      # aqt's prebuilt Qt binaries link ICU 73; Ubuntu 26.04 ships ICU 78 and
+      # no distro release has 73. Vendored into Qt's own lib dir (RUNPATH
+      # $ORIGIN/../lib) so the published tarball is self-contained; without
+      # this, qmlimportscanner/libQt6Core fail on every consumer job.
+      - name: Vendor ICU 73 runtime into the Qt tree
+        run: |
+          qtlib="$QT_DIR/$QT_VERSION/gcc_64/lib"
+          if [ -f "$qtlib/libicui18n.so.73" ]; then
+            echo "already vendored"
+            exit 0
+          fi
+          curl --proto '=https' --tlsv1.2 -fsSL "$ICU73_DEB_URL" -o "$RUNNER_TEMP/libicu73.deb"
+          echo "$ICU73_DEB_SHA256  $RUNNER_TEMP/libicu73.deb" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/icu" && (cd "$RUNNER_TEMP/icu" && ar x ../libicu73.deb)
+          tar -xf "$RUNNER_TEMP/icu/data.tar.xz" -C "$RUNNER_TEMP/icu"
+          cp -a "$RUNNER_TEMP/icu"/usr/lib/*/libicu{data,i18n,uc}.so.73* "$qtlib/"
+
       - name: Cache Ogre
         id: cache-ogre
         uses: actions/cache@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
-          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
 
       # Qt must be present first: Ogre only builds BitesQt when it finds Qt
       # at configure time, and the CMakeLists requires OGRE-BitesQt.pc.

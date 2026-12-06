@@ -195,7 +195,7 @@ See §5 for the edition/licensing choice and the required setup.
 Manual dispatch + monthly schedule → build Qt 6.12.1 and Ogre v14.5.2 once →
 self-check the install trees → pack them as `qt-…tar.gz` / `ogre-…tar.gz` with
 `SHA256SUMS` → publish as assets of the immutable release tag
-`toolchain-ogre-14.5.2-qt-6.12.1-v2`, derived at runtime from the pinned
+`toolchain-ogre-14.5.2-qt-6.12.1-v3`, derived at runtime from the pinned
 `OGRE_VERSION` / `QT_VERSION` plus a `TOOLCHAIN_REVISION` bumped only when the
 build recipe changes. Manual dispatch accepts `ogre_version`, `qt_version` and
 `toolchain_revision` overrides (scheduled runs always use the defaults); to make
@@ -207,9 +207,15 @@ version or a build flag means a new tag, published by this workflow.
 The original GHCR-image idea from §1 option A remains the longer-term upgrade;
 versioned tarballs are the simpler binary distribution for one toolchain.
 
-Bumping Qt/Ogre is *a PR to `ci/toolchain/`*,
-reviewed like any other change; PRs then build against the new tag by bumping
-`TOOLCHAIN_IMAGE` in `ci.yml`.
+**ICU 73 vendoring (v3 recipe).** aqt's prebuilt Qt binaries link ICU 73;
+Ubuntu 26.04 ships ICU 78 and no current distro release carries 73, so
+`qmlimportscanner` and `libQt6Core` fail out of the box. Both `toolchain.yml`
+and `deps`' aqt fallback extract the pinned Debian-sid `libicu73` deb
+(snapshot.debian.org, sha256-pinned) into Qt's own `lib/` directory — the
+RUNPATH (`$ORIGIN/../lib`) Qt binaries already use — so the published tarball
+is self-contained. `deps` is also the sole *producer* of the Qt/Ogre
+`actions/cache` entries that `build`/`sonar` restore; the keys include
+`TOOLCHAIN_REVISION` so a recipe change can never restore a stale tree.
 
 ## 3. Caching and cost
 

@@ -34,11 +34,18 @@ env:
   # (env values cannot reference other env values in GitHub Actions).
   # To consume an alternate toolchain published by a manual toolchain.yml run,
   # set the matching repo variables before opening the PR (unset = defaults).
-  TOOLCHAIN_REVISION: ${{ vars.TOOLCHAIN_REVISION || 'v2' }}
+  # v3: Qt tarballs also carry the ICU 73 runtime that aqt's Qt binaries
+  # link against (Ubuntu 26.04 ships ICU 78; no current release ships 73).
+  TOOLCHAIN_REVISION: ${{ vars.TOOLCHAIN_REVISION || 'v3' }}
   QT_VERSION: ${{ vars.QT_VERSION || '6.12.1' }}   # dev machine: 6.12.1 (6.8 is the floor)
   OGRE_VERSION: ${{ vars.OGRE_VERSION || 'v14.5.2' }}
   QT_DIR: /opt/Qt
   OGRE_PREFIX: /usr/local/ogre
+  # Debian sid snapshot of ICU 73 (the soname aqt's Qt 6.12.1 binaries link),
+  # permanent snapshot.debian.org URL pinned by content hash. Extracted into
+  # Qt's own lib dir, which Qt's binaries find via RUNPATH ($ORIGIN/../lib).
+  ICU73_DEB_URL: https://snapshot.debian.org/archive/debian/20230617T000000Z/pool/main/i/icu/libicu73_73.2-1_amd64.deb
+  ICU73_DEB_SHA256: 2ae3e9cb9ff6999c856177c1c49473c4b0d45a41672aca62ed07bf52a2fb0c1d
 
 jobs:
   # Fast lane: runs on every PR in ~1 min. actionlint catches broken workflow
@@ -171,10 +178,22 @@ jobs:
       - name: Derive toolchain tag
         run: echo "TOOLCHAIN_TAG=toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}" >> "$GITHUB_ENV"
 
+      # The build/sonar jobs only restore these two keys, so this job is the
+      # single producer: actions/cache saves the installed trees at job end.
+      # The revision is in the key so a recipe change (ICU vendoring) can
+      # never restore a stale tree.
+      - name: Cache Qt ${{ env.QT_VERSION }}
+        id: cache-qt
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
       # Prebuilt trees first (published by toolchain.yml). Release assets of a
       # public repo need no auth; TLS-only curl per the Sonar security rule.
       - name: Download Qt ${{ env.QT_VERSION }}
         id: dl-qt
+        if: steps.cache-qt.outputs.cache-hit != 'true'
         continue-on-error: true
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL \
@@ -183,15 +202,41 @@ jobs:
           tar -xzf "$RUNNER_TEMP/qt.tgz" -C /opt
 
       - name: Install Qt ${{ env.QT_VERSION }} (source fallback)
-        if: steps.dl-qt.outcome != 'success'
+        if: steps.cache-qt.outputs.cache-hit != 'true' && steps.dl-qt.outcome != 'success'
         run: |
           # pipx run avoids depending on where pipx places bin symlinks on the runner.
           # Qt 6.12's online repository names the arch linux_gcc_64 (install dir stays gcc_64).
           pipx run --spec aqtinstall==3.3.0 aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O "$QT_DIR" \
             --archives qtbase qtdeclarative qtshadertools qtsvg
 
+      # aqt's prebuilt Qt binaries link ICU 73; Ubuntu 26.04 ships ICU 78 and
+      # no distro release has 73, so vendor the runtime into Qt's own lib dir
+      # (RUNPATH $ORIGIN/../lib resolves it for qmake tools and libQt6Core).
+      # v3 tarballs already carry these files; idempotent for older trees.
+      - name: Vendor ICU 73 runtime into the Qt tree
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          qtlib="$QT_DIR/$QT_VERSION/gcc_64/lib"
+          if [ -f "$qtlib/libicui18n.so.73" ]; then
+            echo "already vendored"
+            exit 0
+          fi
+          curl --proto '=https' --tlsv1.2 -fsSL "$ICU73_DEB_URL" -o "$RUNNER_TEMP/libicu73.deb"
+          echo "$ICU73_DEB_SHA256  $RUNNER_TEMP/libicu73.deb" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/icu" && (cd "$RUNNER_TEMP/icu" && ar x ../libicu73.deb)
+          tar -xf "$RUNNER_TEMP/icu/data.tar.xz" -C "$RUNNER_TEMP/icu"
+          cp -a "$RUNNER_TEMP/icu"/usr/lib/*/libicu{data,i18n,uc}.so.73* "$qtlib/"
+
+      - name: Cache Ogre ${{ env.OGRE_VERSION }}
+        id: cache-ogre
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
       - name: Download Ogre ${{ env.OGRE_VERSION }}
         id: dl-ogre
+        if: steps.cache-ogre.outputs.cache-hit != 'true'
         continue-on-error: true
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL \
@@ -200,7 +245,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/ogre.tgz" -C /usr/local
 
       - name: Build and install Ogre ${{ env.OGRE_VERSION }} (source fallback)
-        if: steps.dl-ogre.outcome != 'success'
+        if: steps.cache-ogre.outputs.cache-hit != 'true' && steps.dl-ogre.outcome != 'success'
         run: |
           git clone --depth 1 --branch "$OGRE_VERSION" https://github.com/OGRECave/ogre
           cmake -S ogre -B ogre-build -G Ninja \
@@ -229,6 +274,7 @@ jobs:
             OGRE-RTShaderSystem OGRE-Overlay
           test -f "$OGRE_PREFIX/include/OGRE/RenderSystems/Vulkan/OgreVulkanRenderSystem.h"
           test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/cmake/Qt6/Qt6Config.cmake"
+          test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/libicui18n.so.73"
 
   build:
     runs-on: ubuntu-26.04
@@ -269,14 +315,14 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ env.QT_DIR }}
-          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
 
       - name: Cache Ogre
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         uses: actions/cache@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
-          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
 
       - name: Cache ccache
         if: needs.validate.outputs.needs_ogre_qt == 'true'
@@ -312,11 +358,17 @@ jobs:
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
 
-      # The zero-copy overlay path is conditional by design; in CI it must be
-      # compiled, not silently skipped. Ninja object layout makes that checkable.
+      # The zero-copy overlay path is conditional by design; once the repo
+      # carries the Vulkan backend sources, CI must prove it compiled rather
+      # than silently skipping it. Before those sources land there is nothing
+      # to assert, so the check keys off their presence in the tree.
       - name: Verify the Vulkan direct path was compiled
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         run: |
+          if ! git ls-files | grep -q 'VulkanDirectBackend.cpp'; then
+            echo "no Vulkan backend sources in this revision - nothing to assert"
+            exit 0
+          fi
           find build -name 'VulkanDirectBackend.cpp.o' | grep -q . \
             || { echo "OGREQML_VULKAN_DIRECT was not enabled - toolchain is incomplete"; \
                  grep -i vulkan build/CMakeFiles/CMakeConfigureLog.yaml || true; exit 1; }
@@ -354,14 +406,14 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ env.QT_DIR }}
-          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
 
       - name: Cache Ogre
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         uses: actions/cache@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
-          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
 
       - name: Cache ccache
         if: needs.validate.outputs.needs_ogre_qt == 'true'
