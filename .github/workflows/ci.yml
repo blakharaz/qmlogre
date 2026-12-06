@@ -73,6 +73,35 @@ jobs:
             echo "needs_ogre_qt=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # Formatting + QML lint. Fast, always runs, and part of ci-gate.
+  style:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install linters
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-format qt6-declarative-dev-tools qt6-qmllint-plugins \
+            qml6-module-qtquick qml6-module-qtquick-controls
+      # .clang-format mirrors Ogre's _clang-format plus two RL settings;
+      # vendored shims are excluded as they carry their own upstream style.
+      - name: clang-format check
+        run: |
+          files=$(git ls-files '*.cpp' '*.h' | grep -v 'vulkan-shim/' || true)
+          if [ -n "$files" ]; then
+            printf '%s\n' "$files" | xargs clang-format --dry-run --Werror
+          fi
+      - name: qmllint
+        env:
+          LANG: C.UTF-8
+          LC_ALL: C.UTF-8
+        run: |
+          files=$(git ls-files '*.qml' || true)
+          if [ -n "$files" ]; then
+            printf '%s\n' "$files" | xargs /usr/lib/qt6/bin/qmllint
+          fi
+
   # Doc-, plan- and workflow-only PRs stay in the fast lane. Skipped jobs
   # count as successful for required checks.
   changes:
@@ -381,10 +410,11 @@ jobs:
   # is fragile. This gate aggregates every job's result under a fixed name.
   ci-gate:
     runs-on: ubuntu-26.04
-    needs: [validate, changes, deps, build, sonar]
+    needs: [validate, style, changes, deps, build, sonar]
     if: always()
     env:
       VALIDATE: ${{ needs.validate.result }}
+      STYLE: ${{ needs.style.result }}
       CHANGES: ${{ needs.changes.result }}
       DEPS: ${{ needs.deps.result }}
       BUILD: ${{ needs.build.result }}
@@ -393,7 +423,7 @@ jobs:
       - name: Verify all required jobs passed or were skipped
         run: |
           failed=0
-          for job in VALIDATE CHANGES DEPS BUILD SONAR; do
+          for job in VALIDATE STYLE CHANGES DEPS BUILD SONAR; do
             result="${!job}"
             echo "$job=$result"
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
