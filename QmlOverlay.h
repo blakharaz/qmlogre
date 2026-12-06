@@ -21,8 +21,8 @@ class QmlOverlay : public QObject
 {
     Q_OBJECT
 public:
-    QmlOverlay(Ogre::RenderWindow* win);
-    ~QmlOverlay();
+    explicit QmlOverlay(Ogre::RenderWindow* win);
+    ~QmlOverlay() override;
 
     /// Graphics API the chosen backend needs, for the global
     /// QQuickWindow::setGraphicsApi(). Must be applied before initialize() (and
@@ -83,8 +83,8 @@ public:
 
 private:
     /// Hands a mouse event to the Quick window, see the definition for why
-    /// synchronous delivery is required.
-    void deliverToQuick(QMouseEvent* evt);
+    /// synchronous delivery is required. The event is borrowed, not owned.
+    void deliverToQuick(QMouseEvent& evt);
 
     /// The two halves of a QML frame; only renderIfDirty() calls them, so the
     /// readback can never run against an FBO that was not just redrawn.
@@ -105,7 +105,7 @@ private:
     /// rebound - which is what kept the GPU sampling a stale, original-size object.
     void ensureOgreTexture(int w, int h);
     void destroyOgreTexture();
-    void uploadToOgre(const QImage& img);
+    void uploadToOgre(const QImage& img) const;
 
     /// The layout in overlay.qml was designed for this window size; the scale
     /// modes are all relative to it.
@@ -128,11 +128,12 @@ private:
     /// and Ogre's own context. Chosen from the render system Ogre actually uses.
     std::unique_ptr<OverlayBackend> mBackend;
 
-    QQuickRenderControl* mRenderControl = nullptr;
-    QQuickWindow* mQuickWindow = nullptr;
-    QQmlEngine* mQmlEngine = nullptr;
+    std::unique_ptr<QQuickRenderControl> mRenderControl;
+    std::unique_ptr<QQuickWindow> mQuickWindow;
+    std::unique_ptr<QQmlEngine> mQmlEngine;
+    /// Owned by mQmlEngine (Qt parent); raw pointer for readability.
     QQmlComponent* mQmlComponent = nullptr;
-    QObject* mRootObject = nullptr;
+    std::unique_ptr<QObject> mRootObject;
 
     int mWidth = 0;
     int mHeight = 0;

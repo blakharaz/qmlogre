@@ -6,6 +6,8 @@
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 
+#include <memory>
+
 namespace Ogre
 {
     class RenderWindow;
@@ -47,9 +49,13 @@ private:
     bool createFbo(int w, int h);
 
     Ogre::RenderWindow* mWin = nullptr;
-    QOpenGLContext* mCtx = nullptr;
-    QOffscreenSurface* mSurface = nullptr;
-    QOpenGLFramebufferObject* mFbo = nullptr;
+
+    // Declared context -> surface -> fbo: the implicit member teardown then
+    // destroys them in the required reverse order (FBO while the context is
+    // still alive).
+    std::unique_ptr<QOpenGLContext> mCtx;
+    std::unique_ptr<QOffscreenSurface> mSurface;
+    std::unique_ptr<QOpenGLFramebufferObject> mFbo;
 
     int mWidth = 0;
     int mHeight = 0;

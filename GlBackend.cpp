@@ -13,11 +13,13 @@ GlBackend::~GlBackend()
     // The FBO holds GL handles of our context, so destroy it while that context
     // is still around and current.
     if (mCtx && mSurface)
-        mCtx->makeCurrent(mSurface);
+        mCtx->makeCurrent(mSurface.get());
 
-    delete mFbo;
-    delete mSurface;
-    delete mCtx;
+    mFbo.reset();
+    if (mCtx)
+        mCtx->doneCurrent();
+    mSurface.reset();
+    mCtx.reset();
 }
 
 bool GlBackend::create(Ogre::RenderWindow* win, int w, int h)
@@ -28,7 +30,7 @@ bool GlBackend::create(Ogre::RenderWindow* win, int w, int h)
     format.setDepthBufferSize(24);
     format.setStencilBufferSize(8);
 
-    mCtx = new QOpenGLContext;
+    mCtx = std::make_unique<QOpenGLContext>();
     mCtx->setFormat(format);
     if (!mCtx->create())
     {
@@ -36,7 +38,7 @@ bool GlBackend::create(Ogre::RenderWindow* win, int w, int h)
         return false;
     }
 
-    mSurface = new QOffscreenSurface;
+    mSurface = std::make_unique<QOffscreenSurface>();
     // Use the format the context actually got, not the requested one.
     mSurface->setFormat(mCtx->format());
     mSurface->create();
@@ -46,7 +48,7 @@ bool GlBackend::create(Ogre::RenderWindow* win, int w, int h)
         return false;
     }
 
-    if (!mCtx->makeCurrent(mSurface))
+    if (!mCtx->makeCurrent(mSurface.get()))
     {
         qCritical() << "GlBackend: failed to make the QML context current";
         return false;
@@ -65,8 +67,7 @@ bool GlBackend::create(Ogre::RenderWindow* win, int w, int h)
 
 bool GlBackend::createFbo(int w, int h)
 {
-    delete mFbo;
-    mFbo = new QOpenGLFramebufferObject(w, h, QOpenGLFramebufferObject::CombinedDepthStencil);
+    mFbo = std::make_unique<QOpenGLFramebufferObject>(w, h, QOpenGLFramebufferObject::CombinedDepthStencil);
 
     // Kept (and deleted by the destructor) even when invalid: it is created with
     // our context current, so only the context can release it safely.
@@ -89,7 +90,7 @@ QQuickRenderTarget GlBackend::resize(int w, int h)
         return QQuickRenderTarget();
     }
 
-    if (!mCtx->makeCurrent(mSurface))
+    if (!mCtx->makeCurrent(mSurface.get()))
     {
         qWarning() << "GlBackend: resize failed, QML context not current";
         return QQuickRenderTarget();
@@ -110,7 +111,7 @@ QQuickGraphicsDevice GlBackend::graphicsDevice() const
 {
     // Hand our context to the scene graph instead of letting QRhi create a private
     // one. Required for QQuickRenderTarget::fromOpenGLTexture.
-    return QQuickGraphicsDevice::fromOpenGLContext(mCtx);
+    return QQuickGraphicsDevice::fromOpenGLContext(mCtx.get());
 }
 
 QQuickRenderTarget GlBackend::renderTarget() const
@@ -125,7 +126,7 @@ bool GlBackend::makeCurrent()
 {
     if (!mCtx || !mSurface)
         return false;
-    return mCtx->makeCurrent(mSurface);
+    return mCtx->makeCurrent(mSurface.get());
 }
 
 void GlBackend::doneCurrent()

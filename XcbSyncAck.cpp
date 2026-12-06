@@ -24,20 +24,24 @@ static Display* x11Display()
 /// XSync counter Qt created for it). 0 when absent.
 static unsigned long long readSyncCounterXid(Display* dpy, unsigned winId)
 {
-    Atom prop = XInternAtom(dpy, "_NET_WM_SYNC_REQUEST_COUNTER", False);
+    const auto prop = XInternAtom(dpy, "_NET_WM_SYNC_REQUEST_COUNTER", False);
     Atom actualType = XA_CARDINAL;
     int format = 0;
-    unsigned long nitems = 0, bytesAfter = 0;
+    unsigned long nitems = 0;
+    unsigned long bytesAfter = 0;
     unsigned char* data = nullptr;
-    const int err = XGetWindowProperty(dpy, winId, prop, 0, 2, False, XA_CARDINAL, &actualType, &format, &nitems,
-                                       &bytesAfter, &data);
-    if (err != Success || !data || nitems < 1)
+    if (const int err = XGetWindowProperty(dpy, winId, prop, 0, 2, False, XA_CARDINAL, &actualType, &format, &nitems,
+                                           &bytesAfter, &data);
+        err != Success || !data || nitems < 1)
     {
         if (data)
             XFree(data);
         return 0;
     }
-    const unsigned long long xid = reinterpret_cast<const unsigned long*>(data)[0];
+    // Xlib hands format-32 results back as host-long-aligned words, so reading
+    // element [0] as unsigned long is the canonical (and required) way to get
+    // the property's value.
+    const unsigned long long xid = reinterpret_cast<const unsigned long*>(data)[0]; // NOSONAR
     XFree(data);
     return xid;
 }
@@ -46,32 +50,39 @@ XcbSyncAck::XcbSyncAck(unsigned winId) : mWinId(winId)
 {
 }
 
-bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, qintptr*)
+// message is an xcb_generic_event_t* by contract; the signature is fixed by
+// Qt's QAbstractNativeEventFilter, so the void* there is not ours to type.
+bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, qintptr*) // NOSONAR
 {
     if (eventType != "xcb_generic_event_t")
         return false;
 
     auto* ev = static_cast<xcb_generic_event_t*>(message);
-    if ((ev->response_type & 0x7f) != XCB_CLIENT_MESSAGE)
+    if ((ev->response_type & 0x7f) != XCB_CLIENT_MESSAGE) // NOSONAR: response_type is a raw X protocol byte; masking
+                                                          // the extended-event bit is the documented XCB idiom
         return false;
 
-    auto* cm = reinterpret_cast<xcb_client_message_event_t*>(ev);
-    static const xcb_atom_t wmProtocolsAtom = []
-    {
-        Display* dpy = x11Display();
-        return dpy ? static_cast<xcb_atom_t>(XInternAtom(dpy, "WM_PROTOCOLS", False)) : 0;
-    }();
-    if (cm->window != mWinId || cm->type != wmProtocolsAtom || cm->format != 32)
+    // xcb_generic_event_t -> concrete event struct: required by the XCB API,
+    // the response_type check above is what makes it safe.
+    const auto* cm = reinterpret_cast<xcb_client_message_event_t*>(ev); // NOSONAR
+    if (static const xcb_atom_t wmProtocolsAtom =
+            []
+        {
+            Display* dpy = x11Display();
+            return dpy ? static_cast<xcb_atom_t>(XInternAtom(dpy, "WM_PROTOCOLS", False)) : 0;
+        }();
+        cm->window != mWinId || cm->type != wmProtocolsAtom || cm->format != 32)
         return false;
 
     // _NET_WM_SYNC_REQUEST: data32[0] = _NET_WM_SYNC_REQUEST atom,
     // data32[1..2] = requested counter value (64-bit, big-endian halves).
-    static const xcb_atom_t syncReqAtom = []
-    {
-        Display* dpy = x11Display();
-        return dpy ? static_cast<xcb_atom_t>(XInternAtom(dpy, "_NET_WM_SYNC_REQUEST", False)) : 0;
-    }();
-    if (!syncReqAtom || cm->data.data32[0] != static_cast<uint32_t>(syncReqAtom))
+    if (static const xcb_atom_t syncReqAtom =
+            []
+        {
+            Display* dpy = x11Display();
+            return dpy ? static_cast<xcb_atom_t>(XInternAtom(dpy, "_NET_WM_SYNC_REQUEST", False)) : 0;
+        }();
+        !syncReqAtom || cm->data.data32[0] != static_cast<uint32_t>(syncReqAtom))
         return false;
 
     if (!mCounter)

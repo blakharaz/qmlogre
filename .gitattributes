@@ -1,0 +1,12 @@
+# Store every text file with Unix (LF) line endings in the repo and check it
+# out that way on every platform - the C++/QML sources, scripts and docs are
+# all authored on Linux, and mixed endings churn every diff and confuse
+# analyzers.
+* text=auto eol=lf
+
+# Explicit exceptions for binary payloads (none tracked today, but releases,
+# mesh assets and screenshots will come).
+*.png binary
+*.jpg binary
+*.mesh binary
+*.tar.gz binary

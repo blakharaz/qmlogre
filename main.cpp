@@ -20,7 +20,7 @@
 class QmlInputForwarder : public OgreBites::InputListener
 {
 public:
-    QmlInputForwarder(QmlOverlay* overlay) : mOverlay(overlay)
+    explicit QmlInputForwarder(QmlOverlay* overlay) : mOverlay(overlay)
     {
     }
     bool mousePressed(const OgreBites::MouseButtonEvent& evt) override
@@ -65,10 +65,12 @@ public:
         return mRendererFailed;
     }
 
-    /// The native Qt window Bites created for the first render window.
+    /// The native Qt window Bites created for the first render window. Bites
+    /// stores the handle opaquely (SDL_Window* on this build), so the pointer
+    /// round-trip through reinterpret_cast is the only option: NOSONAR
     QWindow* nativeWindow() const
     {
-        return mWindows.empty() ? nullptr : reinterpret_cast<QWindow*>(mWindows[0].native);
+        return mWindows.empty() ? nullptr : reinterpret_cast<QWindow*>(mWindows[0].native); // NOSONAR
     }
 
     void windowResized(Ogre::RenderWindow* win) override
@@ -116,15 +118,17 @@ protected:
         Ogre::RenderSystem* partial = nullptr;
         int partialCount = 0;
 
-        for (const Ogre::RenderSystem* rs : mRoot->getAvailableRenderers())
+        // getAvailableRenderers() hands out the Root-owned RenderSystem*s; we
+        // only forward them, so no const-casting is involved.
+        for (Ogre::RenderSystem* rs : mRoot->getAvailableRenderers())
         {
             const QString name = QString::fromStdString(rs->getName());
             if (name == requested)
-                return const_cast<Ogre::RenderSystem*>(rs);
+                return rs;
             if (name.toLower().contains(lower))
             {
                 matches << name;
-                partial = const_cast<Ogre::RenderSystem*>(rs);
+                partial = rs;
                 ++partialCount;
             }
         }
@@ -250,7 +254,7 @@ int main(int argc, char* argv[])
             }
         });
 
-    OrbitInput input(scene);
+    OrbitInput input;
     input.setUiHitTest([overlay](float x, float y) { return overlay->wantsMouse(x, y); });
     input.setRotateHandler([&controls](float pitch, float yaw) { controls.rotateBy(pitch, yaw); });
     ctx.addInputListener(&input);
@@ -258,13 +262,15 @@ int main(int argc, char* argv[])
     QmlInputForwarder qmlInput(overlay);
     ctx.addInputListener(&qmlInput);
 
-    const unsigned x11WinId = unsigned(ctx.nativeWindow()->winId());
+    const auto x11WinId = static_cast<unsigned>(ctx.nativeWindow()->winId());
 
     // Answer KWin's _NET_WM_SYNC_REQUEST ourselves: Qt only drives the window's
     // XSync counter from the QWidget paint path, which a bare QWindow does not
     // have (see PLAN.md §14 - the first drag-resize stall is still unresolved).
-    auto* syncAck = new XcbSyncAck(x11WinId);
-    app.installNativeEventFilter(syncAck);
+    // Stack-owned: destroyed before the QGuiApplication, so the installed
+    // filter pointer can never dangle into an event dispatch.
+    XcbSyncAck syncAck(x11WinId);
+    app.installNativeEventFilter(&syncAck);
 
     QTimer renderTimer;
     QObject::connect(&renderTimer, &QTimer::timeout,
@@ -284,7 +290,7 @@ int main(int argc, char* argv[])
                      });
     renderTimer.start(16);
 
-    const int status = app.exec();
+    const int status = QGuiApplication::exec();
 
     // Ordered teardown. The Qt event filter and the resize handler live in ctx,
     // which is destroyed after main's locals, so it can still fire while the

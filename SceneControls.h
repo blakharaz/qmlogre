@@ -59,7 +59,7 @@ signals:
 
 private:
     void applyOrientation();
-    void applyWireframe();
+    void applyWireframe() const;
 
     Ogre::SceneNode* mHeadNode = nullptr;
     Ogre::Entity* mHeadEntity = nullptr;

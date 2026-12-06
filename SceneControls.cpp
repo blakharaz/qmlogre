@@ -91,11 +91,11 @@ void SceneControls::applyOrientation()
     // Absolute rather than incremental: repeated drags cannot accumulate drift,
     // and a value maps to one orientation no matter how it was reached.
     mHeadNode->resetOrientation();
-    mHeadNode->yaw(Ogre::Degree(mRotationY));
-    mHeadNode->pitch(Ogre::Degree(mRotationX));
+    mHeadNode->yaw(Ogre::Degree(static_cast<float>(mRotationY)));
+    mHeadNode->pitch(Ogre::Degree(static_cast<float>(mRotationX)));
 }
 
-void SceneControls::applyWireframe()
+void SceneControls::applyWireframe() const
 {
     if (!mHeadEntity)
         return;
@@ -106,7 +106,7 @@ void SceneControls::applyWireframe()
     // Those materials are shared resources, but this scene contains a single
     // head, so editing their passes is contained; a scene that reuses the mesh
     // would need a cloned material per entity instead.
-    for (Ogre::SubEntity* sub : mHeadEntity->getSubEntities())
+    for (const Ogre::SubEntity* sub : mHeadEntity->getSubEntities())
     {
         const Ogre::MaterialPtr& mat = sub->getMaterial();
         if (!mat)
@@ -114,7 +114,7 @@ void SceneControls::applyWireframe()
 
         for (size_t t = 0; t < mat->getNumTechniques(); ++t)
         {
-            Ogre::Technique* tech = mat->getTechnique(t);
+            const Ogre::Technique* tech = mat->getTechnique(t);
             if (!tech)
                 continue;
             for (size_t p = 0; p < tech->getNumPasses(); ++p)

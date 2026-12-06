@@ -11,6 +11,7 @@
 #include <QScreen>
 #include <QUrl>
 #include <algorithm>
+#include <format>
 
 QmlOverlay::QmlOverlay(Ogre::RenderWindow* win) : mWindow(win)
 {
@@ -19,7 +20,7 @@ QmlOverlay::QmlOverlay(Ogre::RenderWindow* win) : mWindow(win)
     // RenderSystem is a global singleton owned by Ogre::Root, always alive while
     // the overlay exists.
     if (Ogre::Root* root = Ogre::Root::getSingletonPtr())
-        if (Ogre::RenderSystem* rs = root->getRenderSystem())
+        if (const Ogre::RenderSystem* rs = root->getRenderSystem())
             mBackend = createOverlayBackend(*rs);
 }
 
@@ -34,12 +35,11 @@ QmlOverlay::~QmlOverlay()
     if (mBackend)
         mBackend->makeCurrent();
 
-    delete mRootObject; // child of the window's content item
-    mRootObject = nullptr;
-    delete mQmlComponent;
-    delete mQmlEngine;
-    delete mQuickWindow; // releases its references to the render target
-    delete mRenderControl;
+    mRootObject.reset();     // child of the window's content item
+    mQmlComponent = nullptr; // owned by the engine, released with it
+    mQmlEngine.reset();
+    mQuickWindow.reset(); // releases its references to the render target
+    mRenderControl.reset();
 
     if (mBackend)
     {
@@ -70,8 +70,8 @@ bool QmlOverlay::createQuickResources()
     if (!mBackend->create(mWindow, mWidth, mHeight))
         return false;
 
-    mRenderControl = new QQuickRenderControl;
-    mQuickWindow = new QQuickWindow(mRenderControl);
+    mRenderControl = std::make_unique<QQuickRenderControl>();
+    mQuickWindow = std::make_unique<QQuickWindow>(mRenderControl.get());
     mQuickWindow->setColor(Qt::transparent);
     mQuickWindow->setGeometry(0, 0, mWidth, mHeight);
 
@@ -80,8 +80,8 @@ bool QmlOverlay::createQuickResources()
     // press states, animations, transitions) and sceneChanged after the item
     // tree changed. Reacting to them directly would render several times per
     // event, so they only set the flag that renderIfDirty() consumes.
-    connect(mRenderControl, &QQuickRenderControl::renderRequested, this, &QmlOverlay::markDirty);
-    connect(mRenderControl, &QQuickRenderControl::sceneChanged, this, &QmlOverlay::markDirty);
+    connect(mRenderControl.get(), &QQuickRenderControl::renderRequested, this, &QmlOverlay::markDirty);
+    connect(mRenderControl.get(), &QQuickRenderControl::sceneChanged, this, &QmlOverlay::markDirty);
 
     // Hand the scene graph our device instead of letting QRhi create a private one.
     mQuickWindow->setGraphicsDevice(mBackend->graphicsDevice());
@@ -105,7 +105,7 @@ bool QmlOverlay::createOgreTexture(int w, int h)
 
     mTexW = w;
     mTexH = h;
-    mTexName = Ogre::String("QmlOverlay") + "_" + std::to_string(++mTexCounter);
+    mTexName = Ogre::String(std::format("QmlOverlay_{}", ++mTexCounter));
     mTexture = Ogre::TextureManager::getSingleton().createManual(mTexName, "General", Ogre::TEX_TYPE_2D, mTexW, mTexH,
                                                                  1, 0, Ogre::PF_A8R8G8B8, Ogre::TU_DYNAMIC_WRITE_ONLY);
 
@@ -160,8 +160,7 @@ QString QmlOverlay::normalizedScaleMode() const
 ///  * a local path, relative to the working directory, then relative to the binary.
 static QUrl qmlUrlFor(const QString& qmlFile)
 {
-    const QUrl asUrl(qmlFile);
-    if (!asUrl.scheme().isEmpty() && asUrl.isValid())
+    if (const QUrl asUrl(qmlFile); !asUrl.scheme().isEmpty() && asUrl.isValid())
         return asUrl;
 
     if (qmlFile.startsWith(QLatin1Char(':')))
@@ -193,7 +192,7 @@ bool QmlOverlay::initialize(const QString& qmlFile)
         return false;
     }
 
-    mQmlEngine = new QQmlEngine;
+    mQmlEngine = std::make_unique<QQmlEngine>();
     if (!mQmlEngine->incubationController())
         mQmlEngine->setIncubationController(mQuickWindow->incubationController());
     mQmlEngine->rootContext()->setContextProperty("overlayConfig", QVariantMap{
@@ -203,7 +202,7 @@ bool QmlOverlay::initialize(const QString& qmlFile)
                                                                    });
     for (auto it = mContextObjects.cbegin(); it != mContextObjects.cend(); ++it)
         mQmlEngine->rootContext()->setContextProperty(it.key(), it.value());
-    mQmlComponent = new QQmlComponent(mQmlEngine);
+    mQmlComponent = new QQmlComponent(mQmlEngine.get());
 
     QUrl url = qmlUrlFor(qmlFile);
 
@@ -223,7 +222,7 @@ bool QmlOverlay::initialize(const QString& qmlFile)
         return false;
     }
 
-    mRootObject = mQmlComponent->create();
+    mRootObject = std::unique_ptr<QObject>(mQmlComponent->create());
     if (!mRootObject)
     {
         qCritical() << "Failed to create QML root object";
@@ -231,8 +230,7 @@ bool QmlOverlay::initialize(const QString& qmlFile)
         return false;
     }
 
-    QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject);
-    if (item)
+    if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject.get()))
     {
         item->setParentItem(mQuickWindow->contentItem());
         item->setSize(QSizeF(mWidth, mHeight));
@@ -250,9 +248,9 @@ bool QmlOverlay::initialize(const QString& qmlFile)
     // recreated manual texture does not take on this GL/RTSS path, so we must not
     // change the texture object. Resizes then only update its UV sub-region and
     // its pixels, never the texture identity.
-    QSize screenSize =
-        mWindow && QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->size() : QSize(mWidth, mHeight);
-    if (!createOgreTexture(qMax(mWidth, screenSize.width()), qMax(mHeight, screenSize.height())))
+    if (const QSize screenSize = mWindow && QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->size()
+                                                                             : QSize(mWidth, mHeight);
+        !createOgreTexture(qMax(mWidth, screenSize.width()), qMax(mHeight, screenSize.height())))
         return false;
 
     mInitialized = true;
@@ -321,7 +319,7 @@ void QmlOverlay::updateOgreTexture()
     uploadToOgre(img);
 }
 
-void QmlOverlay::uploadToOgre(const QImage& img)
+void QmlOverlay::uploadToOgre(const QImage& img) const
 {
     if (!mTexture)
         return;
@@ -355,8 +353,7 @@ void QmlOverlay::resize(int w, int h)
 
     // QML side: the render target the scene graph draws into has to match the new
     // size. The backend returns the new target with its device still current.
-    const QQuickRenderTarget target = mBackend->resize(w, h);
-    if (target.isNull())
+    if (const QQuickRenderTarget target = mBackend->resize(w, h); target.isNull())
     {
         qWarning() << "QmlOverlay: resize produced no render target, keeping the old size";
     }
@@ -368,7 +365,7 @@ void QmlOverlay::resize(int w, int h)
         mQuickWindow->setWidth(w);
         mQuickWindow->setHeight(h);
 
-        if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject))
+        if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject.get()))
             item->setSize(QSizeF(w, h));
 
         mBackend->doneCurrent();
@@ -406,12 +403,12 @@ static Qt::MouseButton ogreButtonToQt(int button)
     }
 }
 
-static bool itemWantsMouse(QQuickItem* item, const QPointF& point)
+static bool itemWantsMouse(const QQuickItem* item, const QPointF& point)
 {
     const QList<QQuickItem*> children = item->childItems();
     for (auto it = children.crbegin(); it != children.crend(); ++it)
     {
-        QQuickItem* child = *it;
+        const QQuickItem* child = *it;
         if (!child->isVisible())
             continue;
 
@@ -435,7 +432,7 @@ bool QmlOverlay::wantsMouse(float x, float y) const
     if (!mInitialized || !mQuickWindow)
         return false;
 
-    QQuickItem* root = mQuickWindow->contentItem();
+    const QQuickItem* root = mQuickWindow->contentItem();
     if (!root)
         return false;
 
@@ -472,8 +469,8 @@ bool QmlOverlay::mousePressed(const OgreBites::MouseButtonEvent& evt)
 
     mButtons |= btn;
 
-    QMouseEvent* qEvt = new QMouseEvent(QEvent::MouseButtonPress, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), btn,
-                                        mButtons, Qt::NoModifier);
+    QMouseEvent qEvt(QEvent::MouseButtonPress, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), btn, mButtons,
+                     Qt::NoModifier);
     deliverToQuick(qEvt);
     return true;
 }
@@ -489,8 +486,8 @@ bool QmlOverlay::mouseReleased(const OgreBites::MouseButtonEvent& evt)
 
     mButtons &= ~btn;
 
-    QMouseEvent* qEvt = new QMouseEvent(QEvent::MouseButtonRelease, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), btn,
-                                        mButtons, Qt::NoModifier);
+    QMouseEvent qEvt(QEvent::MouseButtonRelease, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), btn, mButtons,
+                     Qt::NoModifier);
     deliverToQuick(qEvt);
     return true;
 }
@@ -502,13 +499,15 @@ bool QmlOverlay::mouseMoved(const OgreBites::MouseMotionEvent& evt)
 
     // Carrying mButtons is what makes drags (slider handles etc.) work;
     // Qt Quick treats a move with no buttons as plain hover.
-    QMouseEvent* qEvt = new QMouseEvent(QEvent::MouseMove, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), Qt::NoButton,
-                                        mButtons, Qt::NoModifier);
+    QMouseEvent qEvt(QEvent::MouseMove, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), Qt::NoButton, mButtons,
+                     Qt::NoModifier);
     deliverToQuick(qEvt);
     return true;
 }
 
-// Deliver an input event to the Quick window.
+// Deliver an input event to the Quick window. The event is borrowed (stack
+// object at the call site): synchronous delivery means the window is done with
+// it before this call returns.
 //
 // Posted (async) delivery is what exposed the click bug: Qt also dispatches the
 // physical event to the Ogre render window in the same call stack, and when
@@ -520,8 +519,7 @@ bool QmlOverlay::mouseMoved(const OgreBites::MouseMotionEvent& evt)
 // Sending synchronously keeps press and release inside the same point
 // lifetime: the button handles the release, fires clicked() and drops its own
 // grab before the platform's bookkeeping can interfere.
-void QmlOverlay::deliverToQuick(QMouseEvent* evt)
+void QmlOverlay::deliverToQuick(QMouseEvent& evt)
 {
-    QCoreApplication::sendEvent(mQuickWindow, evt);
-    delete evt;
+    QCoreApplication::sendEvent(mQuickWindow.get(), &evt);
 }

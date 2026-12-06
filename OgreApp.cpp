@@ -82,7 +82,7 @@ QmlOverlayStage setupQmlOverlay(const Ogre::TexturePtr& tex)
         om.destroyOverlayElement("QmlPanel");
 
     QmlOverlayStage stage;
-    stage.overlay = static_cast<Ogre::Overlay*>(om.create("QmlOverlay"));
+    stage.overlay = om.create("QmlOverlay");
 
     stage.panel = static_cast<Ogre::PanelOverlayElement*>(om.createOverlayElement("Panel", "QmlPanel"));
 
@@ -113,7 +113,8 @@ void resizeQmlOverlay(const QmlOverlayStage& stage, const Ogre::TexturePtr& tex,
     // image is blitted into its top-left. Map exactly that sub-region onto the
     // full relative panel, so a smaller window samples a smaller texel rect and
     // the blit never stretches the scene (fixed-size text stays pixel-exact).
-    const Ogre::uint32 texW = tex->getWidth(), texH = tex->getHeight();
+    const Ogre::uint32 texW = tex->getWidth();
+    const Ogre::uint32 texH = tex->getHeight();
     if (texW && texH)
         stage.panel->setUV(0.0f, 0.0f, float(winW) / float(texW), float(winH) / float(texH));
 
@@ -123,7 +124,7 @@ void resizeQmlOverlay(const QmlOverlayStage& stage, const Ogre::TexturePtr& tex,
     Ogre::MaterialPtr mat = stage.panel->getMaterial();
     if (mat && mat->getNumTechniques() > 0)
     {
-        Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
+        const Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
         if (pass && pass->getNumTextureUnitStates() > 0)
         {
             Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);

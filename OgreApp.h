@@ -36,10 +36,6 @@ void destroyQmlOverlay(const QmlOverlayStage& stage);
 class OrbitInput : public OgreBites::InputListener
 {
 public:
-    OrbitInput(Scene& s) : scene(s)
-    {
-    }
-
     /// Ogre fires every listener for every event, so orbiting has to opt out
     /// itself when the pointer is over an interactive QML control.
     void setUiHitTest(std::function<bool(float, float)> test)
@@ -59,9 +55,10 @@ public:
     bool mouseMoved(const OgreBites::MouseMotionEvent& evt) override;
 
 private:
-    Scene& scene;
     bool down = false;
-    int lx = 0, ly = 0;
+    /// Last pointer position; Ogre::Real so orbit deltas never round through int.
+    Ogre::Real lx = 0;
+    Ogre::Real ly = 0;
     std::function<bool(float, float)> mUiHitTest;
     std::function<void(float, float)> mRotateHandler;
 };
