@@ -304,6 +304,26 @@ Mechanics that make it gate PRs:
   family) — that's the `qmllint` step planned in §8 phase 5 — and the vendored
   `vulkan-shim/` headers, excluded above.
 
+**PR decoration (SonarCloud-native, no extra action needed)**
+
+SonarCloud posts a summary in GitHub's Checks/Conversation tabs and inline
+annotations in Files changed for successful PR analyses — this is included in
+the OSS plan (unlimited PR analysis). Checklist:
+
+1. Install the **SonarCloud GitHub App** on the account/org, granting it access
+   to `blakharaz/qmlogre` (if access is "only select repositories", add it).
+2. **Bind the SonarCloud project `blakharaz_qmlogre` to the GitHub repository**
+   — decoration only happens for bound projects.
+3. Keep **Automatic Analysis disabled** (project → Administration → Analysis
+   Method); a scanner error "You are running CI analysis while Automatic
+   Analysis is enabled" means this step was missed.
+4. The `sonar` job already checks out with `fetch-depth: 0`, so the source and
+   target branch metadata needed for PR analysis is present; Sonar detects the
+   PR automatically in GitHub Actions.
+
+If the scan succeeds but no check/comments appear, #1 or #2 is missing. If the
+scan fails, no results are decorated at all — fix the scan first.
+
 Variant if a paid self-hosted Server exists later: same workflow, point
 `sonar.host.url` at it, swap the scanner action args — no structural change.
 
