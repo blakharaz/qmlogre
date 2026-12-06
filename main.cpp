@@ -84,6 +84,9 @@ public:
 
     /// The app owns its initial window size (the QML design size); see
     /// kInitialWidth. Bites would otherwise use the render system's "Video Mode".
+    /// The using-declaration keeps the Qt host's createWindow(QWindow*) overload
+    /// visible - declaring this one would otherwise hide it by name.
+    using OgreBites::ApplicationContextQt::createWindow;
     OgreBites::NativeWindowPair createWindow(const Ogre::String& name, uint32_t w = 0, uint32_t h = 0,
                                              Ogre::NameValuePairList miscParams = Ogre::NameValuePairList()) override
     {
@@ -103,6 +106,21 @@ public:
     }
 
 protected:
+    /// Reports that --renderer= matched nothing; lists the substring candidates
+    /// when there were any, else the full set of installed render systems.
+    void reportUnmatchedRenderer()
+    {
+        if (mMatches.isEmpty())
+            for (const Ogre::RenderSystem* avail : mRoot->getAvailableRenderers())
+                mMatches << QString::fromStdString(avail->getName());
+
+        qCritical().noquote() << "Unknown renderer" << mRenderer
+                              << (mMatches.isEmpty() ? QStringLiteral(".")
+                                                     : QStringLiteral(": no render system matched."));
+        for (const QString& candidate : mMatches)
+            qCritical().noquote() << "   " << candidate;
+    }
+
     /// Replaces Bites' restoreConfig()/config-dialog pair when a renderer was
     /// requested; the pair stays in charge otherwise.
     bool oneTimeConfig() override
@@ -117,15 +135,7 @@ protected:
             Ogre::RenderSystem* rs = findRenderSystem(mRenderer, mMatches);
             if (!rs)
             {
-                if (mMatches.isEmpty())
-                    for (const Ogre::RenderSystem* avail : mRoot->getAvailableRenderers())
-                        mMatches << QString::fromStdString(avail->getName());
-
-                qCritical().noquote() << "Unknown renderer" << mRenderer
-                                      << (mMatches.isEmpty() ? QStringLiteral(".")
-                                                             : QStringLiteral(": no render system matched."));
-                for (const QString& candidate : mMatches)
-                    qCritical().noquote() << "   " << candidate;
+                reportUnmatchedRenderer();
                 mConfigFailed = true;
                 return false;
             }
