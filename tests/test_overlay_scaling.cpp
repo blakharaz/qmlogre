@@ -14,10 +14,9 @@ private slots:
     void uvCoversWholeTextureWhenWindowMatchesAllocation()
     {
         const QmlPanelUvRect uv = qmlPanelUvRect(1024, 768, 1024, 768);
-        QCOMPARE(uv.left, 0.0f);
-        QCOMPARE(uv.top, 0.0f);
-        QCOMPARE(uv.right, 1.0f);
-        QCOMPARE(uv.bottom, 1.0f);
+        QVERIFY2(qFuzzyCompare(uv.left, 0.0f) && qFuzzyCompare(uv.top, 0.0f) && qFuzzyCompare(uv.right, 1.0f) &&
+                     qFuzzyCompare(uv.bottom, 1.0f),
+                 "whole-allocation UV must be (0,0,1,1)");
     }
 
     void uvSamplesTheWindowRectNotTheWholeAllocation()
@@ -26,8 +25,8 @@ private slots:
         // allocation; sampling the full allocation would stretch the image and
         // break the pixel-exact text the fixed-allocation design exists for.
         const QmlPanelUvRect uv = qmlPanelUvRect(800, 600, 1024, 768);
-        QCOMPARE(uv.right, float(800) / float(1024));
-        QCOMPARE(uv.bottom, float(600) / float(768));
+        QVERIFY2(qFuzzyCompare(uv.right, float(800) / float(1024)) && qFuzzyCompare(uv.bottom, float(600) / float(768)),
+                 "UV corner must be the window's fraction of the allocation");
         QVERIFY(uv.right < 1.0f);
         QVERIFY(uv.bottom < 1.0f);
     }
@@ -35,10 +34,9 @@ private slots:
     void uvIsRelativeAndNeverFlipped()
     {
         const QmlPanelUvRect uv = qmlPanelUvRect(512, 384, 1024, 768);
-        QCOMPARE(uv.left, 0.0f);
-        QCOMPARE(uv.top, 0.0f);
-        QCOMPARE(uv.right, 0.5f);
-        QCOMPARE(uv.bottom, 0.5f);
+        QVERIFY2(qFuzzyCompare(uv.left, 0.0f) && qFuzzyCompare(uv.top, 0.0f) && qFuzzyCompare(uv.right, 0.5f) &&
+                     qFuzzyCompare(uv.bottom, 0.5f),
+                 "half-window UV must be (0,0,0.5,0.5)");
         QVERIFY(uv.right > 0.0f); // no window/texture swap: right/bottom are fractions
     }
 

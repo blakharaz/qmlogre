@@ -5,7 +5,7 @@
 // compiled against the layout its plugin actually installs (PLAN.md §10).
 #include <RenderSystems/GL/OgreGLContext.h>
 
-void GlLegacyBackend::setCurrentContext(void* ogreGlContext)
+void GlLegacyBackend::setCurrentContext(void* ogreGlContext) // NOSONAR - opaque plugin context pointer, see GlBackend.h
 {
     static_cast<Ogre::GLContext*>(ogreGlContext)->setCurrent();
 }

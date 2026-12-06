@@ -28,8 +28,9 @@ public:
 
 protected:
     /// `ogreGlContext` is the `Ogre::GLContext*` the plugin put on its window;
-    /// each leaf casts it with its own plugin's header.
-    virtual void setCurrentContext(void* ogreGlContext) = 0;
+    /// each leaf casts it with its own plugin's header. The type stays void*:
+    /// GlBackend.h must not include any plugin header (PLAN.md §10).
+    virtual void setCurrentContext(void* ogreGlContext) = 0; // NOSONAR
 
 private:
     /// The "no GLCONTEXT on this window" warning is per frame otherwise; once is enough.

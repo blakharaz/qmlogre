@@ -11,6 +11,8 @@
 #include <QCoreApplication>
 #include <QDebug>
 
+#include <memory>
+
 // ---------------------------------------------------------------------------
 // Renderer selection (oneTimeConfig)
 // ---------------------------------------------------------------------------
@@ -24,16 +26,16 @@ Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested,
 
     QStringList names;
     names.reserve(int(root->getAvailableRenderers().size()));
-    for (const Ogre::RenderSystem* rs : root->getAvailableRenderers())
+    for (Ogre::RenderSystem* rs : root->getAvailableRenderers())
         names << QString::fromStdString(rs->getName());
 
     const QString chosen = matchRenderSystemName(names, requested, matches);
     if (chosen.isEmpty())
         return nullptr;
 
-    for (const Ogre::RenderSystem* rs : root->getAvailableRenderers())
+    for (Ogre::RenderSystem* rs : root->getAvailableRenderers())
         if (QString::fromStdString(rs->getName()) == chosen)
-            return const_cast<Ogre::RenderSystem*>(rs);
+            return rs;
     return nullptr;
 }
 
@@ -87,7 +89,7 @@ void installSdlCloseWatch()
     // Treat the window manager's close request as "quit the app". The watch runs on
     // this thread, inside the SDL host's pollEvents().
     SDL_AddEventWatch(
-        [](void*, SDL_Event* event) -> int
+        [](void*, SDL_Event* event) // NOSONAR - SDL_EventWatch (a C API) fixes this signature
         {
             if (event->type == SDL_WINDOWEVENT && event->window.event == SDL_WINDOWEVENT_CLOSE)
                 QMetaObject::invokeMethod(QCoreApplication::instance(), &QCoreApplication::quit, Qt::QueuedConnection);
@@ -96,12 +98,19 @@ void installSdlCloseWatch()
         nullptr);
 }
 
-void installXcbSyncAck(QWindow* window)
+void installXcbSyncAck(const QWindow* window)
 {
     if (!window || !QCoreApplication::instance())
         return;
 
-    // Leaked on purpose: the filter belongs to the application object, which
-    // outlives the context that installed it.
-    QCoreApplication::instance()->installNativeEventFilter(new XcbSyncAck(unsigned(window->winId())));
+    // Owned by a static unique_ptr: the filter belongs to the application object,
+    // which outlives the context that installed it; the static also makes the
+    // installation happen exactly once.
+    static const std::unique_ptr<XcbSyncAck> ack = [&window]
+    {
+        auto filter = std::make_unique<XcbSyncAck>(unsigned(window->winId()));
+        QCoreApplication::instance()->installNativeEventFilter(filter.get());
+        return filter;
+    }();
+    (void)ack;
 }

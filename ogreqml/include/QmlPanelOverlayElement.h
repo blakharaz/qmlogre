@@ -6,6 +6,8 @@
 
 #include <QPointer>
 
+#include <string_view>
+
 class QmlRenderTarget;
 
 /// A `PanelOverlayElement` that can be declared in `.overlay` XML and draws the
@@ -55,19 +57,18 @@ public:
     /// so the call is explicit.
     static void installFactory();
 
-    QmlPanelOverlayElement(const Ogre::String& name);
+    explicit QmlPanelOverlayElement(const Ogre::String& name);
 
     /// The `target` XML property: name of the QmlRenderTarget to draw.
-    void setQmlTarget(const Ogre::String& name)
+    void setQmlTarget(std::string_view name)
     {
-        mTargetName = name;
+        mTargetName = Ogre::String(name);
     }
     const Ogre::String& getQmlTarget() const
     {
         return mTargetName;
     }
 
-    void initialise() override;
     void _update() override;
 
     const Ogre::String& getTypeName() const override;
@@ -75,7 +76,9 @@ public:
 private:
     friend class QmlPanelOverlayElementFactory;
 
-    static Ogre::String msTypeName;
+    // Named away from the base's Ogre::PanelOverlayElement::msTypeName (shadowing)
+    // and const: the type name never changes.
+    static const Ogre::String sTypeName;
 
     Ogre::String mTargetName;
 

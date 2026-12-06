@@ -45,6 +45,14 @@ public:
     QImage readback() override;
 
 protected:
+    /// The Ogre window handed to create(); GlBackend's activateOgreContext()
+    /// reaches its GLCONTEXT through this. Members stay private.
+    Ogre::RenderWindow* ogreWindow() const
+    {
+        return mWin;
+    }
+
+private:
     /// (Re)allocates the FBO; must be called with the GL context current.
     bool createFbo(int w, int h);
 

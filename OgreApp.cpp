@@ -2,6 +2,7 @@
 #include <RTShaderSystem/OgreRTShaderSystem.h>
 
 #include <fstream>
+#include <memory>
 
 Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
 {
@@ -76,16 +77,18 @@ void loadSceneResources(const Ogre::String& mediaDir)
 {
     const Ogre::String script = mediaDir + "/materials/scripts/Ogre.material";
 
-    std::ifstream* file = new std::ifstream(script);
+    auto file = std::make_unique<std::ifstream>(script);
     if (file->is_open())
     {
         // Named "Ogre.material" so script errors point at the file, not the path.
-        Ogre::DataStreamPtr stream(new Ogre::FileStreamDataStream("Ogre.material", file));
+        // freeOnClose=false: this scope's unique_ptr owns the stream, and it
+        // outlives the DataStreamPtr.
+        Ogre::DataStreamPtr stream(
+            std::make_unique<Ogre::FileStreamDataStream>("Ogre.material", file.get(), false).release());
         Ogre::MaterialManager::getSingleton().parseScript(stream, Ogre::RGN_DEFAULT);
     }
     else
     {
-        delete file;
         // Not fatal: the entity then falls back to untextured passes, and the mesh
         // lookup reports the same broken media directory if that is the cause.
         Ogre::LogManager::getSingleton().logError("Media script " + script +

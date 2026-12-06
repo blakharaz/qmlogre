@@ -22,7 +22,7 @@ QmlRenderTarget::QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallba
     // RenderSystem is a global singleton owned by Ogre::Root, always alive while
     // the overlay exists.
     if (Ogre::Root* root = Ogre::Root::getSingletonPtr())
-        if (Ogre::RenderSystem* rs = root->getRenderSystem())
+        if (const Ogre::RenderSystem* rs = root->getRenderSystem())
             mBackend = createOverlayBackend(*rs, fallback);
 }
 

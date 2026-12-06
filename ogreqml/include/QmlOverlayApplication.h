@@ -22,7 +22,7 @@ namespace Ogre
 /// @internal Implemented in QmlOverlayApplication.cpp, so that neither SDL nor X11
 /// headers, nor the details of the two host workarounds, reach whoever includes this.
 void installSdlCloseWatch();
-void installXcbSyncAck(QWindow* window);
+void installXcbSyncAck(const QWindow* window);
 void installSwapchainLogFilter();
 Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested, QStringList& matches);
 
@@ -72,8 +72,11 @@ public:
     {
         // Unhook the overlay's input listener before the base takes the window down:
         // Bites dispatches to its listener list, and the forwarder dies with the host.
+        // Qualified call (not through this->): the listener API is virtual, but the
+        // teardown must run at exactly this hierarchy level even if an application
+        // overrides it.
         if (!this->mWindows.empty() && mHost.inputForwarder())
-            this->removeInputListener(this->mWindows[0].native, mHost.inputForwarder());
+            Base::removeInputListener(this->mWindows[0].native, mHost.inputForwarder());
 
         mHost.shutdown();
     }
@@ -153,16 +156,13 @@ public:
     /// events first.
     void startRenderLoop(int intervalMs = 16)
     {
-        mHost.startRenderLoop(
-            this->getRoot(),
-            [this]
-            {
-                // SDL has no Qt event loop feeding it, so its input, resize and close
-                // events have to be pumped here; Qt pumps its own.
-                if constexpr (!kQtWindow)
-                    this->pollEvents();
-            },
-            intervalMs);
+        // SDL has no Qt event loop feeding it, so its input, resize and close
+        // events have to be pumped here; Qt pumps its own on the loop the frame
+        // timer lives on.
+        if constexpr (kQtWindow)
+            mHost.startRenderLoop(this->getRoot(), nullptr, intervalMs);
+        else
+            mHost.startRenderLoop(this->getRoot(), [this] { this->pollEvents(); }, intervalMs);
     }
 
     void stopRenderLoop()
@@ -195,7 +195,10 @@ public:
     QWindow* nativeWindow() const
     {
         static_assert(kQtWindow, "nativeWindow() is only available with the Qt host");
-        return this->mWindows.empty() ? nullptr : reinterpret_cast<QWindow*>(this->mWindows[0].native);
+        // reinterpret_cast, not static_cast: Bites' NativeWindowType is SDL_Window*
+        // in this build regardless of host, while the Qt host stores a QWindow*
+        // there - no static cast between them is valid.
+        return this->mWindows.empty() ? nullptr : reinterpret_cast<QWindow*>(this->mWindows[0].native); // NOSONAR
     }
 
     /// The overlay pieces, for an application that wants to drive them itself.
@@ -205,6 +208,10 @@ public:
     }
 
     // --- Bites overrides --------------------------------------------------
+
+    // Keep the host's other createWindow overloads (e.g. the QWindow* one on the
+    // Qt side) visible: an override in this class would otherwise hide them.
+    using Base::createWindow;
 
     /// The app's own window size: the QML design size. Bites would otherwise use
     /// the render system's "Video Mode", which differs per system (legacy GL
@@ -232,8 +239,11 @@ protected:
     /// Override point: the window, the render system and the resource groups all
     /// exist here, and this runs *before* the QML overlay is created - so objects
     /// exposed to QML can be built from the scene.
+    /// Build the scene, register context objects for QML, attach scene managers.
+    /// Runs after the window exists and before the QML overlay is created.
     virtual void createScene()
     {
+        // Nothing by default: an application with no scene still gets the overlay.
     }
 
     /// Replaces Bites' restoreConfig()/config-dialog pair when a renderer was
@@ -255,15 +265,7 @@ protected:
             Ogre::RenderSystem* rs = findRenderSystem(this->getRoot(), mRenderer, mMatches);
             if (!rs)
             {
-                if (mMatches.isEmpty())
-                    for (const Ogre::RenderSystem* avail : this->getRoot()->getAvailableRenderers())
-                        mMatches << QString::fromStdString(avail->getName());
-
-                qCritical().noquote() << "Unknown renderer" << mRenderer
-                                      << (mMatches.isEmpty() ? QStringLiteral(".")
-                                                             : QStringLiteral(": no render system matched."));
-                for (const QString& candidate : mMatches)
-                    qCritical().noquote() << "   " << candidate;
+                reportUnknownRenderer();
                 mConfigFailed = true;
                 return false;
             }
@@ -274,7 +276,7 @@ protected:
         // Refuse a render system the overlay is known not to work with *before*
         // setup() tries to create a window with it, so the failure is a clear
         // message instead of an Ogre exception or a half-initialised window.
-        if (Ogre::RenderSystem* rs = this->getRoot()->getRenderSystem())
+        if (const Ogre::RenderSystem* rs = this->getRoot()->getRenderSystem())
         {
             // Which system the application will actually get: ogre.cfg, the
             // config dialog and a requested name all end up here.
@@ -323,6 +325,22 @@ protected:
     }
 
 private:
+    /// Reports a --renderer= request that findRenderSystem() could not resolve:
+    /// the partial matches it collected, or - when nothing matched at all - every
+    /// available system, so the log answers "what could I have typed?".
+    void reportUnknownRenderer()
+    {
+        if (mMatches.isEmpty())
+            for (const Ogre::RenderSystem* avail : this->getRoot()->getAvailableRenderers())
+                mMatches << QString::fromStdString(avail->getName());
+
+        qCritical().noquote() << "Unknown renderer" << mRenderer
+                              << (mMatches.isEmpty() ? QStringLiteral(".")
+                                                     : QStringLiteral(": no render system matched."));
+        for (const QString& candidate : mMatches)
+            qCritical().noquote() << "   " << candidate;
+    }
+
     QmlOverlayHost mHost;
 
     QString mRenderer;

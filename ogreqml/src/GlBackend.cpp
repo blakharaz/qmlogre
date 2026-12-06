@@ -25,15 +25,15 @@ bool GlBackend::setWindowContextCurrent(Ogre::RenderWindow* win)
 
 void GlBackend::activateOgreContext()
 {
-    if (!mWin)
+    if (!ogreWindow())
         return;
 
     void* ogreCtx = nullptr;
     try
     {
-        mWin->getCustomAttribute("GLCONTEXT", &ogreCtx);
+        ogreWindow()->getCustomAttribute("GLCONTEXT", &ogreCtx);
     }
-    catch (const Ogre::Exception& e)
+    catch (const Ogre::Exception&)
     {
         // Only a GL render system puts a GLContext on its window; a render system
         // picked through BackendFallback::Gl does not, and throwing through the frame

@@ -2,6 +2,8 @@
 #include <QGuiApplication>
 #include <QString>
 
+#include <memory>
+
 #include "OgreApp.h"
 #include "QmlOverlayApplication.h"
 #include "SceneControls.h"
@@ -17,13 +19,21 @@ public:
     /// QML reads the pose through this; it exists from createScene() on.
     SceneControls* controls()
     {
-        return mControls;
+        return mControls.get();
     }
 
     /// The camera orbit, so the host can unhook it at the end.
     OrbitInput* orbit()
     {
-        return mOrbit;
+        return mOrbit.get();
+    }
+
+    /// Destroys the objects the app registered - after they were unhooked from
+    /// Bites and the QML engine went down, before the context itself unwinds.
+    void dropSceneObjects()
+    {
+        mOrbit.reset();
+        mControls.reset();
     }
 
 protected:
@@ -38,15 +48,15 @@ protected:
         // every scene manager that should draw the overlay has to be attached.
         this->attachSceneManager(mScene.smgr);
 
-        mControls = new SceneControls();
+        mControls = std::make_unique<SceneControls>();
         mControls->setTarget(mScene.headNode, mScene.headEntity);
-        this->addContextObject(QStringLiteral("sceneControls"), mControls);
+        this->addContextObject(QStringLiteral("sceneControls"), mControls.get());
 
-        mOrbit = new OrbitInput();
+        mOrbit = std::make_unique<OrbitInput>();
         // Drag and sliders drive the same angles, so the orbit writes through the
         // same bridge QML uses.
         mOrbit->setRotateHandler([this](float pitch, float yaw) { mControls->rotateBy(pitch, yaw); });
-        this->addInputListener(mOrbit);
+        this->addInputListener(mOrbit.get());
     }
 
     /// Media scoping: only what setupScene() uses, not the whole installed media
@@ -62,8 +72,8 @@ protected:
 
 private:
     Scene mScene;
-    SceneControls* mControls = nullptr;
-    OrbitInput* mOrbit = nullptr;
+    std::unique_ptr<SceneControls> mControls;
+    std::unique_ptr<OrbitInput> mOrbit;
 };
 
 using QmlProtoApp = QmlProtoAppT<QmlOverlayApplication>;
@@ -122,7 +132,7 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
 
     if (settings.windowing != QStringLiteral("qt") && settings.windowing != QStringLiteral("sdl"))
     {
-        qCritical().noquote() << "Unknown windowing host" << settings.windowing << "- expected \"qt\" or \"sdl\".";
+        qCritical().noquote() << "Unknown windowing host" << settings.windowing << R"(- expected "qt" or "sdl".)";
         settings.ok = false;
         return settings;
     }
@@ -204,8 +214,7 @@ template <typename App> int runApp(const AppSettings& settings)
     // itself.
     context.shutdownOverlay();
     context.removeWindowInputListener(context.orbit());
-    delete context.orbit();
-    delete context.controls();
+    context.dropSceneObjects();
 
     // Bites' closeApp() additionally calls Root::saveConfig(), which would write the
     // render system of *this* run into ogre.cfg - so a single --renderer=vulkan run
@@ -231,7 +240,7 @@ int main(int argc, char** argv)
         arguments << QString::fromLocal8Bit(argv[i]);
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("OgreQmlProto"));
+    QGuiApplication::setApplicationName(QStringLiteral("OgreQmlProto"));
 
     const AppSettings settings = settingsFromCommandLine(arguments);
     if (!settings.ok)

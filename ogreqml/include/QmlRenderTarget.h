@@ -17,7 +17,12 @@
 #include <Ogre.h>
 #include <OgreInput.h>
 
-class QmlRenderTarget : public QObject
+// Field/method counts (S1820/S1448): this class is one overlay's state hub - the
+// fields are the three resource groups (Ogre texture, Qt Quick view, backend) and
+// the methods are mostly their accessors. Splitting to satisfy the metric would
+// scatter the measured teardown and resize order across objects, so the size is
+// kept and deliberately accepted here.
+class QmlRenderTarget : public QObject // NOSONAR
 {
     Q_OBJECT
 public:

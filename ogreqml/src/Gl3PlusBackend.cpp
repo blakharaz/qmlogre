@@ -5,7 +5,7 @@
 // pointer comes from getCustomAttribute("GLCONTEXT") on the plugin's render window.
 #include <RenderSystems/GL3Plus/OgreGLContext.h>
 
-void Gl3PlusBackend::setCurrentContext(void* ogreGlContext)
+void Gl3PlusBackend::setCurrentContext(void* ogreGlContext) // NOSONAR - opaque plugin context pointer, see GlBackend.h
 {
     static_cast<Ogre::GLContext*>(ogreGlContext)->setCurrent();
 }

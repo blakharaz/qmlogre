@@ -33,7 +33,8 @@ void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr
     // image is blitted into its top-left. Map exactly that sub-region onto the
     // full relative panel, so a smaller window samples a smaller texel rect and
     // the blit never stretches the scene (fixed-size text stays pixel-exact).
-    const Ogre::uint32 texW = tex->getWidth(), texH = tex->getHeight();
+    const Ogre::uint32 texW = tex->getWidth();
+    const Ogre::uint32 texH = tex->getHeight();
     if (texW && texH)
     {
         const QmlPanelUvRect uv = qmlPanelUvRect(winW, winH, int(texW), int(texH));
@@ -46,7 +47,7 @@ void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr
     Ogre::MaterialPtr mat = panel->getMaterial();
     if (mat && mat->getNumTechniques() > 0)
     {
-        Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
+        const Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
         if (pass && pass->getNumTextureUnitStates() > 0)
         {
             Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);

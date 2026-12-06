@@ -6,8 +6,9 @@
 #include <OgreOverlayManager.h>
 
 #include <map>
+#include <memory>
 
-Ogre::String QmlPanelOverlayElement::msTypeName = "QmlPanel";
+const Ogre::String QmlPanelOverlayElement::sTypeName = "QmlPanel";
 
 namespace
 {
@@ -16,26 +17,22 @@ namespace
     class CmdQmlTarget : public Ogre::ParamCommand
     {
     public:
-        Ogre::String doGet(const void* target) const override
+        Ogre::String doGet(const void* target) const override // NOSONAR - ParamCommand's callback API is fixed to void*
         {
             return static_cast<const QmlPanelOverlayElement*>(target)->getQmlTarget();
         }
-        void doSet(void* target, const Ogre::String& val) override
+        void doSet(void* target, const Ogre::String& val) override // NOSONAR - ditto
         {
             static_cast<QmlPanelOverlayElement*>(target)->setQmlTarget(val);
         }
     };
 
-    // The dictionary keeps a bare pointer; static storage keeps it alive for as long
-    // as the (also static) dictionary can reference it.
-    CmdQmlTarget msCmdQmlTarget;
-
     /// Name -> target. QPointer, not a raw pointer: elements resolve through this map
     /// every frame, and a destroyed QmlRenderTarget must resolve to null rather than
     /// dangle. Accessed only from the main thread, like everything else here.
-    std::map<Ogre::String, QPointer<QmlRenderTarget>>& targetRegistry()
+    std::map<Ogre::String, QPointer<QmlRenderTarget>, std::less<>>& targetRegistry()
     {
-        static std::map<Ogre::String, QPointer<QmlRenderTarget>> registry;
+        static std::map<Ogre::String, QPointer<QmlRenderTarget>, std::less<>> registry;
         return registry;
     }
 
@@ -62,9 +59,10 @@ QmlRenderTarget* QmlPanelOverlayElement::findTarget(const Ogre::String& name)
 void QmlPanelOverlayElement::installFactory()
 {
     Ogre::OverlayManager& om = Ogre::OverlayManager::getSingleton();
-    if (om.getOverlayElementFactoryMap().count(msTypeName))
+    if (om.getOverlayElementFactoryMap().contains(sTypeName))
         return;
-    om.addOverlayElementFactory(new QmlPanelOverlayElementFactory);
+    // Ogre takes ownership of the factory from here on.
+    om.addOverlayElementFactory(std::make_unique<QmlPanelOverlayElementFactory>().release());
 }
 
 QmlPanelOverlayElement::QmlPanelOverlayElement(const Ogre::String& name) : Ogre::PanelOverlayElement(name)
@@ -73,17 +71,18 @@ QmlPanelOverlayElement::QmlPanelOverlayElement(const Ogre::String& name) : Ogre:
     // dictionary, so the class has to declare its own alongside the base ones.
     if (createParamDictionary("QmlPanelOverlayElement"))
     {
-        addBaseParameters();
+        // Qualified: addBaseParameters is virtual on PanelOverlayElement, but this
+        // runs in a constructor and must register exactly the base parameters.
+        Ogre::PanelOverlayElement::addBaseParameters();
+
+        // The dictionary keeps a bare pointer; the function-local static keeps it
+        // alive for as long as the (also static) dictionary can reference it.
+        static CmdQmlTarget cmdQmlTarget;
         getParamDictionary()->addParameter(
             Ogre::ParameterDef("target", "The name of the QmlRenderTarget whose texture this panel draws.",
                                Ogre::PT_STRING),
-            &msCmdQmlTarget);
+            &cmdQmlTarget);
     }
-}
-
-void QmlPanelOverlayElement::initialise()
-{
-    Ogre::PanelOverlayElement::initialise();
 }
 
 void QmlPanelOverlayElement::_update()
@@ -114,15 +113,16 @@ void QmlPanelOverlayElement::_update()
 
 const Ogre::String& QmlPanelOverlayElement::getTypeName() const
 {
-    return msTypeName;
+    return sTypeName;
 }
 
 Ogre::OverlayElement* QmlPanelOverlayElementFactory::createOverlayElement(const Ogre::String& instanceName)
 {
-    return new QmlPanelOverlayElement(instanceName);
+    // Ogre takes ownership of the element (the overlay or the caller deletes it).
+    return std::make_unique<QmlPanelOverlayElement>(instanceName).release();
 }
 
 const Ogre::String& QmlPanelOverlayElementFactory::getTypeName() const
 {
-    return QmlPanelOverlayElement::msTypeName;
+    return QmlPanelOverlayElement::sTypeName;
 }
