@@ -6,7 +6,10 @@
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 
-namespace Ogre { class RenderWindow; }
+namespace Ogre
+{
+    class RenderWindow;
+}
 
 /// OpenGL implementation of OverlayBackend, matching Ogre's GL3Plus renderer (and,
 /// to be confirmed in PLAN.md §10, the legacy GL one).

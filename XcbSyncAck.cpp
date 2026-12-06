@@ -6,8 +6,8 @@
 
 // X11 last: Xlib leaks macros (FocusIn, None, Bool, Status, ...) that break
 // everything else. Keep them confined to this file.
-#include <X11/Xlib.h>
 #include <X11/Xatom.h>
+#include <X11/Xlib.h>
 #include <X11/extensions/sync.h>
 #include <xcb/xcb.h>
 #include <xcb/xproto.h>
@@ -29,9 +29,10 @@ static unsigned long long readSyncCounterXid(Display* dpy, unsigned winId)
     int format = 0;
     unsigned long nitems = 0, bytesAfter = 0;
     unsigned char* data = nullptr;
-    const int err = XGetWindowProperty(dpy, winId, prop, 0, 2, False, XA_CARDINAL,
-                                       &actualType, &format, &nitems, &bytesAfter, &data);
-    if (err != Success || !data || nitems < 1) {
+    const int err = XGetWindowProperty(dpy, winId, prop, 0, 2, False, XA_CARDINAL, &actualType, &format, &nitems,
+                                       &bytesAfter, &data);
+    if (err != Success || !data || nitems < 1)
+    {
         if (data)
             XFree(data);
         return 0;
@@ -41,8 +42,7 @@ static unsigned long long readSyncCounterXid(Display* dpy, unsigned winId)
     return xid;
 }
 
-XcbSyncAck::XcbSyncAck(unsigned winId)
-    : mWinId(winId)
+XcbSyncAck::XcbSyncAck(unsigned winId) : mWinId(winId)
 {
 }
 
@@ -56,7 +56,8 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
         return false;
 
     auto* cm = reinterpret_cast<xcb_client_message_event_t*>(ev);
-    static const xcb_atom_t wmProtocolsAtom = [] {
+    static const xcb_atom_t wmProtocolsAtom = []
+    {
         Display* dpy = x11Display();
         return dpy ? static_cast<xcb_atom_t>(XInternAtom(dpy, "WM_PROTOCOLS", False)) : 0;
     }();
@@ -65,7 +66,8 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
 
     // _NET_WM_SYNC_REQUEST: data32[0] = _NET_WM_SYNC_REQUEST atom,
     // data32[1..2] = requested counter value (64-bit, big-endian halves).
-    static const xcb_atom_t syncReqAtom = [] {
+    static const xcb_atom_t syncReqAtom = []
+    {
         Display* dpy = x11Display();
         return dpy ? static_cast<xcb_atom_t>(XInternAtom(dpy, "_NET_WM_SYNC_REQUEST", False)) : 0;
     }();
@@ -74,13 +76,14 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
 
     if (!mCounter)
         mCounter = readSyncCounterXid(x11Display(), mWinId);
-    if (!mCounter) {
+    if (!mCounter)
+    {
         qWarning() << "XcbSyncAck: _NET_WM_SYNC_REQUEST without a counter property";
         return false;
     }
 
-    const long long quantum = (static_cast<long long>(static_cast<unsigned int>(cm->data.data32[1])) << 32)
-                            | static_cast<unsigned int>(cm->data.data32[2]);
+    const long long quantum = (static_cast<long long>(static_cast<unsigned int>(cm->data.data32[1])) << 32) |
+                              static_cast<unsigned int>(cm->data.data32[2]);
 
     Display* dpy = x11Display();
     XSyncValue val;

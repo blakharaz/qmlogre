@@ -30,7 +30,8 @@ bool GlBackend::create(Ogre::RenderWindow* win, int w, int h)
 
     mCtx = new QOpenGLContext;
     mCtx->setFormat(format);
-    if (!mCtx->create()) {
+    if (!mCtx->create())
+    {
         qCritical() << "GlBackend: failed to create QOpenGLContext for QML";
         return false;
     }
@@ -39,17 +40,20 @@ bool GlBackend::create(Ogre::RenderWindow* win, int w, int h)
     // Use the format the context actually got, not the requested one.
     mSurface->setFormat(mCtx->format());
     mSurface->create();
-    if (!mSurface->isValid()) {
+    if (!mSurface->isValid())
+    {
         qCritical() << "GlBackend: failed to create offscreen surface for QML";
         return false;
     }
 
-    if (!mCtx->makeCurrent(mSurface)) {
+    if (!mCtx->makeCurrent(mSurface))
+    {
         qCritical() << "GlBackend: failed to make the QML context current";
         return false;
     }
 
-    if (!createFbo(w, h)) {
+    if (!createFbo(w, h))
+    {
         mCtx->doneCurrent();
         return false;
     }
@@ -62,13 +66,12 @@ bool GlBackend::create(Ogre::RenderWindow* win, int w, int h)
 bool GlBackend::createFbo(int w, int h)
 {
     delete mFbo;
-    mFbo = new QOpenGLFramebufferObject(
-        w, h,
-        QOpenGLFramebufferObject::CombinedDepthStencil);
+    mFbo = new QOpenGLFramebufferObject(w, h, QOpenGLFramebufferObject::CombinedDepthStencil);
 
     // Kept (and deleted by the destructor) even when invalid: it is created with
     // our context current, so only the context can release it safely.
-    if (!mFbo->isValid()) {
+    if (!mFbo->isValid())
+    {
         qCritical() << "GlBackend: FBO" << w << "x" << h << "is not valid";
         return false;
     }
@@ -80,17 +83,20 @@ bool GlBackend::createFbo(int w, int h)
 
 QQuickRenderTarget GlBackend::resize(int w, int h)
 {
-    if (!mCtx || !mSurface) {
+    if (!mCtx || !mSurface)
+    {
         qWarning() << "GlBackend: resize before create()";
         return QQuickRenderTarget();
     }
 
-    if (!mCtx->makeCurrent(mSurface)) {
+    if (!mCtx->makeCurrent(mSurface))
+    {
         qWarning() << "GlBackend: resize failed, QML context not current";
         return QQuickRenderTarget();
     }
 
-    if (!createFbo(w, h)) {
+    if (!createFbo(w, h))
+    {
         mCtx->doneCurrent();
         return QQuickRenderTarget();
     }
@@ -134,7 +140,8 @@ QImage GlBackend::readback()
         return QImage();
 
     QImage img = mFbo->toImage();
-    if (img.isNull()) {
+    if (img.isNull())
+    {
         qWarning() << "GlBackend: FBO readback failed";
         return img;
     }

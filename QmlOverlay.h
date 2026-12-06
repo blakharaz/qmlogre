@@ -2,15 +2,15 @@
 
 #include "OverlayBackend.h"
 
-#include <QObject>
-#include <QQuickRenderControl>
-#include <QQuickWindow>
-#include <QQuickRenderTarget>
-#include <QQmlEngine>
-#include <QQmlComponent>
-#include <QSize>
-#include <QImage>
 #include <QHash>
+#include <QImage>
+#include <QObject>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQuickRenderControl>
+#include <QQuickRenderTarget>
+#include <QQuickWindow>
+#include <QSize>
 
 #include <memory>
 
@@ -41,11 +41,23 @@ public:
     /// How the QML UI scales with the window: "none" (fixed pixel design),
     /// "area", "width" or "height". Must be set before initialize(); it is
     /// handed to the QML file as part of the "overlayConfig" context property.
-    void setUiScaleMode(const QString& mode) { mUiScaleMode = mode; }
-    QString uiScaleMode() const { return mUiScaleMode; }
+    void setUiScaleMode(const QString& mode)
+    {
+        mUiScaleMode = mode;
+    }
+    QString uiScaleMode() const
+    {
+        return mUiScaleMode;
+    }
 
-    Ogre::TexturePtr getOgreTexture() const { return mTexture; }
-    bool isInitialized() const { return mInitialized; }
+    Ogre::TexturePtr getOgreTexture() const
+    {
+        return mTexture;
+    }
+    bool isInitialized() const
+    {
+        return mInitialized;
+    }
 
     /// Look up a QML item by its objectName (used to wire controls from C++).
     QQuickItem* itemByName(const QString& objectName) const;
@@ -53,7 +65,10 @@ public:
     /// Exposes a C++ object to the QML file under the given name, e.g. the
     /// "sceneControls" bridge behind the sliders. Must be set before
     /// initialize(); the overlay keeps ownership with the caller.
-    void setContextObject(const QString& name, QObject* object) { mContextObjects[name] = object; }
+    void setContextObject(const QString& name, QObject* object)
+    {
+        mContextObjects[name] = object;
+    }
 
     void activateOgreContext();
 
@@ -77,7 +92,10 @@ private:
     void updateOgreTexture();
 
     /// Set by QQuickRenderControl::renderRequested/sceneChanged.
-    void markDirty() { mDirty = true; }
+    void markDirty()
+    {
+        mDirty = true;
+    }
 
     /// Backend create + QQuickRenderControl/QQuickWindow setup around it.
     bool createQuickResources();

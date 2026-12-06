@@ -1,7 +1,8 @@
 #include "OgreApp.h"
 #include <RTShaderSystem/OgreRTShaderSystem.h>
 
-Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win) {
+Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
+{
     Scene s;
 
     s.smgr = root->createSceneManager("DefaultSceneManager");
@@ -83,8 +84,7 @@ QmlOverlayStage setupQmlOverlay(const Ogre::TexturePtr& tex)
     QmlOverlayStage stage;
     stage.overlay = static_cast<Ogre::Overlay*>(om.create("QmlOverlay"));
 
-    stage.panel = static_cast<Ogre::PanelOverlayElement*>(
-        om.createOverlayElement("Panel", "QmlPanel"));
+    stage.panel = static_cast<Ogre::PanelOverlayElement*>(om.createOverlayElement("Panel", "QmlPanel"));
 
     // Relative metrics: the panel always covers the whole viewport, whatever its
     // size, so there is no pixel->fraction conversion to keep in sync. Pixel
@@ -104,8 +104,7 @@ QmlOverlayStage setupQmlOverlay(const Ogre::TexturePtr& tex)
     return stage;
 }
 
-void resizeQmlOverlay(const QmlOverlayStage& stage, const Ogre::TexturePtr& tex,
-                      int winW, int winH)
+void resizeQmlOverlay(const QmlOverlayStage& stage, const Ogre::TexturePtr& tex, int winW, int winH)
 {
     if (!stage.panel || !tex)
         return;
@@ -122,11 +121,14 @@ void resizeQmlOverlay(const QmlOverlayStage& stage, const Ogre::TexturePtr& tex,
     // (i.e. the allocation grew). Ordinary resizes keep the same GPU texture, so
     // the sampler stays valid and cannot latch onto a stale, original-size object.
     Ogre::MaterialPtr mat = stage.panel->getMaterial();
-    if (mat && mat->getNumTechniques() > 0) {
+    if (mat && mat->getNumTechniques() > 0)
+    {
         Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
-        if (pass && pass->getNumTextureUnitStates() > 0) {
+        if (pass && pass->getNumTextureUnitStates() > 0)
+        {
             Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
-            if (tu->_getTexturePtr().get() != tex.get()) {
+            if (tu->_getTexturePtr().get() != tex.get())
+            {
                 tu->setTexture(tex);
                 mat->reload();
             }
@@ -143,7 +145,8 @@ void destroyQmlOverlay(const QmlOverlayStage& stage)
         om.destroyOverlayElement(stage.panel);
 }
 
-bool OrbitInput::mousePressed(const OgreBites::MouseButtonEvent& evt) {
+bool OrbitInput::mousePressed(const OgreBites::MouseButtonEvent& evt)
+{
     if (evt.button != OgreBites::BUTTON_LEFT)
         return false;
     if (mUiHitTest && mUiHitTest(float(evt.x), float(evt.y)))
@@ -155,13 +158,16 @@ bool OrbitInput::mousePressed(const OgreBites::MouseButtonEvent& evt) {
     return true;
 }
 
-bool OrbitInput::mouseReleased(const OgreBites::MouseButtonEvent&) {
+bool OrbitInput::mouseReleased(const OgreBites::MouseButtonEvent&)
+{
     down = false;
     return true;
 }
 
-bool OrbitInput::mouseMoved(const OgreBites::MouseMotionEvent& evt) {
-    if (!down || !mRotateHandler) return false;
+bool OrbitInput::mouseMoved(const OgreBites::MouseMotionEvent& evt)
+{
+    if (!down || !mRotateHandler)
+        return false;
 
     // Same sign as the sliders: dragging right/into positive yaw and down into
     // positive pitch, so a drag and a slider never disagree.

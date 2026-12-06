@@ -7,7 +7,11 @@
 
 #include <memory>
 
-namespace Ogre { class RenderWindow; class RenderSystem; }
+namespace Ogre
+{
+    class RenderWindow;
+    class RenderSystem;
+} // namespace Ogre
 
 /// The driver-specific half of the QML overlay: everything that has to know which
 /// graphics API Qt Quick and Ogre are speaking.

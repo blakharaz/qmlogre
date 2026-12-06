@@ -25,12 +25,20 @@ class SceneControls : public QObject
     Q_PROPERTY(bool wireframe READ wireframe WRITE setWireframe NOTIFY wireframeChanged)
 
 public:
-    SceneControls(Ogre::SceneNode* headNode, Ogre::Entity* headEntity,
-                  QObject* parent = nullptr);
+    SceneControls(Ogre::SceneNode* headNode, Ogre::Entity* headEntity, QObject* parent = nullptr);
 
-    qreal rotationX() const { return mRotationX; }
-    qreal rotationY() const { return mRotationY; }
-    bool wireframe() const { return mWireframe; }
+    qreal rotationX() const
+    {
+        return mRotationX;
+    }
+    qreal rotationY() const
+    {
+        return mRotationY;
+    }
+    bool wireframe() const
+    {
+        return mWireframe;
+    }
 
     void setRotationX(qreal degrees);
     void setRotationY(qreal degrees);
@@ -56,7 +64,7 @@ private:
     Ogre::SceneNode* mHeadNode = nullptr;
     Ogre::Entity* mHeadEntity = nullptr;
 
-    qreal mRotationX = 0.0;   ///< pitch, rotation about the X axis
-    qreal mRotationY = 0.0;   ///< yaw,   rotation about the Y axis
+    qreal mRotationX = 0.0; ///< pitch, rotation about the X axis
+    qreal mRotationY = 0.0; ///< yaw,   rotation about the Y axis
     bool mWireframe = false;
 };

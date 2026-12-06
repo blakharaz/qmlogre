@@ -4,11 +4,8 @@
 
 #include <cmath>
 
-SceneControls::SceneControls(Ogre::SceneNode* headNode, Ogre::Entity* headEntity,
-                             QObject* parent)
-    : QObject(parent)
-    , mHeadNode(headNode)
-    , mHeadEntity(headEntity)
+SceneControls::SceneControls(Ogre::SceneNode* headNode, Ogre::Entity* headEntity, QObject* parent)
+    : QObject(parent), mHeadNode(headNode), mHeadEntity(headEntity)
 {
 }
 
@@ -64,11 +61,13 @@ void SceneControls::resetView()
     mRotationY = 0.0;
     mWireframe = false;
 
-    if (hadRotation) {
+    if (hadRotation)
+    {
         applyOrientation();
         emit rotationChanged();
     }
-    if (hadWireframe) {
+    if (hadWireframe)
+    {
         applyWireframe();
         emit wireframeChanged();
     }
@@ -107,12 +106,14 @@ void SceneControls::applyWireframe()
     // Those materials are shared resources, but this scene contains a single
     // head, so editing their passes is contained; a scene that reuses the mesh
     // would need a cloned material per entity instead.
-    for (Ogre::SubEntity* sub : mHeadEntity->getSubEntities()) {
+    for (Ogre::SubEntity* sub : mHeadEntity->getSubEntities())
+    {
         const Ogre::MaterialPtr& mat = sub->getMaterial();
         if (!mat)
             continue;
 
-        for (size_t t = 0; t < mat->getNumTechniques(); ++t) {
+        for (size_t t = 0; t < mat->getNumTechniques(); ++t)
+        {
             Ogre::Technique* tech = mat->getTechnique(t);
             if (!tech)
                 continue;
