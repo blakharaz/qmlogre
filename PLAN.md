@@ -388,8 +388,9 @@ uses EGL. Consequences observed:
       while `SIGINT`/Ctrl-C is caught by SDL without posting `SDL_QUIT` and leaves the run
       going. The Qt host installs no handler for either signal (default disposition, so no
       ordered teardown); it is stopped by closing its window, which Qt turns into a quit.
-      Cleanup in scripts has to target the instance it started (`kill -9 "$pid"`);
-      `pkill -9 -x OgreQmlProto` would also hit other runs, including a Qt-hosted one.
+      Cleanup in scripts has to target the instance it started and send `SIGTERM` first
+      (`kill "$pid"`, SIGKILL only for a run that ignores it); `pkill -9 -x OgreQmlProto`
+      would also hit other runs, including a Qt-hosted one.
       Log-level verification only so far: both hosts reach the render loop with
       `Using render system ... with SDL windowing` and no `QmlOverlay:` warnings, i.e. sync,
       readback and the texture upload all worked. Whether the panel is actually on screen and
@@ -408,7 +409,12 @@ uses EGL. Consequences observed:
       X11 `BadAccess` in `X_GLXMakeCurrent`) - all exit 1 before `initApp()`. `xcb` works,
       `wayland` starts (SDL kept on X11, now pinned by `run.sh` with `SDL_VIDEODRIVER=x11`)
       with the EGL pairing unverified visually. `EGL_PLATFORM=wayland` is rejected for both
-      hosts, since that EGL path crashes inside Mesa on display open.
+      hosts, since that EGL path crashes inside Mesa on display open. The GL integration
+      pairing is checked too, for both hosts and for direct launches that bypass `run.sh`:
+      `QT_XCB_GL_INTEGRATION` defaults to `xcb_egl` when unset (set before `QGuiApplication`,
+      which is where Qt reads it), and an explicit value other than that exits 1 (measured
+      under Xvfb: with `glx` the run starts and the Ogre loop keeps rendering while the
+      overlay reports `Failed to initialize QML overlay, continuing without it`).
       The frame timer also stops on `Root::endRenderingQueued()`, the flag Bites sets for
       the quit requests it understands (`SDL_QUIT`, Qt's `QEvent::Quit`, its config
       dialog) - we drive frames from a Qt timer, not `Root::startRendering()`, so nothing
@@ -439,7 +445,7 @@ uses EGL. Consequences observed:
   | Tier | Configuration | Status / plan link |
   |---|---|---|
   | **Required** (must pass, tested in every smoke run) | Ogre GL3Plus + Qt `xcb`, readback path | today's path; steps 1-8 |
-  | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12; SDL also swallows SIGTERM, so it needs SIGKILL) | required for a 1.0 component |
+  | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12; stop it with `SIGTERM` - that reaches the ordered teardown, `SIGINT`/Ctrl-C is swallowed by SDL) | required for a 1.0 component |
   | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | a native Wayland window (impossible with these X11-only GL plugins - `--windowing=sdl` is the Wayland-session workaround), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (needs the §7-stretch per-API texture path) | track per item, not release-blocking |
   | **Unsupported** | GLES2 on desktop (no X11 windowing, step 10); any Qt platform plugin but `xcb` with `--windowing=qt` (step 12) | implemented: `overlayUnsupportedReason()` + the platform check in `runApp()` → clear startup error |
   - [ ] The `OverlayBackend` factory from step 8 becomes the component's **public extension

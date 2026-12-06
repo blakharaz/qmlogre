@@ -282,6 +282,19 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
         return 1;
     }
 
+    // Also not host-specific: the overlay's Qt GL context and Ogre's EGL context have to
+    // come from the same integration. An explicit QT_XCB_GL_INTEGRATION that says
+    // otherwise is refused instead of running with an overlay that cannot initialize
+    // (an unset value is left alone: Qt's default depends on the machine).
+    if (const QString glIntegration = qEnvironmentVariable("QT_XCB_GL_INTEGRATION").toLower();
+        !glIntegration.isEmpty() && glIntegration != QLatin1String("xcb_egl"))
+    {
+        qCritical().noquote() << "QT_XCB_GL_INTEGRATION=" + glIntegration
+                              << "cannot be paired with this Ogre build (EGL-based): the QML overlay"
+                              << "would fail to initialize. Unset it or use xcb_egl (see run.sh).";
+        return 1;
+    }
+
     if constexpr (kQtWindow)
     {
         // With the Qt host, Bites hands Ogre the handle of the QWindow it created,
@@ -468,6 +481,15 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
 
 int main(int argc, char* argv[])
 {
+    // Qt picks its xcb GL integration when the platform plugin starts, so the default has
+    // to be in place before QGuiApplication: this Ogre build renders through EGL and a
+    // Qt context from another integration cannot pair with it - the overlay then fails to
+    // initialize while the render loop keeps running (PLAN.md §12). run.sh exports the
+    // same value; this is what a direct launch gets when the variable is unset, and an
+    // explicit different value is refused in runApp().
+    if (qEnvironmentVariableIsEmpty("QT_XCB_GL_INTEGRATION"))
+        qputenv("QT_XCB_GL_INTEGRATION", "xcb_egl");
+
     QGuiApplication app(argc, argv);
 
     // Read the configuration before Ogre comes up, so --help does not start the engine.
