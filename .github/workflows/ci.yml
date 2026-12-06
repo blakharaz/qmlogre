@@ -84,7 +84,12 @@ jobs:
     outputs:
       build: ${{ steps.filter.outputs.build }}
     steps:
-      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
+      # On push events paths-filter resolves refs via git (PRs use the API);
+      # a full checkout gives it the base/head history it needs.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3 (node24)
         id: filter
         with:
           filters: |
@@ -232,21 +237,21 @@ jobs:
 
       - name: Cache Qt
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.QT_DIR }}
           key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
 
       - name: Cache Ogre
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
           key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
 
       - name: Cache ccache
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .ccache
           key: ccache-${{ matrix.cc }}-${{ matrix.build_type }}-v1
@@ -317,21 +322,21 @@ jobs:
 
       - name: Cache Qt
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.QT_DIR }}
           key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
 
       - name: Cache Ogre
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
           key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
 
       - name: Cache ccache
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .ccache
           key: ccache-sonar-v1
