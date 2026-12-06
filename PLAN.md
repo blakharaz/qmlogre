@@ -379,12 +379,17 @@ uses EGL. Consequences observed:
       path are untouched (`sdlwin=` is the only extra miscParam); resize arrives as
       `SDL_WINDOWEVENT_RESIZED` → `windowResized()`; input arrives through SDL's queue and
       is pumped by `ctx.pollEvents()` from the frame timer (the Qt host is pumped by Qt);
-      closing the SDL window posts `SDL_QUIT` → `Root::queueEndRendering()` → our
-      `renderOneFrame() == false` branch logs and quits.
-      Caveat: SDL2 (2.32) installs its own SIGINT/SIGTERM handlers, so SIGTERM no longer
-      terminates the process - `timeout` has to escalate to SIGKILL (exit 137 instead of
-      124) and Ctrl-C does not quit an SDL-windowed run; smoke tests clean up with
-      `pkill -9 -x OgreQmlProto`.
+      closing the SDL window does **not** stop the run: Bites ignores
+      `SDL_WINDOWEVENT_CLOSE`, and SDL only posts `SDL_QUIT` once the last window is
+      *destroyed*, which Bites never does - so no end is ever queued (fix tracked below).
+      Signal handling (measured under Xvfb): the SDL host turns `SIGTERM` into `SDL_QUIT`,
+      the frame timer notices it through `Root::endRenderingQueued()` and the run exits 0
+      through the ordered teardown - `timeout(1)` no longer has to escalate to SIGKILL -
+      while `SIGINT`/Ctrl-C is caught by SDL without posting `SDL_QUIT` and leaves the run
+      going. The Qt host installs no handler for either signal (default disposition, so no
+      ordered teardown); it is stopped by closing its window, which Qt turns into a quit.
+      Cleanup in scripts has to target the instance it started (`kill -9 "$pid"`);
+      `pkill -9 -x OgreQmlProto` would also hit other runs, including a Qt-hosted one.
       Log-level verification only so far: both hosts reach the render loop with
       `Using render system ... with SDL windowing` and no `QmlOverlay:` warnings, i.e. sync,
       readback and the texture upload all worked. Whether the panel is actually on screen and
@@ -397,11 +402,13 @@ uses EGL. Consequences observed:
       has X11 windowing. Use QT_QPA_PLATFORM=xcb (see run.sh); --windowing=sdl only helps
       where an X11 display exists (SDL opens its own X11 window).` and no
       `_createRenderWindow` line. An unknown `--windowing=` value is likewise exit 1.
-      The SDL host is guarded against the pairings that cannot work either: no `DISPLAY`
-      while SDL uses its default `x11` video driver, and a Qt platform plugin without an
-      X11 display (`offscreen` died with an X11 `BadAccess` in `X_GLXMakeCurrent`) both
-      exit 1 before `initApp()`. `xcb` works, `wayland` starts (SDL is kept on X11 with
-      `SDL_VIDEODRIVER=x11`) with the EGL pairing unverified visually.
+      The SDL host is guarded against the pairings that cannot work either: an SDL video
+      driver other than `x11` (Ogre here only has X11 windowing), no `DISPLAY` while SDL is
+      on `x11`, and a Qt platform plugin without an X11 display (`offscreen` died with an
+      X11 `BadAccess` in `X_GLXMakeCurrent`) - all exit 1 before `initApp()`. `xcb` works,
+      `wayland` starts (SDL kept on X11, now pinned by `run.sh` with `SDL_VIDEODRIVER=x11`)
+      with the EGL pairing unverified visually. `EGL_PLATFORM=wayland` is rejected for both
+      hosts, since that EGL path crashes inside Mesa on display open.
       The frame timer also stops on `Root::endRenderingQueued()`, the flag Bites sets for
       the quit requests it understands (`SDL_QUIT`, Qt's `QEvent::Quit`, its config
       dialog) - we drive frames from a Qt timer, not `Root::startRendering()`, so nothing

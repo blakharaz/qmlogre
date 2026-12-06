@@ -272,6 +272,16 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
 {
     constexpr bool kQtWindow = std::is_base_of_v<OgreBites::ApplicationContextQt, Context>;
 
+    // Not host-specific: this Ogre build's EGL/Wayland windowing crashes inside Mesa
+    // as soon as it opens the display (PLAN.md §12), so an explicit EGL_PLATFORM that
+    // points at Wayland is refused here rather than handed to Ogre.
+    if (qEnvironmentVariable("EGL_PLATFORM").toLower() == QLatin1String("wayland"))
+    {
+        qCritical().noquote() << "EGL_PLATFORM=wayland is not supported: this Ogre build's EGL/Wayland"
+                              << "windowing crashes when it opens the display. Use EGL_PLATFORM=x11 (see run.sh).";
+        return 1;
+    }
+
     if constexpr (kQtWindow)
     {
         // With the Qt host, Bites hands Ogre the handle of the QWindow it created,
@@ -298,13 +308,21 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
     else
     {
         // The SDL host brings its own window, so Bites never hands Ogre a Qt window -
-        // but Qt's GL and that window still have to sit on one display, and SDL's
-        // default video driver is x11 (PLAN.md §12). Both failures below used to die
+        // but Qt's GL and that window still have to sit on one display, and this Ogre
+        // build's windowing is X11-only (PLAN.md §12). The cases below used to die
         // inside Ogre/Mesa instead of reporting anything.
-        if (const QString videoDriver = qEnvironmentVariable("SDL_VIDEODRIVER", QStringLiteral("x11")).toLower();
-            videoDriver == QLatin1String("x11") && qEnvironmentVariableIsEmpty("DISPLAY"))
+        const QString videoDriver = qEnvironmentVariable("SDL_VIDEODRIVER", QStringLiteral("x11")).toLower();
+        if (videoDriver != QLatin1String("x11"))
         {
-            qCritical().noquote() << "--windowing=sdl needs an X11 display: SDL_VIDEODRIVER is" << videoDriver
+            qCritical().noquote() << "--windowing=sdl needs SDL's x11 video driver: SDL_VIDEODRIVER is" << videoDriver
+                                  << ", and an SDL window on another driver cannot be"
+                                  << "paired with this Ogre build's X11-only windowing.";
+            return 1;
+        }
+
+        if (qEnvironmentVariableIsEmpty("DISPLAY"))
+        {
+            qCritical().noquote() << "--windowing=sdl needs an X11 display: SDL uses its x11 video driver"
                                   << "and DISPLAY is not set, so neither SDL's window nor Ogre's X11 windowing"
                                   << "can be created. Run under X11/XWayland (see run.sh), or use"
                                   << "--windowing=qt with QT_QPA_PLATFORM=xcb.";

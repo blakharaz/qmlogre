@@ -15,13 +15,23 @@
 #   ./run.sh --windowing=sdl          (qt = Bites' Qt window, sdl = SDL2 window)
 #   OGREQML_WINDOWING=sdl ./run.sh
 # --windowing=sdl also works when Qt is on Wayland, because SDL makes its own
-# (X11) window - but SDL swallows SIGTERM, so stop it by closing the window.
+# (X11) window; SDL_VIDEODRIVER below pins that pairing (the app rejects any other
+# SDL video driver, as Ogre here only has X11 windowing).
+#
+# Stopping a run: the Qt host is stopped by closing its window (an unclosed Qt run
+# ignores SIGINT and SIGTERM - they kill it without ordered teardown). The SDL host
+# ends cleanly on SIGTERM (SDL queues SDL_QUIT, the render loop notices and tears
+# down in order); Ctrl-C/SIGINT is swallowed by SDL's own handler, and the window's
+# close button is ignored by Bites until the SDL close request is handled (PLAN.md §12).
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 export QT_QPA_PLATFORM=xcb
 export EGL_PLATFORM=x11
 export QT_XCB_GL_INTEGRATION=xcb_egl
+# The pairing Ogre's X11-only windowing can use; also what the app assumes when
+# checking --windowing=sdl.
+export SDL_VIDEODRIVER=x11
 # Make qWarning()/qCritical() visible when stderr is redirected.
 export QT_ASSUME_STDERR_HAS_CONSOLE=1
 
