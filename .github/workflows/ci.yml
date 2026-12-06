@@ -359,3 +359,30 @@ jobs:
             -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'blakharaz' }}
             -Dsonar.cfamily.compile-commands=build-sonar/compile_commands.json
             -Dsonar.qualitygate.wait=true
+
+  # One stable required check for branch protection: matrix job names are
+  # dynamic (and render literally when skipped), so requiring them directly
+  # is fragile. This gate aggregates every job's result under a fixed name.
+  ci-gate:
+    runs-on: ubuntu-24.04
+    needs: [validate, changes, deps, build, sonar]
+    if: always()
+    env:
+      VALIDATE: ${{ needs.validate.result }}
+      CHANGES: ${{ needs.changes.result }}
+      DEPS: ${{ needs.deps.result }}
+      BUILD: ${{ needs.build.result }}
+      SONAR: ${{ needs.sonar.result }}
+    steps:
+      - name: Verify all required jobs passed or were skipped
+        run: |
+          failed=0
+          for job in VALIDATE CHANGES DEPS BUILD SONAR; do
+            result="${!job}"
+            echo "$job=$result"
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "::error::$job did not pass ($result)"
+              failed=1
+            fi
+          done
+          exit "$failed"
