@@ -27,9 +27,12 @@ permissions:
 # `uses:`, so third-party actions are pinned to full SHAs below and each pin is
 # annotated with the version variable it corresponds to.
 env:
-  ACTIONLINT_VERSION: "1.7.12"       # rhysd/actionlint
-  SONAR_SCAN_VERSION: "v8.5.1"       # SonarSource/sonarqube-scan-action
-  PATHS_FILTER_VERSION: "v3"         # dorny/paths-filter
+  ACTIONLINT_VERSION: "1.7.12"       # used in the actionlint download URL
+  # `uses:` cannot contain expressions, so third-party pins must be literal.
+  # These SHAs are the authoritative values, verified against the pins by the
+  # `validate` job; a pin changed without updating these variables fails fast.
+  SONAR_SCAN_SHA: "70bad232163b09d998ea0707ee80c0ec80798c16"  # v8.5.1
+  PATHS_FILTER_SHA: "0e4a8c6effa4802afeda77dc8d303f8176d7dfad" # v3
   # The release tag is derived from these versions + revision at runtime
   # (env values cannot reference other env values in GitHub Actions).
   TOOLCHAIN_REVISION: "v2"    # bump when build flags/deps layout change
@@ -55,6 +58,10 @@ jobs:
             "https://github.com/rhysd/actionlint/releases/download/v${{ env.ACTIONLINT_VERSION }}/actionlint_${{ env.ACTIONLINT_VERSION }}_linux_amd64.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+      - name: Verify pinned action SHAs
+        run: |
+          grep -Fq "dorny/paths-filter@${{ env.PATHS_FILTER_SHA }}" .github/workflows/ci.yml
+          grep -Fq "SonarSource/sonarqube-scan-action@${{ env.SONAR_SCAN_SHA }}" .github/workflows/ci.yml
       - name: Inspect build inputs
         id: src
         run: |
@@ -82,8 +89,7 @@ jobs:
     outputs:
       build: ${{ steps.filter.outputs.build }}
     steps:
-      # env.PATHS_FILTER_VERSION = v3
-      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3 (PATHS_FILTER_SHA)
         id: filter
         with:
           filters: |
@@ -359,8 +365,7 @@ jobs:
       # skip. Fork PRs are excluded because GitHub hides their secrets.
       - name: SonarQube Cloud scan
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-        # env.SONAR_SCAN_VERSION = v8.5.1
-        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1 (SONAR_SCAN_SHA)
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
