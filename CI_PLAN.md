@@ -9,7 +9,7 @@ the dev machine's Ogre v14.5.2 and Qt 6.12.1. A bootstrap `main.cpp` /
 `CMakeLists.txt` gives the matrix a real (tiny) target: the heavy toolchain only
 activates once CMakeLists declares Qt/Ogre, so this infrastructure lands fast
 and later source PRs get full coverage automatically. The SonarQube Cloud scan
-is wired into the gcc/Release/static build leg via `sonar-project.properties` and
+is a dedicated always-on `sonar` job via `sonar-project.properties` and
 `sonarqube-scan-action` (§5); it fails closed until `SONAR_TOKEN` is set.
 Scope: everything GitHub runs per PR and per push to `main` for `blakharaz/qmlogre`,
 including SonarQube static analysis. Release packaging is out of scope (a later
@@ -108,10 +108,12 @@ alias kept off the PR jobs (PRs pin the tag).
   toolchain.yml   # on demand / paths / monthly: build+push the dependency image
 ```
 
-The Sonar scan lives in `ci.yml`'s gcc/Release/static leg rather than a second
-workflow: that leg already produced the compilation database, so reusing it keeps
-PR verification fast (no duplicate configure/build). The other three matrix legs
-stay unaffected by a scanner outage.
+The Sonar scan is a **dedicated job in `ci.yml`** (no second workflow): it runs on
+every PR/push regardless of the changed-path filter, because it is a merge gate
+and must fail closed on a missing token. It builds one configuration to obtain a
+compilation database; the four matrix legs stay unaffected by a scanner outage.
+Provisioning of the Ogre/Qt toolchain is likewise not gated by the path filter —
+the Sonar job needs it even on docs-only PRs.
 
 ### 2.1 `ci.yml` — PR validation
 
@@ -181,11 +183,12 @@ Notes:
 - Artifacts on failure: `build/Testing/**` + ctest log, so a red smoke test is
   debuggable without a repro.
 
-### 2.2 Sonar analysis (inside `ci.yml`)
+### 2.2 Sonar analysis (`sonar` job in `ci.yml`)
 
-The gcc/Release/static leg checks out with full history, configures with
-`CMAKE_EXPORT_COMPILE_COMMANDS=ON`, and runs the scanner on that leg only. See §5
-for the edition/licensing choice and the required setup.
+The job checks out with full history, configures one gcc/Release/static build in
+`build-sonar/` with `CMAKE_EXPORT_COMPILE_COMMANDS=ON`, and runs the scanner
+against it. It is independent of the `changes` path filter so it always runs.
+See §5 for the edition/licensing choice and the required setup.
 
 ### 2.3 `toolchain.yml`
 
@@ -265,7 +268,7 @@ sonar.sourceEncoding=UTF-8
 sonar.qualitygate.wait=true
 ```
 
-The scanner step at the end of the gcc/Release/static leg in `ci.yml`:
+The scan step in the dedicated, always-on `sonar` job in `ci.yml`:
 
 ```yaml
       - name: SonarQube Cloud scan
@@ -279,7 +282,7 @@ The scanner step at the end of the gcc/Release/static leg in `ci.yml`:
           args: >
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'blakharaz_qmlogre' }}
             -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'blakharaz' }}
-            -Dsonar.cfamily.compile-commands=build/compile_commands.json
+            -Dsonar.cfamily.compile-commands=build-sonar/compile_commands.json
             -Dsonar.qualitygate.wait=true
 ```
 
@@ -288,7 +291,7 @@ Mechanics that make it gate PRs:
 - The action requires `SONAR_TOKEN` and **fails when it is missing** — no silent
   skip. Fork PRs are skipped because GitHub does not expose secrets to them.
 - `sonar.qualitygate.wait=true` makes the scan step fail on a red gate, so the
-  `build (gcc, Release, shared=OFF)` leg is the required check in branch protection.
+  `sonar` job is the required check in branch protection.
 - Setup prerequisites (one time, in SonarCloud): create the public project
   `blakharaz_qmlogre` under org `blakharaz`, bind the org to the GitHub account so
   the SonarCloud GitHub App decorates PRs, and store a token as the repo secret
@@ -339,8 +342,8 @@ Admin pushes: allowed during phase 1 (prototype), tightened once tests exist.
    Acceptance: PR wall time < 10 min, cache-hit predictable.
 3. **Tests**: `enable_testing()` + unit tests + `--frames/--exit` smoke test +
    ctest job. Acceptance: an intentional overlay-pump regression fails CI.
-4. **Sonar**: onboard SonarCloud, `sonar-project.properties`, scan step in the
-   gcc/Release/static leg. Acceptance: PRs show inline findings; red gate blocks
+4. **Sonar**: onboard SonarCloud, `sonar-project.properties`, dedicated `sonar`
+   job. Acceptance: PRs show inline findings; red gate blocks
    merge; missing `SONAR_TOKEN` is an error, never a silent skip.
 5. **Hygiene**: `.clang-format` + `style` job, qmllint, badges in README, nightly
    lavapipe job.

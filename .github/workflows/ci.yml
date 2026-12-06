@@ -81,7 +81,9 @@ jobs:
   # Build Qt + Ogre once, so the four matrix legs only compile this repo.
   deps:
     needs: [validate, changes]
-    if: needs.validate.outputs.needs_ogre_qt == 'true' && needs.changes.outputs.build == 'true'
+    # Runs whenever the project declares Ogre/Qt, regardless of the changed-path
+    # filter - the Sonar job needs the toolchain even on docs-only PRs.
+    if: needs.validate.outputs.needs_ogre_qt == 'true'
     runs-on: ubuntu-24.04
     steps:
       # System packages: the build toolchain, plus every package the repo's and
@@ -189,8 +191,6 @@ jobs:
     name: build (${{ matrix.cc }}, ${{ matrix.build_type }}, shared=${{ matrix.shared }})
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0   # Sonar PR analysis: full history for the new-code period
 
       - name: Install system packages
         if: needs.validate.outputs.needs_ogre_qt == 'true'
@@ -261,23 +261,86 @@ jobs:
             || { echo "OGREQML_VULKAN_DIRECT was not enabled - toolchain is incomplete"; \
                  grep -i vulkan build/CMakeFiles/CMakeConfigureLog.yaml || true; exit 1; }
 
-      # SonarQube Cloud analysis. It rides on this leg's configured build so
-      # the compilation database already exists - no second build, no extra
-      # toolchain download, no scanner outage blocking the other three legs.
-      # One analysis config only: gcc / Release / static.
-      # The action requires SONAR_TOKEN and fails when it is absent, so there
-      # is no silent skip; fork PRs are the exception (GitHub hides their secrets).
+
+  # SonarQube Cloud analysis runs on EVERY PR/push, independent of the source
+  # path filter: it is a merge gate and must fail closed even on a docs-only PR.
+  # It builds one configuration (gcc/Release/static) to get a compilation
+  # database; a scanner outage cannot block the four matrix legs.
+  sonar:
+    runs-on: ubuntu-24.04
+    needs: [validate, deps]
+    if: >-
+      always() && (needs.deps.result == 'success' || needs.deps.result == 'skipped') &&
+      needs.validate.outputs.has_sources == 'true'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # full history for Sonar's new-code period
+
+      - name: Install system packages
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config ccache \
+            libglvnd-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxcb1-dev \
+            libvulkan-dev \
+            libfreetype6-dev \
+            libsdl2-dev
+
+      - name: Cache Qt
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu24.04-v1
+
+      - name: Cache Ogre
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu24.04-v1
+
+      - name: Cache ccache
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-sonar-v1
+
+      - name: Configure (bootstrap)
+        if: needs.validate.outputs.needs_ogre_qt != 'true'
+        run: >
+          cmake -S . -B build-sonar -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Configure (full toolchain)
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: >
+          cmake -S . -B build-sonar -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      - name: Build
+        run: cmake --build build-sonar --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      # The action requires SONAR_TOKEN and fails when it is absent - no silent
+      # skip. Fork PRs are excluded because GitHub hides their secrets.
       - name: SonarQube Cloud scan
-        if: >-
-          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          matrix.cc == 'gcc' && matrix.build_type == 'Release' && matrix.shared == 'OFF'
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         uses: SonarSource/sonarqube-scan-action@v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
-          # Overridable via repo variables; defaults match the public repo.
           args: >
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'blakharaz_qmlogre' }}
             -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'blakharaz' }}
-            -Dsonar.cfamily.compile-commands=build/compile_commands.json
+            -Dsonar.cfamily.compile-commands=build-sonar/compile_commands.json
             -Dsonar.qualitygate.wait=true
