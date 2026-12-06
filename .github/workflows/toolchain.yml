@@ -8,17 +8,36 @@
 name: Toolchain
 
 on:
+  # Manual builds can target different Ogre/Qt versions; the release tag is
+  # derived from them, so each combination gets its own immutable artifact.
   workflow_dispatch:
+    inputs:
+      ogre_version:
+        description: 'Ogre git tag (e.g. v14.5.2)'
+        type: string
+        required: true
+        default: 'v14.5.2'
+      qt_version:
+        description: 'Qt version for aqtinstall (e.g. 6.12.1)'
+        type: string
+        required: true
+        default: '6.12.1'
+      toolchain_revision:
+        description: 'Build-recipe revision (same versions, different flags)'
+        type: string
+        required: true
+        default: 'v2'
   schedule:
-    - cron: '17 3 1 * *'   # monthly refresh of the base image packages
+    - cron: '17 3 1 * *'   # monthly refresh, always uses the defaults below
 
 permissions:
   contents: read
 
 env:
-  QT_VERSION: "6.12.1"
-  OGRE_VERSION: "v14.5.2"
-  TOOLCHAIN_REVISION: "v2"   # bump when the build recipe changes
+  # `inputs` is empty for scheduled runs, so those always use the defaults.
+  QT_VERSION: ${{ inputs.qt_version || '6.12.1' }}
+  OGRE_VERSION: ${{ inputs.ogre_version || 'v14.5.2' }}
+  TOOLCHAIN_REVISION: ${{ inputs.toolchain_revision || 'v2' }}
   QT_DIR: /opt/Qt
   OGRE_PREFIX: /usr/local/ogre
 

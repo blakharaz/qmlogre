@@ -32,9 +32,11 @@ env:
   # allow expressions there); the trailing comments record their versions.
   # The release tag is derived from these versions + revision at runtime
   # (env values cannot reference other env values in GitHub Actions).
-  TOOLCHAIN_REVISION: "v2"    # bump when build flags/deps layout change
-  QT_VERSION: "6.12.1"        # keep in sync with the dev machine (Qt 6.8 is the floor)
-  OGRE_VERSION: "v14.5.2"     # keep in sync with the dev machine
+  # To consume an alternate toolchain published by a manual toolchain.yml run,
+  # set the matching repo variables before opening the PR (unset = defaults).
+  TOOLCHAIN_REVISION: ${{ vars.TOOLCHAIN_REVISION || 'v2' }}
+  QT_VERSION: ${{ vars.QT_VERSION || '6.12.1' }}   # dev machine: 6.12.1 (6.8 is the floor)
+  OGRE_VERSION: ${{ vars.OGRE_VERSION || 'v14.5.2' }}
   QT_DIR: /opt/Qt
   OGRE_PREFIX: /usr/local/ogre
 
