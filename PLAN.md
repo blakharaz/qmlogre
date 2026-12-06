@@ -412,7 +412,8 @@ uses EGL. Consequences observed:
       hosts, since that EGL path crashes inside Mesa on display open. The GL integration
       pairing is checked too, for both hosts and for direct launches that bypass `run.sh`:
       `QT_XCB_GL_INTEGRATION` defaults to `xcb_egl` when unset (set before `QGuiApplication`,
-      which is where Qt reads it), and an explicit value other than that exits 1 (measured
+      which is where Qt reads it), and on the xcb platform - the only plugin that reads the
+      variable - an explicit value other than that exits 1 (measured
       under Xvfb: with `glx` the run starts and the Ogre loop keeps rendering while the
       overlay reports `Failed to initialize QML overlay, continuing without it`).
       The frame timer also stops on `Root::endRenderingQueued()`, the flag Bites sets for

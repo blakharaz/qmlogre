@@ -265,6 +265,32 @@ static AppSettings settingsFromCommandLine(const QCoreApplication& app)
     return settings;
 }
 
+/// Environment settings that cannot work with this Ogre build whatever the windowing host:
+/// its EGL/Wayland windowing crashes inside Mesa on display open (PLAN.md §12), and its GL
+/// contexts are EGL-based, so a Qt context from another integration cannot pair with them -
+/// the overlay fails to initialize while the render loop keeps running. main() supplies the
+/// integration default; this refuses an explicit contradiction instead of half-starting.
+static bool glEnvironmentUsable()
+{
+    if (qEnvironmentVariable("EGL_PLATFORM").toLower() == QLatin1String("wayland"))
+    {
+        qCritical().noquote() << "EGL_PLATFORM=wayland is not supported: this Ogre build's EGL/Wayland"
+                              << "windowing crashes when it opens the display. Use EGL_PLATFORM=x11 (see run.sh).";
+        return false;
+    }
+    // Only the xcb plugin reads this variable; on another Qt platform the integration is
+    // chosen elsewhere and the value is not ours to police.
+    if (const QString glIntegration = qEnvironmentVariable("QT_XCB_GL_INTEGRATION").toLower();
+        QGuiApplication::platformName() == QLatin1String("xcb") && glIntegration != QLatin1String("xcb_egl"))
+    {
+        qCritical().noquote() << "QT_XCB_GL_INTEGRATION=" + glIntegration
+                              << "cannot be paired with this Ogre build (EGL-based): the QML overlay"
+                              << "would fail to initialize. Unset it or use xcb_egl (see run.sh).";
+        return false;
+    }
+    return true;
+}
+
 /// Everything after the windowing host has been chosen. Template on the context
 /// so both Bites hosts share one code path; the `if constexpr` blocks are the
 /// only places where they differ.
@@ -272,28 +298,8 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
 {
     constexpr bool kQtWindow = std::is_base_of_v<OgreBites::ApplicationContextQt, Context>;
 
-    // Not host-specific: this Ogre build's EGL/Wayland windowing crashes inside Mesa
-    // as soon as it opens the display (PLAN.md §12), so an explicit EGL_PLATFORM that
-    // points at Wayland is refused here rather than handed to Ogre.
-    if (qEnvironmentVariable("EGL_PLATFORM").toLower() == QLatin1String("wayland"))
-    {
-        qCritical().noquote() << "EGL_PLATFORM=wayland is not supported: this Ogre build's EGL/Wayland"
-                              << "windowing crashes when it opens the display. Use EGL_PLATFORM=x11 (see run.sh).";
+    if (!glEnvironmentUsable())
         return 1;
-    }
-
-    // Also not host-specific: the overlay's Qt GL context and Ogre's EGL context have to
-    // come from the same integration. An explicit QT_XCB_GL_INTEGRATION that says
-    // otherwise is refused instead of running with an overlay that cannot initialize
-    // (an unset value is left alone: Qt's default depends on the machine).
-    if (const QString glIntegration = qEnvironmentVariable("QT_XCB_GL_INTEGRATION").toLower();
-        !glIntegration.isEmpty() && glIntegration != QLatin1String("xcb_egl"))
-    {
-        qCritical().noquote() << "QT_XCB_GL_INTEGRATION=" + glIntegration
-                              << "cannot be paired with this Ogre build (EGL-based): the QML overlay"
-                              << "would fail to initialize. Unset it or use xcb_egl (see run.sh).";
-        return 1;
-    }
 
     if constexpr (kQtWindow)
     {
@@ -485,8 +491,8 @@ int main(int argc, char* argv[])
     // to be in place before QGuiApplication: this Ogre build renders through EGL and a
     // Qt context from another integration cannot pair with it - the overlay then fails to
     // initialize while the render loop keeps running (PLAN.md §12). run.sh exports the
-    // same value; this is what a direct launch gets when the variable is unset, and an
-    // explicit different value is refused in runApp().
+    // same value; this is what a direct launch gets when the variable is unset, and
+    // glEnvironmentUsable() refuses an explicit different value.
     if (qEnvironmentVariableIsEmpty("QT_XCB_GL_INTEGRATION"))
         qputenv("QT_XCB_GL_INTEGRATION", "xcb_egl");
 
