@@ -69,7 +69,10 @@ public:
 
     /// True when startup was rejected (bad --renderer value or an unsupported
     /// render system); main() then exits without touching the window.
-    bool configFailed() const { return mConfigFailed; }
+    bool configFailed() const
+    {
+        return mConfigFailed;
+    }
 
     /// The native Qt window Bites created for the first render window. Bites
     /// stores the handle opaquely (SDL_Window* on this build), so the pointer
@@ -84,14 +87,16 @@ public:
     OgreBites::NativeWindowPair createWindow(const Ogre::String& name, uint32_t w = 0, uint32_t h = 0,
                                              Ogre::NameValuePairList miscParams = Ogre::NameValuePairList()) override
     {
-        if (w == 0 && h == 0) {
+        if (w == 0 && h == 0)
+        {
             w = kInitialWidth;
             h = kInitialHeight;
         }
         return OgreBites::ApplicationContextQt::createWindow(name, w, h, std::move(miscParams));
     }
 
-    void windowResized(Ogre::RenderWindow* win) override {
+    void windowResized(Ogre::RenderWindow* win) override
+    {
         OgreBites::ApplicationContextQt::windowResized(win);
         if (mResizeHandler && win)
             mResizeHandler(int(win->getWidth()), int(win->getHeight()));
@@ -102,20 +107,23 @@ protected:
     /// requested; the pair stays in charge otherwise.
     bool oneTimeConfig() override
     {
-        if (mRenderer.isEmpty()) {
+        if (mRenderer.isEmpty())
+        {
             if (!OgreBites::ApplicationContextQt::oneTimeConfig())
                 return false;
-        } else {
+        }
+        else
+        {
             Ogre::RenderSystem* rs = findRenderSystem(mRenderer, mMatches);
-            if (!rs) {
+            if (!rs)
+            {
                 if (mMatches.isEmpty())
                     for (const Ogre::RenderSystem* avail : mRoot->getAvailableRenderers())
                         mMatches << QString::fromStdString(avail->getName());
 
-                qCritical().noquote()
-                    << "Unknown renderer" << mRenderer
-                    << (mMatches.isEmpty() ? QStringLiteral(".")
-                                           : QStringLiteral(": no render system matched."));
+                qCritical().noquote() << "Unknown renderer" << mRenderer
+                                      << (mMatches.isEmpty() ? QStringLiteral(".")
+                                                             : QStringLiteral(": no render system matched."));
                 for (const QString& candidate : mMatches)
                     qCritical().noquote() << "   " << candidate;
                 mConfigFailed = true;
@@ -128,15 +136,12 @@ protected:
         // Refuse a render system the overlay is known not to work with *before*
         // setup() tries to create a window with it, so the failure is a clear
         // message instead of an Ogre exception or a half-initialised window.
-        if (Ogre::RenderSystem* rs = mRoot->getRenderSystem()) {
-            const QString reason = overlayUnsupportedReason(*rs);
-            if (!reason.isEmpty()) {
-                qCritical().noquote()
-                    << "Render system" << QString::fromStdString(rs->getName())
-                    << "is not supported:" << reason;
-                mConfigFailed = true;
-                return false;
-            }
+        if (const Ogre::RenderSystem* rs = mRoot->getRenderSystem(); rs && !overlayUnsupportedReason(*rs).isEmpty())
+        {
+            qCritical().noquote() << "Render system" << QString::fromStdString(rs->getName())
+                                  << "is not supported:" << overlayUnsupportedReason(*rs);
+            mConfigFailed = true;
+            return false;
         }
         return true;
     }
