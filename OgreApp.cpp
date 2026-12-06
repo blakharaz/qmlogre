@@ -174,8 +174,8 @@ bool OrbitInput::mouseMoved(const OgreBites::MouseMotionEvent& evt)
 
     // Same sign as the sliders: dragging right/into positive yaw and down into
     // positive pitch, so a drag and a slider never disagree.
-    const Ogre::Real x = static_cast<Ogre::Real>(evt.x);
-    const Ogre::Real y = static_cast<Ogre::Real>(evt.y);
+    const auto x = static_cast<Ogre::Real>(evt.x);
+    const auto y = static_cast<Ogre::Real>(evt.y);
     const Ogre::Real yaw = (x - lx) * 0.4f;
     const Ogre::Real pitch = (y - ly) * 0.2f;
 

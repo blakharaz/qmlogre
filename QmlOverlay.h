@@ -79,7 +79,7 @@ public:
     // Input forwarding
     bool mousePressed(const OgreBites::MouseButtonEvent& evt);
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt);
-    bool mouseMoved(const OgreBites::MouseMotionEvent& evt);
+    bool mouseMoved(const OgreBites::MouseMotionEvent& evt) const;
 
 private:
     /// Hands a mouse event to the Quick window, see the definition for why

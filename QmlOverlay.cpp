@@ -492,7 +492,7 @@ bool QmlOverlay::mouseReleased(const OgreBites::MouseButtonEvent& evt)
     return true;
 }
 
-bool QmlOverlay::mouseMoved(const OgreBites::MouseMotionEvent& evt)
+bool QmlOverlay::mouseMoved(const OgreBites::MouseMotionEvent& evt) const
 {
     if (!mInitialized || !mQuickWindow)
         return false;
