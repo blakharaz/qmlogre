@@ -311,8 +311,8 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
         // but Qt's GL and that window still have to sit on one display, and this Ogre
         // build's windowing is X11-only (PLAN.md §12). The cases below used to die
         // inside Ogre/Mesa instead of reporting anything.
-        const QString videoDriver = qEnvironmentVariable("SDL_VIDEODRIVER", QStringLiteral("x11")).toLower();
-        if (videoDriver != QLatin1String("x11"))
+        if (const QString videoDriver = qEnvironmentVariable("SDL_VIDEODRIVER", QStringLiteral("x11")).toLower();
+            videoDriver != QLatin1String("x11"))
         {
             qCritical().noquote() << "--windowing=sdl needs SDL's x11 video driver: SDL_VIDEODRIVER is" << videoDriver
                                   << ", and an SDL window on another driver cannot be"
