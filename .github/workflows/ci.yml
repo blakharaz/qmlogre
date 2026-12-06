@@ -310,6 +310,15 @@ jobs:
             libfreetype6-dev \
             libsdl2-dev
 
+      # /opt/Qt and /usr/local/ogre must exist and be runner-owned BEFORE the
+      # cache restore: tar extracts these trees as absolute paths and cannot
+      # create /opt or /usr/local subdirectories as the unprivileged user.
+      - name: Prepare install directories
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
+
       - name: Cache Qt
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         uses: actions/cache@v5
@@ -400,6 +409,15 @@ jobs:
             libvulkan-dev \
             libfreetype6-dev \
             libsdl2-dev
+
+      # /opt/Qt and /usr/local/ogre must exist and be runner-owned BEFORE the
+      # cache restore: tar extracts these trees as absolute paths and cannot
+      # create /opt or /usr/local subdirectories as the unprivileged user.
+      - name: Prepare install directories
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
 
       - name: Cache Qt
         if: needs.validate.outputs.needs_ogre_qt == 'true'
