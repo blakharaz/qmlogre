@@ -8,7 +8,9 @@ stopgap until the option A image exists) plus a 4-leg build matrix, pinned to
 the dev machine's Ogre v14.5.2 and Qt 6.12.1. A bootstrap `main.cpp` /
 `CMakeLists.txt` gives the matrix a real (tiny) target: the heavy toolchain only
 activates once CMakeLists declares Qt/Ogre, so this infrastructure lands fast
-and later source PRs get full coverage automatically.
+and later source PRs get full coverage automatically. The SonarQube Cloud scan
+is a dedicated always-on `sonar` job via `sonar-project.properties` and
+`sonarqube-scan-action` (§5); it fails closed until `SONAR_TOKEN` is set.
 Scope: everything GitHub runs per PR and per push to `main` for `blakharaz/qmlogre`,
 including SonarQube static analysis. Release packaging is out of scope (a later
 phase can add it).
@@ -102,14 +104,16 @@ alias kept off the PR jobs (PRs pin the tag).
 
 ```
 .github/workflows/
-  ci.yml          # every PR + push to main: style, build matrix, tests
-  sonar.yml       # every PR + push to main: build with compile DB + Sonar analysis
+  ci.yml          # every PR + push to main: fast lane, build matrix, Sonar scan
   toolchain.yml   # on demand / paths / monthly: build+push the dependency image
 ```
 
-Kept separate on purpose: Sonar needs its own configured build (compile database,
-`fetch-depth: 0`, scanner auth), and folding it into `ci.yml` would make a scanner
-outage block ordinary PR validation.
+The Sonar scan is a **dedicated job in `ci.yml`** (no second workflow): it runs on
+every PR/push regardless of the changed-path filter, because it is a merge gate
+and must fail closed on a missing token. It builds one configuration to obtain a
+compilation database; the four matrix legs stay unaffected by a scanner outage.
+Provisioning of the Ogre/Qt toolchain is likewise not gated by the path filter —
+the Sonar job needs it even on docs-only PRs.
 
 ### 2.1 `ci.yml` — PR validation
 
@@ -179,9 +183,12 @@ Notes:
 - Artifacts on failure: `build/Testing/**` + ctest log, so a red smoke test is
   debuggable without a repro.
 
-### 2.2 `sonar.yml`
+### 2.2 Sonar analysis (`sonar` job in `ci.yml`)
 
-See §5 — it is its own section because the edition/licensing choice shapes it.
+The job checks out with full history, configures one gcc/Release/static build in
+`build-sonar/` with `CMAKE_EXPORT_COMPILE_COMMANDS=ON`, and runs the scanner
+against it. It is independent of the `changes` path filter so it always runs.
+See §5 for the edition/licensing choice and the required setup.
 
 ### 2.3 `toolchain.yml`
 
@@ -241,13 +248,10 @@ Verified against SonarSource docs (Dec 2026) — the edition question matters be
 | SonarQube **Server** ≥ Developer Edition (self-hosted) | Yes | paid license | only if the repo stays private and someone pays |
 | **SonarQube Cloud** (SonarCloud, SaaS) | Yes | **free for public GitHub repos**; private repos get a 14-day trial then paid | **recommended** — zero infra, GitHub-native PR decoration + quality gate |
 
-**Decision D1 (resolved): `blakharaz/qmlogre` is public → SonarQube Cloud.**
-If yes → SonarQube Cloud, free, full C++ rules. If it must stay private, the free
-alternatives are none: either pay (Server Developer / Cloud private), or run Sonar
-without C++ rules ( pointless here ) — so in the private case Sonar stays *wired but
-parked* (workflow behind a repo variable until a license exists).
+**Decision D1 (resolved): `blakharaz/qmlogre` is public → SonarQube Cloud** (free
+tier, full C/C++ rules).
 
-Assuming SonarQube Cloud, the integration follows Sonar's own CMake guidance —
+The integration follows Sonar's own CMake guidance —
 compilation database mode (simplest; Build Wrapper is Sonar's general
 recommendation and is listed as the variant for env-dependent build config, which
 this build does have — the conditional Vulkan TU — but the compile DB from the same
@@ -259,54 +263,66 @@ build job captures that per-configuration just as well):
 sonar.projectKey=blakharaz_qmlogre
 sonar.organization=blakharaz
 sonar.sources=.
-sonar.exclusions=build/**,PLAN.md,ogreqml/src/vulkan-shim/**
-sonar.cfamily.compile-commands=build-sonar/compile_commands.json
-# PR gate blocks on the quality gate result instead of racing the server-side compute:
+sonar.exclusions=build/**,build-sonar/**,**/vulkan-shim/**,PLAN.md,CI_PLAN.md
+sonar.sourceEncoding=UTF-8
 sonar.qualitygate.wait=true
 ```
 
-`.github/workflows/sonar.yml`:
+The scan step in the dedicated, always-on `sonar` job in `ci.yml`:
 
 ```yaml
-name: SonarQube
-on:
-  pull_request:
-  push: { branches: [main] }
-
-jobs:
-  analyze:
-    runs-on: ubuntu-24.04
-    container: { image: ghcr.io/blakharaz/qmlogre-ci:ogre-14.5.3-qt-6.8.3-REPLACE }
-    # Fork PRs cannot read repo secrets; this repo has no external forks, so fork
-    # PRs run everything except Sonar, and the analysis lands on the branch after merge.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }        # full history: better new-code period + blame matching
-      - name: Configure          # ONE config only — the analysis config
-        run: >
-          cmake -S . -B build-sonar -G Ninja -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-      - name: Build              # analysis must see the same build the compile DB describes
-        run: cmake --build build-sonar --parallel
       - name: SonarQube Cloud scan
-        uses: SonarSource/sonarqube-scan-action@v7
-        env: { SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }} }
+        if: >-
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          matrix.cc == 'gcc' && matrix.build_type == 'Release' && matrix.shared == 'OFF'
+        uses: SonarSource/sonarqube-scan-action@v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'blakharaz_qmlogre' }}
+            -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'blakharaz' }}
+            -Dsonar.cfamily.compile-commands=build-sonar/compile_commands.json
+            -Dsonar.qualitygate.wait=true
 ```
 
 Mechanics that make it gate PRs:
 
-- GitHub App integration on SonarCloud → PR decorations (inline findings, bug
-  warnings) with no extra workflow step.
-- `sonar.qualitygate.wait=true` makes the scanner step itself fail on a red quality
-  gate, so the `analyze` job *is* the check to require in branch protection.
-- Secrets: `SONAR_TOKEN` (repo secret) + project/organisation keys in
-  `sonar-project.properties`. Nothing else.
-- New Code period = the PR diff: quality gate on new code only, so the prototype's
-  existing debt doesn't block day one.
+- The action requires `SONAR_TOKEN` and **fails when it is missing** — no silent
+  skip. Fork PRs are skipped because GitHub does not expose secrets to them.
+- `sonar.qualitygate.wait=true` makes the scan step fail on a red gate, so the
+  `sonar` job is the required check in branch protection.
+- Setup prerequisites (one time, in SonarCloud): create the public project
+  `blakharaz_qmlogre` under org `blakharaz`, bind the org to the GitHub account so
+  the SonarCloud GitHub App decorates PRs, and store a token as the repo secret
+  `SONAR_TOKEN`. On the Free plan these are personal tokens (account-wide), so use
+  a dedicated CI token with an expiry rather than copying one between repos;
+  project-scoped Scoped Organization Tokens require the Team plan.
+- New Code period = the PR diff: the gate evaluates new code only, so existing debt
+  does not block day one.
 - What Sonar does **not** cover: QML files (no QML analyzer anywhere in the Sonar
-  family) — that's what the `qmllint` step in `ci.yml` is for; and third-party-ish
+  family) — that's the `qmllint` step planned in §8 phase 5 — and the vendored
   `vulkan-shim/` headers, excluded above.
+
+**PR decoration (SonarCloud-native, no extra action needed)**
+
+SonarCloud posts a summary in GitHub's Checks/Conversation tabs and inline
+annotations in Files changed for successful PR analyses — this is included in
+the OSS plan (unlimited PR analysis). Checklist:
+
+1. Install the **SonarCloud GitHub App** on the account/org, granting it access
+   to `blakharaz/qmlogre` (if access is "only select repositories", add it).
+2. **Bind the SonarCloud project `blakharaz_qmlogre` to the GitHub repository**
+   — decoration only happens for bound projects.
+3. Keep **Automatic Analysis disabled** (project → Administration → Analysis
+   Method); a scanner error "You are running CI analysis while Automatic
+   Analysis is enabled" means this step was missed.
+4. The `sonar` job already checks out with `fetch-depth: 0`, so the source and
+   target branch metadata needed for PR analysis is present; Sonar detects the
+   PR automatically in GitHub Actions.
+
+If the scan succeeds but no check/comments appear, #1 or #2 is missing. If the
+scan fails, no results are decorated at all — fix the scan first.
 
 Variant if a paid self-hosted Server exists later: same workflow, point
 `sonar.host.url` at it, swap the scanner action args — no structural change.
@@ -346,8 +362,9 @@ Admin pushes: allowed during phase 1 (prototype), tightened once tests exist.
    Acceptance: PR wall time < 10 min, cache-hit predictable.
 3. **Tests**: `enable_testing()` + unit tests + `--frames/--exit` smoke test +
    ctest job. Acceptance: an intentional overlay-pump regression fails CI.
-4. **Sonar**: onboard SonarCloud, `sonar-project.properties`, `sonar.yml`, require
-   the check. Acceptance: PRs show inline findings; red gate blocks merge.
+4. **Sonar**: onboard SonarCloud, `sonar-project.properties`, dedicated `sonar`
+   job. Acceptance: PRs show inline findings; red gate blocks
+   merge; missing `SONAR_TOKEN` is an error, never a silent skip.
 5. **Hygiene**: `.clang-format` + `style` job, qmllint, badges in README, nightly
    lavapipe job.
 

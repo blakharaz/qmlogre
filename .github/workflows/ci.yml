@@ -18,11 +18,18 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege: jobs that need more (paths-filter reads PR file lists) opt
+# in at job level.
 permissions:
   contents: read
-  pull-requests: read     # paths-filter reads changed files through the API
 
+# Action/tool versions in one place. GitHub does not allow expressions in
+# `uses:`, so third-party actions are pinned to full SHAs below and each pin is
+# annotated with the version variable it corresponds to.
 env:
+  ACTIONLINT_VERSION: "1.7.12"       # rhysd/actionlint
+  SONAR_SCAN_VERSION: "v8.5.1"       # SonarSource/sonarqube-scan-action
+  PATHS_FILTER_VERSION: "v3"         # dorny/paths-filter
   QT_VERSION: "6.12.1"        # keep in sync with the dev machine (Qt 6.8 is the floor)
   OGRE_VERSION: "v14.5.2"     # keep in sync with the dev machine
   QT_DIR: /opt/Qt
@@ -38,9 +45,11 @@ jobs:
       needs_ogre_qt: ${{ steps.src.outputs.needs_ogre_qt }}
     steps:
       - uses: actions/checkout@v5
-      - name: actionlint (pinned)
+      - name: actionlint (TLS-only download)
         run: |
-          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+          # Force HTTPS/TLS 1.2+ and verify the certificate; no redirect downgrade.
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/rhysd/actionlint/releases/download/v${{ env.ACTIONLINT_VERSION }}/actionlint_${{ env.ACTIONLINT_VERSION }}_linux_amd64.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
       - name: Inspect build inputs
@@ -63,10 +72,15 @@ jobs:
   # count as successful for required checks.
   changes:
     runs-on: ubuntu-24.04
+    # Only this job needs to read changed files via the GitHub API.
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       build: ${{ steps.filter.outputs.build }}
     steps:
-      - uses: dorny/paths-filter@v3
+      # env.PATHS_FILTER_VERSION = v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
         with:
           filters: |
@@ -81,7 +95,9 @@ jobs:
   # Build Qt + Ogre once, so the four matrix legs only compile this repo.
   deps:
     needs: [validate, changes]
-    if: needs.validate.outputs.needs_ogre_qt == 'true' && needs.changes.outputs.build == 'true'
+    # Runs whenever the project declares Ogre/Qt, regardless of the changed-path
+    # filter - the Sonar job needs the toolchain even on docs-only PRs.
+    if: needs.validate.outputs.needs_ogre_qt == 'true'
     runs-on: ubuntu-24.04
     steps:
       # System packages: the build toolchain, plus every package the repo's and
@@ -227,7 +243,7 @@ jobs:
       - name: Configure (bootstrap)
         if: needs.validate.outputs.needs_ogre_qt != 'true'
         run: >
-          cmake -S . -B build -G Ninja
+          cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DCMAKE_C_COMPILER=${{ matrix.cc }}
           -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
@@ -235,7 +251,7 @@ jobs:
       - name: Configure (full toolchain)
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         run: >
-          cmake -S . -B build -G Ninja
+          cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DCMAKE_C_COMPILER=${{ matrix.cc }}
           -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
@@ -258,3 +274,115 @@ jobs:
           find build -name 'VulkanDirectBackend.cpp.o' | grep -q . \
             || { echo "OGREQML_VULKAN_DIRECT was not enabled - toolchain is incomplete"; \
                  grep -i vulkan build/CMakeFiles/CMakeConfigureLog.yaml || true; exit 1; }
+
+
+  # SonarQube Cloud analysis runs on EVERY PR/push, independent of the source
+  # path filter: it is a merge gate and must fail closed even on a docs-only PR.
+  # It builds one configuration (gcc/Release/static) to get a compilation
+  # database; a scanner outage cannot block the four matrix legs.
+  sonar:
+    runs-on: ubuntu-24.04
+    needs: [validate, deps]
+    if: >-
+      always() && (needs.deps.result == 'success' || needs.deps.result == 'skipped') &&
+      needs.validate.outputs.has_sources == 'true'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # full history for Sonar's new-code period
+
+      - name: Install system packages
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config ccache \
+            libglvnd-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxcb1-dev \
+            libvulkan-dev \
+            libfreetype6-dev \
+            libsdl2-dev
+
+      - name: Cache Qt
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu24.04-v1
+
+      - name: Cache Ogre
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu24.04-v1
+
+      - name: Cache ccache
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-sonar-v1
+
+      - name: Configure (bootstrap)
+        if: needs.validate.outputs.needs_ogre_qt != 'true'
+        run: >
+          cmake -S . -B build-sonar -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Configure (full toolchain)
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: >
+          cmake -S . -B build-sonar -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      - name: Build
+        run: cmake --build build-sonar --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      # The action requires SONAR_TOKEN and fails when it is absent - no silent
+      # skip. Fork PRs are excluded because GitHub hides their secrets.
+      - name: SonarQube Cloud scan
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        # env.SONAR_SCAN_VERSION = v8.5.1
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'blakharaz_qmlogre' }}
+            -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'blakharaz' }}
+            -Dsonar.cfamily.compile-commands=build-sonar/compile_commands.json
+            -Dsonar.qualitygate.wait=true
+
+  # One stable required check for branch protection: matrix job names are
+  # dynamic (and render literally when skipped), so requiring them directly
+  # is fragile. This gate aggregates every job's result under a fixed name.
+  ci-gate:
+    runs-on: ubuntu-24.04
+    needs: [validate, changes, deps, build, sonar]
+    if: always()
+    env:
+      VALIDATE: ${{ needs.validate.result }}
+      CHANGES: ${{ needs.changes.result }}
+      DEPS: ${{ needs.deps.result }}
+      BUILD: ${{ needs.build.result }}
+      SONAR: ${{ needs.sonar.result }}
+    steps:
+      - name: Verify all required jobs passed or were skipped
+        run: |
+          failed=0
+          for job in VALIDATE CHANGES DEPS BUILD SONAR; do
+            result="${!job}"
+            echo "$job=$result"
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "::error::$job did not pass ($result)"
+              failed=1
+            fi
+          done
+          exit "$failed"
