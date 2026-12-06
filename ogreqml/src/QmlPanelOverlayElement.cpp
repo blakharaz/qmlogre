@@ -9,34 +9,35 @@
 
 Ogre::String QmlPanelOverlayElement::msTypeName = "QmlPanel";
 
-namespace {
-
-/// XML property `target` (see ParamCommand).
-class CmdQmlTarget : public Ogre::ParamCommand
+namespace
 {
-public:
-    Ogre::String doGet(const void* target) const override
-    {
-        return static_cast<const QmlPanelOverlayElement*>(target)->getQmlTarget();
-    }
-    void doSet(void* target, const Ogre::String& val) override
-    {
-        static_cast<QmlPanelOverlayElement*>(target)->setQmlTarget(val);
-    }
-};
 
-// The dictionary keeps a bare pointer; static storage keeps it alive for as long
-// as the (also static) dictionary can reference it.
-CmdQmlTarget msCmdQmlTarget;
+    /// XML property `target` (see ParamCommand).
+    class CmdQmlTarget : public Ogre::ParamCommand
+    {
+    public:
+        Ogre::String doGet(const void* target) const override
+        {
+            return static_cast<const QmlPanelOverlayElement*>(target)->getQmlTarget();
+        }
+        void doSet(void* target, const Ogre::String& val) override
+        {
+            static_cast<QmlPanelOverlayElement*>(target)->setQmlTarget(val);
+        }
+    };
 
-/// Name -> target. QPointer, not a raw pointer: elements resolve through this map
-/// every frame, and a destroyed QmlRenderTarget must resolve to null rather than
-/// dangle. Accessed only from the main thread, like everything else here.
-std::map<Ogre::String, QPointer<QmlRenderTarget>>& targetRegistry()
-{
-    static std::map<Ogre::String, QPointer<QmlRenderTarget>> registry;
-    return registry;
-}
+    // The dictionary keeps a bare pointer; static storage keeps it alive for as long
+    // as the (also static) dictionary can reference it.
+    CmdQmlTarget msCmdQmlTarget;
+
+    /// Name -> target. QPointer, not a raw pointer: elements resolve through this map
+    /// every frame, and a destroyed QmlRenderTarget must resolve to null rather than
+    /// dangle. Accessed only from the main thread, like everything else here.
+    std::map<Ogre::String, QPointer<QmlRenderTarget>>& targetRegistry()
+    {
+        static std::map<Ogre::String, QPointer<QmlRenderTarget>> registry;
+        return registry;
+    }
 
 } // namespace
 
@@ -66,16 +67,15 @@ void QmlPanelOverlayElement::installFactory()
     om.addOverlayElementFactory(new QmlPanelOverlayElementFactory);
 }
 
-QmlPanelOverlayElement::QmlPanelOverlayElement(const Ogre::String& name)
-    : Ogre::PanelOverlayElement(name)
+QmlPanelOverlayElement::QmlPanelOverlayElement(const Ogre::String& name) : Ogre::PanelOverlayElement(name)
 {
     // XML <properties> only reach setParameter() through the per-class parameter
     // dictionary, so the class has to declare its own alongside the base ones.
-    if (createParamDictionary("QmlPanelOverlayElement")) {
+    if (createParamDictionary("QmlPanelOverlayElement"))
+    {
         addBaseParameters();
         getParamDictionary()->addParameter(
-            Ogre::ParameterDef("target",
-                               "The name of the QmlRenderTarget whose texture this panel draws.",
+            Ogre::ParameterDef("target", "The name of the QmlRenderTarget whose texture this panel draws.",
                                Ogre::PT_STRING),
             &msCmdQmlTarget);
     }
@@ -93,10 +93,13 @@ void QmlPanelOverlayElement::_update()
     // while the overlay lives on.
     mTarget = findTarget(mTargetName);
 
-    if (mTarget) {
+    if (mTarget)
+    {
         const Ogre::TexturePtr tex = mTarget->getOgreTexture();
-        if (tex) {
-            if (getMaterialName().empty() && mAutoMaterialName.empty()) {
+        if (tex)
+        {
+            if (getMaterialName().empty() && mAutoMaterialName.empty())
+            {
                 // Per-instance name: several QML panels can be live at once.
                 mAutoMaterialName = getName() + "_QmlPanelMat";
                 createQmlPanelMaterial(mAutoMaterialName, tex);

@@ -2,12 +2,13 @@
 
 #include "QmlPanelMaterial.h"
 
-namespace {
+namespace
+{
 
-/// Names in OverlayManager are global; one component, one set of names.
-const Ogre::String kOverlayName = "QmlOverlay";
-const Ogre::String kPanelName = "QmlPanel";
-const Ogre::String kMaterialName = "QmlOverlayMaterial";
+    /// Names in OverlayManager are global; one component, one set of names.
+    const Ogre::String kOverlayName = "QmlOverlay";
+    const Ogre::String kPanelName = "QmlPanel";
+    const Ogre::String kMaterialName = "QmlOverlayMaterial";
 
 } // namespace
 

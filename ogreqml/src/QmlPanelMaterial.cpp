@@ -22,8 +22,7 @@ void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& te
     tu->setTextureAddressingMode(Ogre::TextureUnitState::TAM_CLAMP);
 }
 
-void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex,
-                        int winW, int winH)
+void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH)
 {
     if (!panel || !tex)
         return;
@@ -40,11 +39,14 @@ void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr
     // (i.e. the allocation grew). Ordinary resizes keep the same GPU texture, so
     // the sampler stays valid and cannot latch onto a stale, original-size object.
     Ogre::MaterialPtr mat = panel->getMaterial();
-    if (mat && mat->getNumTechniques() > 0) {
+    if (mat && mat->getNumTechniques() > 0)
+    {
         Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
-        if (pass && pass->getNumTextureUnitStates() > 0) {
+        if (pass && pass->getNumTextureUnitStates() > 0)
+        {
             Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
-            if (tu->_getTexturePtr().get() != tex.get()) {
+            if (tu->_getTexturePtr().get() != tex.get())
+            {
                 tu->setTexture(tex);
                 mat->reload();
             }

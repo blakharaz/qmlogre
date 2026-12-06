@@ -14,10 +14,16 @@
 #include <memory>
 #include <vector>
 
-namespace Ogre { class OverlaySystem; }
-namespace OgreBites { class InputListener; }
+namespace Ogre
+{
+    class OverlaySystem;
+}
+namespace OgreBites
+{
+    class InputListener;
+}
 
-class QmlInputForwarder;   // internal, defined in the .cpp
+class QmlInputForwarder; // internal, defined in the .cpp
 
 /// The windowing-host-independent half of a QML overlay application (PLAN.md §13):
 /// the QML render target, the panel that draws it, the input forwarder, the frame
@@ -37,24 +43,46 @@ public:
     /// Every set* below has to happen before initialize().
 
     /// QML source: file name, Qt resource path (":/overlay.qml") or URL.
-    void setQmlSource(const QString& source) { mQmlSource = source; }
+    void setQmlSource(const QString& source)
+    {
+        mQmlSource = source;
+    }
 
     /// The size the QML layout was designed for, and the natural initial window
     /// size for the host. Defaults to 1024x768.
-    void setDesignSize(int w, int h) { mDesignW = w; mDesignH = h; }
-    int designWidth() const { return mDesignW; }
-    int designHeight() const { return mDesignH; }
+    void setDesignSize(int w, int h)
+    {
+        mDesignW = w;
+        mDesignH = h;
+    }
+    int designWidth() const
+    {
+        return mDesignW;
+    }
+    int designHeight() const
+    {
+        return mDesignH;
+    }
 
     /// "none" (reflow, fixed text) | "area" | "width" | "height".
-    void setUiScaleMode(const QString& mode) { mUiScaleMode = mode; }
+    void setUiScaleMode(const QString& mode)
+    {
+        mUiScaleMode = mode;
+    }
 
     /// What to do with a render system the component has no backend for: by default
     /// the overlay stays off with a clear message, `BackendFallback::Gl` assumes the
     /// OpenGL backend so an untested renderer can be tried out.
-    void setBackendFallback(BackendFallback fallback) { mBackendFallback = fallback; }
+    void setBackendFallback(BackendFallback fallback)
+    {
+        mBackendFallback = fallback;
+    }
 
     /// Exposes a QObject to the QML file under `name` (the control bridge).
-    void addContextObject(const QString& name, QObject* object) { mContextObjects.insert(name, object); }
+    void addContextObject(const QString& name, QObject* object)
+    {
+        mContextObjects.insert(name, object);
+    }
 
     /// Creates the render target and the panel drawing its texture, applies the
     /// graphics API the Qt Quick scene graph has to use (a global setting, so it
@@ -89,7 +117,10 @@ public:
     bool wantsMouse(float x, float y) const;
 
     /// The overlay, or nullptr before initialize() and after shutdown().
-    QmlRenderTarget* overlay() const { return mTarget.get(); }
+    QmlRenderTarget* overlay() const
+    {
+        return mTarget.get();
+    }
 
     /// The input listener registered with the host, so the host can unregister it.
     OgreBites::InputListener* inputForwarder() const;
@@ -99,7 +130,8 @@ public:
     void shutdown();
 
 private:
-    struct SceneManagerLink {
+    struct SceneManagerLink
+    {
         Ogre::SceneManager* smgr = nullptr;
         Ogre::OverlaySystem* system = nullptr;
     };

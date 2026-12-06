@@ -79,14 +79,14 @@ public:
 /// loudly, not quietly keep working).
 enum class BackendFallback
 {
-    None,       ///< no backend, no overlay: `createOverlayBackend()` returns nullptr
-    Gl,         ///< assume the OpenGL backend and warn
+    None, ///< no backend, no overlay: `createOverlayBackend()` returns nullptr
+    Gl,   ///< assume the OpenGL backend and warn
 };
 
 /// Chooses the backend for the render system Ogre actually ended up using
 /// (`RenderSystem::getName()`, i.e. after config restore / dialog).
-std::unique_ptr<OverlayBackend> createOverlayBackend(
-    const Ogre::RenderSystem& renderSystem, BackendFallback fallback = BackendFallback::None);
+std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem,
+                                                     BackendFallback fallback = BackendFallback::None);
 
 /// Checks early whether Qt's OpenGL and the Ogre window's GL context can be paired
 /// on this platform — the failure PLAN.md measured without it: Qt's default xcb GL

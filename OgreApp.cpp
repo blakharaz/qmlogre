@@ -77,22 +77,26 @@ void loadSceneResources(const Ogre::String& mediaDir)
     const Ogre::String script = mediaDir + "/materials/scripts/Ogre.material";
 
     std::ifstream* file = new std::ifstream(script);
-    if (file->is_open()) {
+    if (file->is_open())
+    {
         // Named "Ogre.material" so script errors point at the file, not the path.
         Ogre::DataStreamPtr stream(new Ogre::FileStreamDataStream("Ogre.material", file));
         Ogre::MaterialManager::getSingleton().parseScript(stream, Ogre::RGN_DEFAULT);
-    } else {
+    }
+    else
+    {
         delete file;
         // Not fatal: the entity then falls back to untextured passes, and the mesh
         // lookup reports the same broken media directory if that is the cause.
-        Ogre::LogManager::getSingleton().logError(
-            "Media script " + script + " not found - ogrehead.mesh will be untextured");
+        Ogre::LogManager::getSingleton().logError("Media script " + script +
+                                                  " not found - ogrehead.mesh will be untextured");
     }
 
     Ogre::ResourceGroupManager::getSingleton().initialiseAllResourceGroups();
 }
 
-bool OrbitInput::mousePressed(const OgreBites::MouseButtonEvent& evt) {
+bool OrbitInput::mousePressed(const OgreBites::MouseButtonEvent& evt)
+{
     if (evt.button != OgreBites::BUTTON_LEFT)
         return false;
     if (mUiHitTest && mUiHitTest(float(evt.x), float(evt.y)))

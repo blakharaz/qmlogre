@@ -4,8 +4,7 @@
 
 #include <cmath>
 
-SceneControls::SceneControls(QObject* parent)
-    : QObject(parent)
+SceneControls::SceneControls(QObject* parent) : QObject(parent)
 {
 }
 

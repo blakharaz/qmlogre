@@ -7,8 +7,8 @@
 
 #include <SDL.h>
 
-#include <QDebug>
 #include <QCoreApplication>
+#include <QDebug>
 
 // ---------------------------------------------------------------------------
 // Renderer selection (oneTimeConfig)
@@ -27,11 +27,13 @@ Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested,
     Ogre::RenderSystem* partial = nullptr;
     int partialCount = 0;
 
-    for (const Ogre::RenderSystem* rs : root->getAvailableRenderers()) {
+    for (const Ogre::RenderSystem* rs : root->getAvailableRenderers())
+    {
         const QString name = QString::fromStdString(rs->getName());
         if (name == requested)
             return const_cast<Ogre::RenderSystem*>(rs);
-        if (name.toLower().contains(lower)) {
+        if (name.toLower().contains(lower))
+        {
             matches << name;
             partial = const_cast<Ogre::RenderSystem*>(rs);
             ++partialCount;
@@ -57,13 +59,13 @@ Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested,
 class SwapchainLogFilter final : public Ogre::LogListener
 {
 public:
-    void messageLogged(const Ogre::String& message, Ogre::LogMessageLevel level,
-                       bool, const Ogre::String&, bool& skipThisMessage) override
+    void messageLogged(const Ogre::String& message, Ogre::LogMessageLevel level, bool, const Ogre::String&,
+                       bool& skipThisMessage) override
     {
         if (level != Ogre::LML_NORMAL)
             return;
-        if (message.find("] presentMode = ") != Ogre::String::npos
-            || message.find("] swapchain suboptimal or out fo date") != Ogre::String::npos)
+        if (message.find("] presentMode = ") != Ogre::String::npos ||
+            message.find("] swapchain suboptimal or out fo date") != Ogre::String::npos)
             skipThisMessage = true;
     }
 };
@@ -75,8 +77,10 @@ void installSwapchainLogFilter()
     static bool installed = false;
     if (installed)
         return;
-    if (Ogre::LogManager* logs = Ogre::LogManager::getSingletonPtr()) {
-        if (Ogre::Log* log = logs->getDefaultLog()) {
+    if (Ogre::LogManager* logs = Ogre::LogManager::getSingletonPtr())
+    {
+        if (Ogre::Log* log = logs->getDefaultLog())
+        {
             log->addListener(filter);
             installed = true;
         }
@@ -91,12 +95,14 @@ void installSdlCloseWatch()
 {
     // Treat the window manager's close request as "quit the app". The watch runs on
     // this thread, inside the SDL host's pollEvents().
-    SDL_AddEventWatch([](void*, SDL_Event* event) -> int {
-        if (event->type == SDL_WINDOWEVENT && event->window.event == SDL_WINDOWEVENT_CLOSE)
-            QMetaObject::invokeMethod(QCoreApplication::instance(),
-                                      &QCoreApplication::quit, Qt::QueuedConnection);
-        return 0;
-    }, nullptr);
+    SDL_AddEventWatch(
+        [](void*, SDL_Event* event) -> int
+        {
+            if (event->type == SDL_WINDOWEVENT && event->window.event == SDL_WINDOWEVENT_CLOSE)
+                QMetaObject::invokeMethod(QCoreApplication::instance(), &QCoreApplication::quit, Qt::QueuedConnection);
+            return 0;
+        },
+        nullptr);
 }
 
 void installXcbSyncAck(QWindow* window)

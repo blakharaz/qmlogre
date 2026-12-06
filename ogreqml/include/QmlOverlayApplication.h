@@ -13,7 +13,11 @@
 
 #include <type_traits>
 
-namespace Ogre { class RenderSystem; class Root; }
+namespace Ogre
+{
+    class RenderSystem;
+    class Root;
+} // namespace Ogre
 
 /// @internal Implemented in QmlOverlayApplication.cpp, so that neither SDL nor X11
 /// headers, nor the details of the two host workarounds, reach whoever includes this.
@@ -48,16 +52,14 @@ Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested,
 ///
 /// Both Bites desktop hosts are supported; the aliases below are what an
 /// application usually derives from.
-template <typename Base>
-class QmlOverlayApplicationT : public Base
+template <typename Base> class QmlOverlayApplicationT : public Base
 {
 public:
     /// True when this host's window is a QWindow (Bites' Qt host), which decides
     /// the native-window access and the host-specific workarounds.
     static constexpr bool kQtWindow = std::is_base_of_v<OgreBites::ApplicationContextQt, Base>;
 
-    explicit QmlOverlayApplicationT(const Ogre::String& appName = Ogre::String("OgreQmlApp"))
-        : Base(appName)
+    explicit QmlOverlayApplicationT(const Ogre::String& appName = Ogre::String("OgreQmlApp")) : Base(appName)
     {
         // The frame loop is ours (a timer on the application's event loop), so Bites
         // must not run its own; without this the Qt host would also pump its events
@@ -79,40 +81,67 @@ public:
     // --- configuration, before initApp() ----------------------------------
 
     /// QML source: file name, Qt resource path (":/overlay.qml") or URL.
-    void setQmlSource(const QString& source) { mHost.setQmlSource(source); }
+    void setQmlSource(const QString& source)
+    {
+        mHost.setQmlSource(source);
+    }
 
     /// The size the QML layout was designed for; also the initial window size.
-    void setDesignSize(int w, int h) { mHost.setDesignSize(w, h); }
+    void setDesignSize(int w, int h)
+    {
+        mHost.setDesignSize(w, h);
+    }
 
     /// How the UI scales with the window: "none" (reflow, fixed text), "area",
     /// "width" or "height".
-    void setUiScaleMode(const QString& mode) { mHost.setUiScaleMode(mode); }
+    void setUiScaleMode(const QString& mode)
+    {
+        mHost.setUiScaleMode(mode);
+    }
 
     /// Opt in to assuming the OpenGL backend for a render system the component has
     /// no backend for; without it such a run logs the reason and runs without overlay.
-    void setBackendFallback(BackendFallback fallback) { mHost.setBackendFallback(fallback); }
+    void setBackendFallback(BackendFallback fallback)
+    {
+        mHost.setBackendFallback(fallback);
+    }
 
     /// Exposes a QObject to the QML file under `name`.
-    void addContextObject(const QString& name, QObject* object) { mHost.addContextObject(name, object); }
+    void addContextObject(const QString& name, QObject* object)
+    {
+        mHost.addContextObject(name, object);
+    }
 
     /// Render system to use instead of what ogre.cfg remembers: an exact Ogre name
     /// or a fragment matching exactly one. A name that matches nothing fails
     /// startup - silently keeping the default would hide the typo.
-    void setRenderer(const QString& name) { mRenderer = name; }
+    void setRenderer(const QString& name)
+    {
+        mRenderer = name;
+    }
 
     /// True when startup was rejected (bad renderer name, or an unsupported render
     /// system); the caller should then exit without touching the window.
-    bool configFailed() const { return mConfigFailed; }
+    bool configFailed() const
+    {
+        return mConfigFailed;
+    }
 
     // --- after initApp() --------------------------------------------------
 
     /// The overlay's render target: nullptr before setup() ran, or if the overlay
     /// could not be created.
-    QmlRenderTarget* overlay() const { return mHost.overlay(); }
+    QmlRenderTarget* overlay() const
+    {
+        return mHost.overlay();
+    }
 
     /// True when an interactive QML control is under this window position - what a
     /// camera controller should check so dragging the UI does not move the scene.
-    bool wantsMouse(float x, float y) const { return mHost.wantsMouse(x, y); }
+    bool wantsMouse(float x, float y) const
+    {
+        return mHost.wantsMouse(x, y);
+    }
 
     /// Draws the overlay in `smgr` (see QmlOverlayHost::attachSceneManager).
     void attachSceneManager(Ogre::SceneManager* smgr)
@@ -124,15 +153,22 @@ public:
     /// events first.
     void startRenderLoop(int intervalMs = 16)
     {
-        mHost.startRenderLoop(this->getRoot(), [this] {
-            // SDL has no Qt event loop feeding it, so its input, resize and close
-            // events have to be pumped here; Qt pumps its own.
-            if constexpr (!kQtWindow)
-                this->pollEvents();
-        }, intervalMs);
+        mHost.startRenderLoop(
+            this->getRoot(),
+            [this]
+            {
+                // SDL has no Qt event loop feeding it, so its input, resize and close
+                // events have to be pumped here; Qt pumps its own.
+                if constexpr (!kQtWindow)
+                    this->pollEvents();
+            },
+            intervalMs);
     }
 
-    void stopRenderLoop() { mHost.stopRenderLoop(); }
+    void stopRenderLoop()
+    {
+        mHost.stopRenderLoop();
+    }
 
     /// Takes the overlay down: frame loop, panel, render target, and the input
     /// listener the component registered. Idempotent, and called by the destructor
@@ -159,12 +195,14 @@ public:
     QWindow* nativeWindow() const
     {
         static_assert(kQtWindow, "nativeWindow() is only available with the Qt host");
-        return this->mWindows.empty() ? nullptr
-                                      : reinterpret_cast<QWindow*>(this->mWindows[0].native);
+        return this->mWindows.empty() ? nullptr : reinterpret_cast<QWindow*>(this->mWindows[0].native);
     }
 
     /// The overlay pieces, for an application that wants to drive them itself.
-    QmlOverlayHost& host() { return mHost; }
+    QmlOverlayHost& host()
+    {
+        return mHost;
+    }
 
     // --- Bites overrides --------------------------------------------------
 
@@ -175,7 +213,8 @@ public:
     OgreBites::NativeWindowPair createWindow(const Ogre::String& name, uint32_t w = 0, uint32_t h = 0,
                                              Ogre::NameValuePairList miscParams = Ogre::NameValuePairList()) override
     {
-        if (w == 0 && h == 0) {
+        if (w == 0 && h == 0)
+        {
             w = uint32_t(mHost.designWidth());
             h = uint32_t(mHost.designHeight());
         }
@@ -193,7 +232,9 @@ protected:
     /// Override point: the window, the render system and the resource groups all
     /// exist here, and this runs *before* the QML overlay is created - so objects
     /// exposed to QML can be built from the scene.
-    virtual void createScene() {}
+    virtual void createScene()
+    {
+    }
 
     /// Replaces Bites' restoreConfig()/config-dialog pair when a renderer was
     /// requested; the pair stays in charge otherwise.
@@ -203,21 +244,24 @@ protected:
         // first swapchain line is covered too.
         installSwapchainLogFilter();
 
-        if (mRenderer.isEmpty()) {
+        if (mRenderer.isEmpty())
+        {
             if (!Base::oneTimeConfig())
                 return false;
-        } else {
+        }
+        else
+        {
             qInfo().noquote() << "Requested renderer" << mRenderer;
             Ogre::RenderSystem* rs = findRenderSystem(this->getRoot(), mRenderer, mMatches);
-            if (!rs) {
+            if (!rs)
+            {
                 if (mMatches.isEmpty())
                     for (const Ogre::RenderSystem* avail : this->getRoot()->getAvailableRenderers())
                         mMatches << QString::fromStdString(avail->getName());
 
-                qCritical().noquote()
-                    << "Unknown renderer" << mRenderer
-                    << (mMatches.isEmpty() ? QStringLiteral(".")
-                                           : QStringLiteral(": no render system matched."));
+                qCritical().noquote() << "Unknown renderer" << mRenderer
+                                      << (mMatches.isEmpty() ? QStringLiteral(".")
+                                                             : QStringLiteral(": no render system matched."));
                 for (const QString& candidate : mMatches)
                     qCritical().noquote() << "   " << candidate;
                 mConfigFailed = true;
@@ -230,17 +274,18 @@ protected:
         // Refuse a render system the overlay is known not to work with *before*
         // setup() tries to create a window with it, so the failure is a clear
         // message instead of an Ogre exception or a half-initialised window.
-        if (Ogre::RenderSystem* rs = this->getRoot()->getRenderSystem()) {
+        if (Ogre::RenderSystem* rs = this->getRoot()->getRenderSystem())
+        {
             // Which system the application will actually get: ogre.cfg, the
             // config dialog and a requested name all end up here.
-            qInfo().noquote() << "Using render system" << QString::fromStdString(rs->getName())
-                              << "with" << (kQtWindow ? "Qt" : "SDL") << "windowing";
+            qInfo().noquote() << "Using render system" << QString::fromStdString(rs->getName()) << "with"
+                              << (kQtWindow ? "Qt" : "SDL") << "windowing";
 
             const QString reason = overlayUnsupportedReason(*rs);
-            if (!reason.isEmpty()) {
-                qCritical().noquote()
-                    << "Render system" << QString::fromStdString(rs->getName())
-                    << "is not supported:" << reason;
+            if (!reason.isEmpty())
+            {
+                qCritical().noquote() << "Render system" << QString::fromStdString(rs->getName())
+                                      << "is not supported:" << reason;
                 mConfigFailed = true;
                 return false;
             }
@@ -259,14 +304,17 @@ protected:
         mHost.initialize(this->getRenderWindow(),
                          [this](OgreBites::InputListener* listener) { this->addInputListener(listener); });
 
-        if constexpr (kQtWindow) {
+        if constexpr (kQtWindow)
+        {
             // Answer KWin's _NET_WM_SYNC_REQUEST ourselves: Qt only drives the
             // window's XSync counter from the QWidget paint path, which a bare
             // QWindow does not have, so the first drag-resize would stall for 10 s
             // (PLAN.md §14).
             if (QWindow* win = nativeWindow())
                 installXcbSyncAck(win);
-        } else {
+        }
+        else
+        {
             // Bites ignores SDL_WINDOWEVENT_CLOSE, and SDL only posts SDL_QUIT once
             // the last window is *destroyed* - which never happens here, so the
             // window's close button would do nothing at all.

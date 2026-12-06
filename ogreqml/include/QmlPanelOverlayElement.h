@@ -58,8 +58,14 @@ public:
     QmlPanelOverlayElement(const Ogre::String& name);
 
     /// The `target` XML property: name of the QmlRenderTarget to draw.
-    void setQmlTarget(const Ogre::String& name) { mTargetName = name; }
-    const Ogre::String& getQmlTarget() const { return mTargetName; }
+    void setQmlTarget(const Ogre::String& name)
+    {
+        mTargetName = name;
+    }
+    const Ogre::String& getQmlTarget() const
+    {
+        return mTargetName;
+    }
 
     void initialise() override;
     void _update() override;

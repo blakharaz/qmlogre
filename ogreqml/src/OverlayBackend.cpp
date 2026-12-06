@@ -10,13 +10,11 @@
 
 QStringList knownOverlayBackends()
 {
-    return { QStringLiteral("OpenGL 3+ Rendering Subsystem"),
-             QStringLiteral("OpenGL Rendering Subsystem"),
-             QStringLiteral("Vulkan Rendering Subsystem") };
+    return {QStringLiteral("OpenGL 3+ Rendering Subsystem"), QStringLiteral("OpenGL Rendering Subsystem"),
+            QStringLiteral("Vulkan Rendering Subsystem")};
 }
 
-std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem,
-                                                    BackendFallback fallback)
+std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem, BackendFallback fallback)
 {
     const Ogre::String name = renderSystem.getName();
 
@@ -34,15 +32,15 @@ std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& r
     if (name == "OpenGL Rendering Subsystem")
         return std::make_unique<GlLegacyBackend>();
 
-    if (fallback == BackendFallback::Gl) {
-        qWarning() << "QmlRenderTarget: no backend known for render system"
-                   << QString::fromStdString(name) << "- assuming OpenGL 3+";
+    if (fallback == BackendFallback::Gl)
+    {
+        qWarning() << "QmlRenderTarget: no backend known for render system" << QString::fromStdString(name)
+                   << "- assuming OpenGL 3+";
         return std::make_unique<Gl3PlusBackend>();
     }
 
-    qWarning() << "QmlRenderTarget: no backend known for render system"
-               << QString::fromStdString(name) << "- the overlay stays off. Backends exist for"
-               << knownOverlayBackends().join(QStringLiteral(", "));
+    qWarning() << "QmlRenderTarget: no backend known for render system" << QString::fromStdString(name)
+               << "- the overlay stays off. Backends exist for" << knownOverlayBackends().join(QStringLiteral(", "));
     return nullptr;
 }
 

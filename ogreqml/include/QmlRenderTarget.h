@@ -56,17 +56,39 @@ public:
     /// The size the QML layout was designed for, handed to the QML file as
     /// `overlayConfig.designWidth/Height`; the "area"/"width"/"height" scale modes
     /// are all relative to it. Must be set before initialize().
-    void setDesignSize(int w, int h) { mDesignW = w; mDesignH = h; }
-    int designWidth() const { return mDesignW; }
-    int designHeight() const { return mDesignH; }
+    void setDesignSize(int w, int h)
+    {
+        mDesignW = w;
+        mDesignH = h;
+    }
+    int designWidth() const
+    {
+        return mDesignW;
+    }
+    int designHeight() const
+    {
+        return mDesignH;
+    }
 
-    Ogre::TexturePtr getOgreTexture() const { return mTexture; }
-    bool isInitialized() const { return mInitialized; }
+    Ogre::TexturePtr getOgreTexture() const
+    {
+        return mTexture;
+    }
+    bool isInitialized() const
+    {
+        return mInitialized;
+    }
 
     /// The overlay's current pixel size - the window size it renders and lays the
     /// QML out at. Valid after initialize(); follows resize().
-    int width() const { return mWidth; }
-    int height() const { return mHeight; }
+    int width() const
+    {
+        return mWidth;
+    }
+    int height() const
+    {
+        return mHeight;
+    }
 
     /// Look up a QML item by its objectName (used to wire controls from C++).
     QQuickItem* itemByName(const QString& objectName) const;

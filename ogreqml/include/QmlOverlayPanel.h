@@ -30,8 +30,14 @@ public:
     /// Removes overlay and element from `OverlayManager`.
     void hide();
 
-    Ogre::Overlay* overlay() const { return mOverlay; }
-    Ogre::PanelOverlayElement* panel() const { return mPanel; }
+    Ogre::Overlay* overlay() const
+    {
+        return mOverlay;
+    }
+    Ogre::PanelOverlayElement* panel() const
+    {
+        return mPanel;
+    }
 
 private:
     Ogre::Overlay* mOverlay = nullptr;

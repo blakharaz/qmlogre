@@ -1,9 +1,9 @@
-#include "OverlayBackend.h"
 #include "GlBackend.h"
+#include "OverlayBackend.h"
 
 #include <OgreException.h>
-#include <OgreRenderWindow.h>
 #include <OgreRenderSystem.h>
+#include <OgreRenderWindow.h>
 #include <OgreRoot.h>
 
 #include <QGuiApplication>
