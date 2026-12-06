@@ -111,6 +111,14 @@ public:
             mResizeHandler(int(win->getWidth()), int(win->getHeight()));
     }
 
+    /// Feed OS window events (input, resize, close) into the app. The Qt host
+    /// gets them from the Qt event loop; the SDL host has to be pumped.
+    void pumpWindowEvents()
+    {
+        if constexpr (!std::is_base_of_v<OgreBites::ApplicationContextQt, Base>)
+            this->pollEvents();
+    }
+
 protected:
     /// Reports that --renderer= matched nothing; lists the substring candidates
     /// when there were any, else the full set of installed render systems.
@@ -371,9 +379,8 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
                      [overlay, root, &ctx]
                      {
                          // SDL has no Qt event loop feeding it, so its input, resize and close
-                         // events have to be pumped here. Qt pumps its own.
-                         if constexpr (!kQtWindow)
-                             ctx.pollEvents();
+                         // events have to be pumped here; the Qt host's pump is a no-op.
+                         ctx.pumpWindowEvents();
 
                          overlay->renderIfDirty();
 
