@@ -163,9 +163,8 @@ jobs:
           -DOGREQML_SHARED=${{ matrix.shared }}
       - name: Build
         run: cmake --build build --parallel
-      - name: Test (headless, Xvfb + llvmpipe)
-        if: matrix.test
-        run: xvfb-run -a ctest --test-dir build --output-on-failure
+      - name: Test (unit tests, no display)
+        run: ctest --test-dir build --output-on-failure
 ```
 
 Notes:
@@ -236,10 +235,13 @@ the SHARED linkage form, both compilers).
 
 Phase 2 adds real tests, in this order:
 
-1. **Pure-logic unit tests** — `tests/` subdir, `enable_testing()`, plain
-   CTest + Qt Test (`Qt6::Test`): the pieces that don't need a GPU
-   (ui-scale math in `QmlOverlayPanel`, renderer-name fragment matching,
-   `run.sh`-equivalent config resolution). Run headless as-is.
+1. **Pure-logic unit tests** — *shipped with issue #3 (this PR)*: a `tests/` subdir,
+   `enable_testing()` + CTest + Qt Test (`Qt6::Test`), run in every build leg. The GPU-independent
+   decisions are inline helpers now (`ogreqml/src/OverlayScaling.h`: the panel's UV sub-region,
+   the grow-only texture allocation, ui scale-mode resolution; `ogreqml/src/RendererSelection.h`:
+   the renderer-name fragment rule; `XcbSyncAck.h`: the `_NET_WM_SYNC_REQUEST` counter layout),
+   so the suites link Qt only - no Ogre, no X11, no display, no GPU. Acceptance measured:
+   swapping the UV fraction operands makes `ctest` fail.
 2. **Headless smoke test** — one CTest case that runs the real binary under
    `xvfb-run`, llvmpipe (Mesa software GL, OpenGL 4.5 — above Ogre GL3+'s 3.3 floor):
    `xvfb-run -a ./build/OgreQmlProto --renderer "3+" --frames 60 --exit`.
@@ -386,8 +388,11 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 2. **Toolchain artifacts** — done: `toolchain.yml` publishes versioned Qt/Ogre
    tarballs + SHA256SUMS; `deps` downloads them with a source-build fallback.
    Acceptance: PR wall time < 10 min once artifacts exist.
-3. **Tests**: `enable_testing()` + unit tests + `--frames/--exit` smoke test +
-   ctest job. Acceptance: an intentional overlay-pump regression fails CI.
+3. **Tests**: unit-test portion done (issue #3): `enable_testing()` + headless Qt Test
+   suites via ctest in every matrix leg; the sonar leg is the gcov-instrumented coverage
+   producer (gcovr → `coverage.xml` → `sonar.coverageReportPaths`). Acceptance met
+   by measurement: an intentional scaling-math bug fails CI. Remaining: the
+   `--frames/--exit` smoke test.
 4. **Sonar**: onboard SonarCloud, `sonar-project.properties`, dedicated `sonar`
    job. Acceptance: PRs show inline findings; red gate blocks
    merge; missing `SONAR_TOKEN` is an error, never a silent skip.

@@ -367,6 +367,14 @@ jobs:
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
 
+      # Headless unit tests for the GPU-independent component logic (issue #3):
+      # scaling math, renderer-name matching, sync-ack parsing. No display, no
+      # GPU - they run in every matrix leg (ctest is CMake's runner; the suites
+      # are Qt Test executables registered via add_test).
+      - name: Unit tests (CTest)
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: ctest --test-dir build --output-on-failure
+
       # The zero-copy overlay path is conditional by design; once the repo
       # carries the Vulkan backend sources, CI must prove it compiled rather
       # than silently skipping it. Before those sources land there is nothing
@@ -386,7 +394,8 @@ jobs:
   # SonarQube Cloud analysis runs on EVERY PR/push, independent of the source
   # path filter: it is a merge gate and must fail closed even on a docs-only PR.
   # It builds one configuration (gcc/Release/static) to get a compilation
-  # database; a scanner outage cannot block the four matrix legs.
+  # database; a scanner outage cannot block the four matrix legs. This leg is
+  # also the coverage producer (gcov-instrumented ctest run -> coverage.xml).
   sonar:
     runs-on: ubuntu-26.04
     needs: [validate, deps]
@@ -433,13 +442,8 @@ jobs:
           path: ${{ env.OGRE_PREFIX }}
           key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
 
-      - name: Cache ccache
-        if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v5
-        with:
-          path: .ccache
-          key: ccache-sonar-v1
-
+      # No ccache in this leg: it is the coverage leg (below) and ccache cache
+      # hits with --coverage are a known source of missing .gcno pairs.
       - name: Configure (bootstrap)
         if: needs.validate.outputs.needs_ogre_qt != 'true'
         run: >
@@ -451,15 +455,27 @@ jobs:
         run: >
           cmake -S . -B build-sonar -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
-        env:
-          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          -DOGREQML_COVERAGE=ON
 
       - name: Build
         run: cmake --build build-sonar --parallel
-        env:
-          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      # Issue #3 coverage wiring: this is the one leg built with gcov
+      # instrumentation, so its ctest run emits the .gcda data; gcovr turns it
+      # into Sonar's generic coverage format (the scanner only counts files it
+      # has data for - uninstrumented Ogre/Qt code and the unrun demo stay out
+      # of the metric).
+      - name: Unit tests + coverage XML
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: |
+          ctest --test-dir build-sonar --output-on-failure
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcovr
+          gcovr --root . --object-dir build-sonar \
+            --filter 'ogreqml/' --exclude 'tests/' \
+            --sonar --output coverage.xml
+          test -s coverage.xml   # fail loudly instead of scanning without coverage
 
       # The action requires SONAR_TOKEN and fails when it is absent - no silent
       # skip. Fork PRs are excluded because GitHub hides their secrets.
@@ -473,6 +489,7 @@ jobs:
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'blakharaz_qmlogre' }}
             -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'blakharaz' }}
             -Dsonar.cfamily.compile-commands=build-sonar/compile_commands.json
+            -Dsonar.coverageReportPaths=coverage.xml
             -Dsonar.qualitygate.wait=true
 
   # One stable required check for branch protection: matrix job names are
