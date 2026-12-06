@@ -189,6 +189,8 @@ jobs:
     name: build (${{ matrix.cc }}, ${{ matrix.build_type }}, shared=${{ matrix.shared }})
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # Sonar PR analysis: full history for the new-code period
 
       - name: Install system packages
         if: needs.validate.outputs.needs_ogre_qt == 'true'
@@ -227,7 +229,7 @@ jobs:
       - name: Configure (bootstrap)
         if: needs.validate.outputs.needs_ogre_qt != 'true'
         run: >
-          cmake -S . -B build -G Ninja
+          cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DCMAKE_C_COMPILER=${{ matrix.cc }}
           -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
@@ -235,7 +237,7 @@ jobs:
       - name: Configure (full toolchain)
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         run: >
-          cmake -S . -B build -G Ninja
+          cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DCMAKE_C_COMPILER=${{ matrix.cc }}
           -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
@@ -258,3 +260,24 @@ jobs:
           find build -name 'VulkanDirectBackend.cpp.o' | grep -q . \
             || { echo "OGREQML_VULKAN_DIRECT was not enabled - toolchain is incomplete"; \
                  grep -i vulkan build/CMakeFiles/CMakeConfigureLog.yaml || true; exit 1; }
+
+      # SonarQube Cloud analysis. It rides on this leg's configured build so
+      # the compilation database already exists - no second build, no extra
+      # toolchain download, no scanner outage blocking the other three legs.
+      # One analysis config only: gcc / Release / static.
+      # The action requires SONAR_TOKEN and fails when it is absent, so there
+      # is no silent skip; fork PRs are the exception (GitHub hides their secrets).
+      - name: SonarQube Cloud scan
+        if: >-
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          matrix.cc == 'gcc' && matrix.build_type == 'Release' && matrix.shared == 'OFF'
+        uses: SonarSource/sonarqube-scan-action@v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          # Overridable via repo variables; defaults match the public repo.
+          args: >
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'blakharaz_qmlogre' }}
+            -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'blakharaz' }}
+            -Dsonar.cfamily.compile-commands=build/compile_commands.json
+            -Dsonar.qualitygate.wait=true
