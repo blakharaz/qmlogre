@@ -104,9 +104,10 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
     }
 
     Display* dpy = x11Display();
+    const XcbSyncCounterValue counter = syncCounterFromData32(cm->data.data32);
     XSyncValue val;
-    val.lo = static_cast<int>(static_cast<unsigned int>(cm->data.data32[2]));
-    val.hi = static_cast<int>(static_cast<unsigned int>(cm->data.data32[3]));
+    val.lo = counter.lo;
+    val.hi = counter.hi;
     XSyncSetCounter(dpy, static_cast<XSyncCounter>(mCounter), val);
     XFlush(dpy);
 

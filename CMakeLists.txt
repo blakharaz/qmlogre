@@ -61,6 +61,8 @@ add_library(ogreqml ${OGREQML_LINKAGE}
     ogreqml/src/Gl3PlusBackend.cpp
     ogreqml/src/GlLegacyBackend.cpp
     ogreqml/src/GlIntegration.cpp
+    ogreqml/src/OverlayScaling.h
+    ogreqml/src/RendererSelection.h
     ogreqml/src/VulkanBackend.h
     ogreqml/src/VulkanBackend.cpp
     ogreqml/src/XcbSyncAck.h
@@ -97,11 +99,31 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(ogreqml PRIVATE -Wall -Wextra)
 endif()
 
+# ---------------------------------------------------------------------------
+# Headless unit tests (issue #3): GPU-independent logic only, run by ctest in
+# every CI build leg; the CI sonar leg configures with OGREQML_COVERAGE=ON and
+# turns the ctest run into Sonar's coverage XML via gcovr.
+# ---------------------------------------------------------------------------
+option(OGREQML_BUILD_TESTS "Build the headless CTest unit tests" ON)
+option(OGREQML_COVERAGE "Instrument the component and tests with gcov (CI coverage leg)" OFF)
+
+if(OGREQML_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # PUBLIC: a static lib archives instrumented objects, and every consumer
+    # link (the demo app, the tests) must therefore resolve the gcov runtime.
+    target_compile_options(ogreqml PUBLIC --coverage)
+    target_link_options(ogreqml PUBLIC --coverage)
+endif()
+
 if(OGREQML_SHARED)
     set_target_properties(ogreqml PROPERTIES
         VERSION ${PROJECT_VERSION}
         SOVERSION ${PROJECT_VERSION_MAJOR}
     )
+endif()
+
+if(OGREQML_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
 endif()
 
 # ---------------------------------------------------------------------------

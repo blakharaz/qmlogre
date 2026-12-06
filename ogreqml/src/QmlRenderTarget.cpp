@@ -1,5 +1,7 @@
 #include "QmlRenderTarget.h"
 
+#include "OverlayScaling.h"
+
 #include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
@@ -129,26 +131,26 @@ bool QmlRenderTarget::createOgreTexture(int w, int h)
 
 void QmlRenderTarget::ensureOgreTexture(int w, int h)
 {
-    // Fixed/grow-only texture: a smaller or equal window needs no new texture, so
-    // the panel keeps sampling the same GPU object. Only grow when needed.
-    if (mTexture && w <= mTexW && h <= mTexH)
+    // Fixed/grow-only texture (planTextureGrow, unit tested in tests/): a
+    // smaller or equal window needs no new texture, so the panel keeps
+    // sampling the same GPU object. Only grow when needed.
+    const TextureGrowPlan plan = planTextureGrow(mTexture ? mTexW : 0, mTexture ? mTexH : 0, w, h);
+    if (!plan.recreate)
         return;
 
     activateOgreContext();
-    createOgreTexture(std::max(w, mTexW), std::max(h, mTexH));
+    createOgreTexture(plan.width, plan.height);
 }
 
 QString QmlRenderTarget::normalizedScaleMode() const
 {
-    static const QStringList valid = {"none", "area", "width", "height"};
-
-    const QString mode = mUiScaleMode.trimmed().toLower();
-    if (valid.contains(mode))
-        return mode;
-
-    if (!mode.isEmpty())
+    // The accepted values and the fallback live in normalizeUiScaleMode(), unit
+    // tested in tests/.
+    bool unknown = false;
+    const QString mode = normalizeUiScaleMode(mUiScaleMode, unknown);
+    if (unknown)
         qWarning() << "QmlRenderTarget: unknown uiScaleMode" << mUiScaleMode << "- using 'none'";
-    return QStringLiteral("none");
+    return mode;
 }
 
 /// Turns the "where is the QML file" argument into a URL.

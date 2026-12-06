@@ -175,3 +175,17 @@ prefix, build the consumer against it, 5 s smoke run. Measured on this machine: 
 window mapped 1024x768, 0 errors from the component, 7 script errors from the consumer's own
 unscoped media (see above). The QML file is not part of the package: an application ships its own.
 
+
+## Testing
+
+The GPU-independent logic of the component lives in small inline helpers -
+`ogreqml/src/OverlayScaling.h` (the panel's UV sub-region, the grow-only texture
+allocation, the ui scale-mode resolution), `ogreqml/src/RendererSelection.h`
+(the `setRenderer()` fragment rule) and the `_NET_WM_SYNC_REQUEST` counter
+layout in `ogreqml/src/XcbSyncAck.h` - and is covered by headless Qt Test
+suites under `tests/`: `cmake --build build && ctest --test-dir build`. The
+suites link Qt only - no Ogre, no display, no GPU - and run in every CI build
+leg; the `sonar` leg runs them gcov-instrumented and reports the result to
+SonarCloud as coverage (issue #3). Visual behaviour stays outside `ctest`:
+`scripts/verify-installed-package.sh` smoke-runs a real window, and the
+support matrix above records what needs which environment.

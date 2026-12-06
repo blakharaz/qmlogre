@@ -2,6 +2,25 @@
 
 #include <QAbstractNativeEventFilter>
 
+#include <cstdint>
+
+/// The counter value a `_NET_WM_SYNC_REQUEST` ClientMessage asks for:
+/// `data32[2..3]` = low, high half - the same layout QXcbWindow reads. The value
+/// must be rebuilt *exactly*: KWin's SyncAlarmX11Filter acks only if the alarm's
+/// counter equals what it sent, so a value polluted by `data32[1]` (the
+/// timestamp) fires the alarm but is rejected (PLAN.md §14). Kept free of X11
+/// types so the layout is unit tested headless (issue #3).
+struct XcbSyncCounterValue
+{
+    int lo, hi;
+};
+
+inline XcbSyncCounterValue syncCounterFromData32(const uint32_t data32[4])
+{
+    return {static_cast<int>(static_cast<unsigned int>(data32[2])),
+            static_cast<int>(static_cast<unsigned int>(data32[3]))};
+}
+
 /// Answers the window manager's `_NET_WM_SYNC_REQUEST` during an interactive
 /// resize.
 ///

@@ -1,5 +1,6 @@
 #include "QmlOverlayApplication.h"
 
+#include "RendererSelection.h"
 #include "XcbSyncAck.h"
 
 #include <OgreLogManager.h>
@@ -14,35 +15,25 @@
 // Renderer selection (oneTimeConfig)
 // ---------------------------------------------------------------------------
 
-/// Exact name first, then a case-insensitive substring, so short but unique
-/// fragments of the Ogre names work (`--renderer=3+`, `--renderer=gl3plus`,
-/// `--renderer=es 2`). A fragment that matches several systems is *not* resolved:
-/// `matches` collects the candidates and the caller reports them.
+/// Adapts the pure matching rule (RendererSelection.h, unit tested in tests/) to
+/// the engine's renderer list.
 Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested, QStringList& matches)
 {
     if (!root)
         return nullptr;
 
-    const QString lower = requested.toLower();
-    Ogre::RenderSystem* partial = nullptr;
-    int partialCount = 0;
+    QStringList names;
+    names.reserve(int(root->getAvailableRenderers().size()));
+    for (const Ogre::RenderSystem* rs : root->getAvailableRenderers())
+        names << QString::fromStdString(rs->getName());
+
+    const QString chosen = matchRenderSystemName(names, requested, matches);
+    if (chosen.isEmpty())
+        return nullptr;
 
     for (const Ogre::RenderSystem* rs : root->getAvailableRenderers())
-    {
-        const QString name = QString::fromStdString(rs->getName());
-        if (name == requested)
+        if (QString::fromStdString(rs->getName()) == chosen)
             return const_cast<Ogre::RenderSystem*>(rs);
-        if (name.toLower().contains(lower))
-        {
-            matches << name;
-            partial = const_cast<Ogre::RenderSystem*>(rs);
-            ++partialCount;
-        }
-    }
-
-    if (partialCount == 1)
-        return partial;
-    matches.clear();
     return nullptr;
 }
 

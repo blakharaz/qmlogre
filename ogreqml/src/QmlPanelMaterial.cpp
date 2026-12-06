@@ -1,5 +1,7 @@
 #include "QmlPanelMaterial.h"
 
+#include "OverlayScaling.h"
+
 void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& tex)
 {
     Ogre::MaterialManager& mm = Ogre::MaterialManager::getSingleton();
@@ -33,7 +35,10 @@ void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr
     // the blit never stretches the scene (fixed-size text stays pixel-exact).
     const Ogre::uint32 texW = tex->getWidth(), texH = tex->getHeight();
     if (texW && texH)
-        panel->setUV(0.0f, 0.0f, float(winW) / float(texW), float(winH) / float(texH));
+    {
+        const QmlPanelUvRect uv = qmlPanelUvRect(winW, winH, int(texW), int(texH));
+        panel->setUV(uv.left, uv.top, uv.right, uv.bottom);
+    }
 
     // Rebind the material's sampler only when the texture object actually changed
     // (i.e. the allocation grew). Ordinary resizes keep the same GPU texture, so
