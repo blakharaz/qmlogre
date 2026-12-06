@@ -8,23 +8,42 @@
 name: Toolchain
 
 on:
+  # Manual builds can target different Ogre/Qt versions; the release tag is
+  # derived from them, so each combination gets its own immutable artifact.
   workflow_dispatch:
+    inputs:
+      ogre_version:
+        description: 'Ogre git tag (e.g. v14.5.2)'
+        type: string
+        required: true
+        default: 'v14.5.2'
+      qt_version:
+        description: 'Qt version for aqtinstall (e.g. 6.12.1)'
+        type: string
+        required: true
+        default: '6.12.1'
+      toolchain_revision:
+        description: 'Build-recipe revision (same versions, different flags)'
+        type: string
+        required: true
+        default: 'v2'
   schedule:
-    - cron: '17 3 1 * *'   # monthly refresh of the base image packages
+    - cron: '17 3 1 * *'   # monthly refresh, always uses the defaults below
 
 permissions:
   contents: read
 
 env:
-  QT_VERSION: "6.12.1"
-  OGRE_VERSION: "v14.5.2"
-  TOOLCHAIN_REVISION: "v1"   # bump when the build recipe changes
+  # `inputs` is empty for scheduled runs, so those always use the defaults.
+  QT_VERSION: ${{ inputs.qt_version || '6.12.1' }}
+  OGRE_VERSION: ${{ inputs.ogre_version || 'v14.5.2' }}
+  TOOLCHAIN_REVISION: ${{ inputs.toolchain_revision || 'v2' }}
   QT_DIR: /opt/Qt
   OGRE_PREFIX: /usr/local/ogre
 
 jobs:
   build-and-publish:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write   # create the release and upload assets
     steps:
@@ -35,10 +54,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config git ccache \
-            python3 python3-pip python3-pipx \
+            python3 python3-pip pipx \
             libglvnd-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
             libgles2-mesa-dev mesa-vulkan-drivers \
-            libvulkan-dev libvulkan-volk-dev libglslang-dev libspirv-tools-dev \
+            libvulkan-dev libvulkan-volk-dev glslang-dev spirv-tools \
             spirv-headers \
             libx11-dev libxext-dev libxcb1-dev libxcursor-dev libxrandr-dev \
             libxi-dev libxtst-dev libxkbcommon-dev \
@@ -57,13 +76,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.QT_DIR }}
-          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu24.04-v1
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
 
       - name: Install Qt ${{ env.QT_VERSION }} (aqtinstall)
         if: steps.cache-qt.outputs.cache-hit != 'true'
         run: |
-          python3 -m pipx install aqtinstall
-          ~/.local/bin/aqt install-qt linux desktop "$QT_VERSION" gcc_64 -O "$QT_DIR" \
+          # pipx run avoids depending on where pipx places bin symlinks on the runner.
+          # Qt 6.12's online repository names the arch linux_gcc_64 (install dir stays gcc_64).
+          pipx run --spec aqtinstall==3.3.0 aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O "$QT_DIR" \
             --archives qtbase qtdeclarative qtshadertools qtsvg
 
       - name: Cache Ogre
@@ -71,7 +91,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.OGRE_PREFIX }}
-          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu24.04-v1
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
 
       # Qt must be present first: Ogre only builds BitesQt when it finds Qt
       # at configure time, and the CMakeLists requires OGRE-BitesQt.pc.
@@ -125,11 +145,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "$TOOLCHAIN_TAG" >/dev/null 2>&1 \
-            || gh release create "$TOOLCHAIN_TAG" --target "$GITHUB_SHA" \
+          # No checkout in this job, so gh cannot infer the repo from .git;
+          # -R makes all calls explicit (the token itself is fine).
+          gh release view "$TOOLCHAIN_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TOOLCHAIN_TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
                  --title "Toolchain $TOOLCHAIN_TAG" \
                  --notes "Pinned Ogre $OGRE_VERSION + Qt $QT_VERSION for CI. Rebuild from .github/workflows/toolchain.yml; verify with SHA256SUMS."
-          gh release upload "$TOOLCHAIN_TAG" \
+          gh release upload "$TOOLCHAIN_TAG" -R "$GITHUB_REPOSITORY" \
             "$RUNNER_TEMP"/qt-*.tar.gz \
             "$RUNNER_TEMP"/ogre-*.tar.gz \
             "$RUNNER_TEMP"/SHA256SUMS --clobber

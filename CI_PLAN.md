@@ -20,7 +20,7 @@ The plan is written against what the project actually needs:
 | Need | Where it comes from | CI consequence |
 |---|---|---|
 | CMake ≥ 3.16, C++20 | `CMakeLists.txt` | trivial on any current runner |
-| Qt ≥ 6.8 (Gui/Core/Quick/QuickControls2/Qml/OpenGL) | `qt_standard_project_setup(REQUIRES 6.8)` | **not** in Ubuntu 24.04 apt (6.4) — must come from aqtinstall or a newer base image |
+| Qt ≥ 6.8 (Gui/Core/Quick/QuickControls2/Qml/OpenGL) | `qt_standard_project_setup(REQUIRES 6.8)` | **not** in Ubuntu 26.04 apt (6.4) — must come from aqtinstall or a newer base image |
 | Ogre ≥ 14.5 with Bites, BitesQt, RTSS, Overlay, Vulkan plugin headers | `pkg_check_modules`, hardcoded `/usr/local/ogre` | **not packaged anywhere usable** — must be built from source once and reused |
 | SDL2, X11/Xext/xcb, Vulkan loader headers | `pkg_check_modules` | plain apt packages |
 | A running X11/EGL session to *run* the app | `run.sh` (xcb + EGL_PLATFORM=x11) | headless smoke tests need Xvfb + Mesa software GL (llvmpipe) |
@@ -39,7 +39,7 @@ free tier. Three options:
 
 | Option | How | Verdict |
 |---|---|---|
-| **A. Prebuilt dependency image (recommended)** | A `toolchain.yml` workflow builds a Docker image (Ubuntu 24.04 + Qt 6.8 via aqtinstall + Ogre 14.5 built into `/usr/local/ogre`) and pushes it to GHCR. CI jobs run `runs-on: ubuntu-24.04` with `container: ghcr.io/blakharaz/qmlogre-ci:…`. | Rebuilds only when `ci/toolchain/` changes. Per-PR cost drops to just our own compile. Matches the `/usr/local/ogre` path the CMakeLists already hardcodes. One extra workflow to maintain. |
+| **A. Prebuilt dependency image (recommended)** | A `toolchain.yml` workflow builds a Docker image (Ubuntu 26.04 + Qt 6.12.1 via aqtinstall + Ogre 14.5 built into `/usr/local/ogre`) and pushes it to GHCR. CI jobs run `runs-on: ubuntu-26.04` with `container: ghcr.io/blakharaz/qmlogre-ci:…`. | Rebuilds only when `ci/toolchain/` changes. Per-PR cost drops to just our own compile. Matches the `/usr/local/ogre` path the CMakeLists already hardcodes. One extra workflow to maintain. |
 | B. Per-job source build + cache | Every job runs the same Ogre build, keyed into `actions/cache` (+ ccache). | Self-contained, no registry, but a cache miss is a full Ogre build, and cache keys churn whenever the runner image updates. Only as a fallback if GHCR is unwanted. |
 | C. Distro packaging (Fedora/PPA) | Hope that distro repos carry Qt 6.8 *and* Ogre 14.5 with BitesQt. | Rejected: Ogre in distro repos is still 1.12-era; a Qt PPA is not a reproducible CI foundation. |
 
@@ -58,7 +58,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential cmake ninja-build pkg-config git python3 ccache \
     libfreetype6-dev libfreeimage-dev libzzip-dev libglvnd-dev libgl1-mesa-dev \
-    libvulkan-dev libvulkan-volk-dev libglslang-dev libspirv-tools-dev spirv-headers \
+    libvulkan-dev libvulkan-volk-dev glslang-dev spirv-tools spirv-headers \
     libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxtst-dev \
     libglu1-mesa-dev libxext-dev libxcb1-dev xcb default-jre-headless \
     xvfb libegl1-mesa libgl1-mesa-dri
@@ -128,7 +128,7 @@ env:
 
 jobs:
   style:                     # fast, no Ogre needed beyond configure
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
       - name: clang-format check
@@ -141,7 +141,7 @@ jobs:
         run: docker run --rm -v $PWD:/src ${TOOLCHAIN_IMAGE} /usr/local/Qt/.../qmllint /src/overlay.qml
 
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container: { image: ${{ env.TOOLCHAIN_IMAGE }} }
     strategy:
       fail-fast: false
@@ -195,9 +195,13 @@ See §5 for the edition/licensing choice and the required setup.
 Manual dispatch + monthly schedule → build Qt 6.12.1 and Ogre v14.5.2 once →
 self-check the install trees → pack them as `qt-…tar.gz` / `ogre-…tar.gz` with
 `SHA256SUMS` → publish as assets of the immutable release tag
-`toolchain-ogre-14.5.2-qt-6.12.1-v1`, derived at runtime from the pinned
+`toolchain-ogre-14.5.2-qt-6.12.1-v2`, derived at runtime from the pinned
 `OGRE_VERSION` / `QT_VERSION` plus a `TOOLCHAIN_REVISION` bumped only when the
-build recipe changes. `ci.yml`'s `deps` job derives the same tag and downloads those
+build recipe changes. Manual dispatch accepts `ogre_version`, `qt_version` and
+`toolchain_revision` overrides (scheduled runs always use the defaults); to make
+CI consume an alternate artifact, set the matching repo variables
+`OGRE_VERSION` / `QT_VERSION` / `TOOLCHAIN_REVISION` (unset = defaults).
+`ci.yml`'s `deps` job derives the same tag and downloads those
 assets (TLS-only `curl`) with the original source build as fallback. Bumping a
 version or a build flag means a new tag, published by this workflow.
 The original GHCR-image idea from §1 option A remains the longer-term upgrade;
