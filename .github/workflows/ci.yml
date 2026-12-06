@@ -18,11 +18,18 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege: jobs that need more (paths-filter reads PR file lists) opt
+# in at job level.
 permissions:
   contents: read
-  pull-requests: read     # paths-filter reads changed files through the API
 
+# Action/tool versions in one place. GitHub does not allow expressions in
+# `uses:`, so third-party actions are pinned to full SHAs below and each pin is
+# annotated with the version variable it corresponds to.
 env:
+  ACTIONLINT_VERSION: "1.7.12"       # rhysd/actionlint
+  SONAR_SCAN_VERSION: "v8.5.1"       # SonarSource/sonarqube-scan-action
+  PATHS_FILTER_VERSION: "v3"         # dorny/paths-filter
   QT_VERSION: "6.12.1"        # keep in sync with the dev machine (Qt 6.8 is the floor)
   OGRE_VERSION: "v14.5.2"     # keep in sync with the dev machine
   QT_DIR: /opt/Qt
@@ -38,9 +45,11 @@ jobs:
       needs_ogre_qt: ${{ steps.src.outputs.needs_ogre_qt }}
     steps:
       - uses: actions/checkout@v5
-      - name: actionlint (pinned)
+      - name: actionlint (TLS-only download)
         run: |
-          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+          # Force HTTPS/TLS 1.2+ and verify the certificate; no redirect downgrade.
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/rhysd/actionlint/releases/download/v${{ env.ACTIONLINT_VERSION }}/actionlint_${{ env.ACTIONLINT_VERSION }}_linux_amd64.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
       - name: Inspect build inputs
@@ -63,10 +72,15 @@ jobs:
   # count as successful for required checks.
   changes:
     runs-on: ubuntu-24.04
+    # Only this job needs to read changed files via the GitHub API.
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       build: ${{ steps.filter.outputs.build }}
     steps:
-      - uses: dorny/paths-filter@v3
+      # env.PATHS_FILTER_VERSION = v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
         with:
           filters: |
@@ -335,7 +349,8 @@ jobs:
       # skip. Fork PRs are excluded because GitHub hides their secrets.
       - name: SonarQube Cloud scan
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: SonarSource/sonarqube-scan-action@v8.5.1
+        # env.SONAR_SCAN_VERSION = v8.5.1
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
