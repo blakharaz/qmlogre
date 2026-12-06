@@ -145,11 +145,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "$TOOLCHAIN_TAG" >/dev/null 2>&1 \
-            || gh release create "$TOOLCHAIN_TAG" --target "$GITHUB_SHA" \
+          # No checkout in this job, so gh cannot infer the repo from .git;
+          # -R makes all calls explicit (the token itself is fine).
+          gh release view "$TOOLCHAIN_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TOOLCHAIN_TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
                  --title "Toolchain $TOOLCHAIN_TAG" \
                  --notes "Pinned Ogre $OGRE_VERSION + Qt $QT_VERSION for CI. Rebuild from .github/workflows/toolchain.yml; verify with SHA256SUMS."
-          gh release upload "$TOOLCHAIN_TAG" \
+          gh release upload "$TOOLCHAIN_TAG" -R "$GITHUB_REPOSITORY" \
             "$RUNNER_TEMP"/qt-*.tar.gz \
             "$RUNNER_TEMP"/ogre-*.tar.gz \
             "$RUNNER_TEMP"/SHA256SUMS --clobber
