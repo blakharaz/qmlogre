@@ -320,6 +320,13 @@ Mechanics that make it gate PRs:
   project-scoped Scoped Organization Tokens require the Team plan.
 - New Code period = the PR diff: the gate evaluates new code only, so existing debt
   does not block day one.
+- Bootstrap exception: SonarCloud's default C++ gate also requires **new-code line
+  coverage >= 80%**, and no test target exists yet, so that one condition is removed
+  from `blakharaz_qmlogre`'s gate for now. Everything else in the gate (blocker/critical
+  issues, security hotspots, duplication on new code) stays enforced — a PR that adds
+  a bug or vulnerability still fails. The condition goes back with the unit-test
+  harness (issue #3), which is also where `gcovr`/`gcov` output gets wired into the
+  `sonar` job (`sonar.coverageReportPaths`).
 - What Sonar does **not** cover: QML files (no QML analyzer anywhere in the Sonar
   family) — that's the `qmllint` step planned in §8 phase 5 — and the vendored
   `vulkan-shim/` headers, excluded above.
