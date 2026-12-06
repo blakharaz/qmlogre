@@ -84,6 +84,11 @@ jobs:
     outputs:
       build: ${{ steps.filter.outputs.build }}
     steps:
+      # On push events paths-filter resolves refs via git (PRs use the API);
+      # a full checkout gives it the base/head history it needs.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
         with:
