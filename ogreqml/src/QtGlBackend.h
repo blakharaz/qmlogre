@@ -6,7 +6,12 @@
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 
-namespace Ogre { class RenderWindow; }
+#include <memory>
+
+namespace Ogre
+{
+    class RenderWindow;
+}
 
 /// The Qt Quick side of OverlayBackend, shared by every render system that keeps
 /// QML on OpenGL: our own GL context + offscreen surface, a w x h FBO handed to the
@@ -46,9 +51,12 @@ protected:
     /// The Ogre window the overlay is drawn into, kept for activateOgreContext().
     Ogre::RenderWindow* mWin = nullptr;
 
-    QOpenGLContext* mCtx = nullptr;
-    QOffscreenSurface* mSurface = nullptr;
-    QOpenGLFramebufferObject* mFbo = nullptr;
+    // Declared context -> surface -> fbo: the implicit member teardown then
+    // destroys them in the required reverse order (FBO while the context is
+    // still alive).
+    std::unique_ptr<QOpenGLContext> mCtx;
+    std::unique_ptr<QOffscreenSurface> mSurface;
+    std::unique_ptr<QOpenGLFramebufferObject> mFbo;
 
     int mWidth = 0;
     int mHeight = 0;

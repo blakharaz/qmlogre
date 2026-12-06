@@ -14,16 +14,25 @@
 class QmlInputForwarder : public OgreBites::InputListener
 {
 public:
-    void setTarget(QmlRenderTarget* target) { mTarget = target; }
+    void setTarget(QmlRenderTarget* target)
+    {
+        mTarget = target;
+    }
 
     bool mousePressed(const OgreBites::MouseButtonEvent& evt) override
-    { return mTarget && mTarget->mousePressed(evt); }
+    {
+        return mTarget && mTarget->mousePressed(evt);
+    }
 
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt) override
-    { return mTarget && mTarget->mouseReleased(evt); }
+    {
+        return mTarget && mTarget->mouseReleased(evt);
+    }
 
     bool mouseMoved(const OgreBites::MouseMotionEvent& evt) override
-    { return mTarget && mTarget->mouseMoved(evt); }
+    {
+        return mTarget && mTarget->mouseMoved(evt);
+    }
 
 private:
     QmlRenderTarget* mTarget = nullptr;
@@ -43,7 +52,8 @@ OgreBites::InputListener* QmlOverlayHost::inputForwarder() const
 
 bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener& addInputListener)
 {
-    if (!win) {
+    if (!win)
+    {
         qWarning() << "QmlOverlayHost: no render window, cannot create the overlay";
         return false;
     }
@@ -61,7 +71,8 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
     for (auto it = mContextObjects.cbegin(); it != mContextObjects.cend(); ++it)
         mTarget->setContextObject(it.key(), it.value());
 
-    if (!mTarget->initialize(mQmlSource)) {
+    if (!mTarget->initialize(mQmlSource))
+    {
         qWarning() << "QmlOverlayHost: failed to initialize the QML overlay, continuing without it";
         mTarget.reset();
         return false;
@@ -79,7 +90,8 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
 
 void QmlOverlayHost::attachSceneManager(Ogre::SceneManager* smgr, Ogre::OverlaySystem* overlaySystem)
 {
-    if (!smgr || !overlaySystem) {
+    if (!smgr || !overlaySystem)
+    {
         qWarning() << "QmlOverlayHost: attachSceneManager called without a scene manager";
         return;
     }
@@ -89,7 +101,7 @@ void QmlOverlayHost::attachSceneManager(Ogre::SceneManager* smgr, Ogre::OverlayS
             return;
 
     smgr->addRenderQueueListener(overlaySystem);
-    mSceneManagers.push_back({ smgr, overlaySystem });
+    mSceneManagers.push_back({smgr, overlaySystem});
 }
 
 void QmlOverlayHost::resize(int w, int h)
@@ -106,14 +118,28 @@ void QmlOverlayHost::renderFrame(Ogre::Root* root)
     if (!root)
         return;
 
-    if (mTarget) {
+    // A quit request that Bites understands (SDL_QUIT, Qt's QEvent::Quit, its
+    // config dialog buttons) ends up as Root::queueEndRendering(). The frames are
+    // driven from this host's timer instead of Root::startRendering(), so nothing
+    // else looks at that flag - stop the loop and end the Qt event loop.
+    if (root->endRenderingQueued())
+    {
+        qInfo() << "Render loop ended by a quit request, quitting";
+        stopRenderLoop();
+        QCoreApplication::quit();
+        return;
+    }
+
+    if (mTarget)
+    {
         mTarget->renderIfDirty();
         // The Ogre context is not shared with the Qt-side one, so the texture the
         // frame was just written into has to be touched with Ogre's current.
         mTarget->activateOgreContext();
     }
 
-    if (!root->renderOneFrame()) {
+    if (!root->renderOneFrame())
+    {
         // Ogre says the render system is gone (window destroyed, context lost,
         // ...). Calling it again would only walk a half-dead engine, so end the
         // loop instead of spinning on it.
@@ -122,21 +148,23 @@ void QmlOverlayHost::renderFrame(Ogre::Root* root)
     }
 }
 
-void QmlOverlayHost::startRenderLoop(Ogre::Root* root, std::function<void()> pollHostEvents,
-                                     int intervalMs)
+void QmlOverlayHost::startRenderLoop(Ogre::Root* root, std::function<void()> pollHostEvents, int intervalMs)
 {
-    if (mSceneManagers.empty()) {
+    if (mSceneManagers.empty())
+    {
         qWarning() << "QmlOverlayHost: no scene manager attached - the overlay would never be "
                       "drawn. Call attachSceneManager() for every scene manager that shows it.";
     }
 
     mPollHostEvents = std::move(pollHostEvents);
 
-    QObject::connect(&mTimer, &QTimer::timeout, &mTimer, [this, root] {
-        if (mPollHostEvents)
-            mPollHostEvents();
-        renderFrame(root);
-    });
+    QObject::connect(&mTimer, &QTimer::timeout, &mTimer,
+                     [this, root]
+                     {
+                         if (mPollHostEvents)
+                             mPollHostEvents();
+                         renderFrame(root);
+                     });
     mTimer.start(intervalMs);
 }
 
