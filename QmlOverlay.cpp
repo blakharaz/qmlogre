@@ -519,7 +519,7 @@ bool QmlOverlay::mouseMoved(const OgreBites::MouseMotionEvent& evt)
 // Sending synchronously keeps press and release inside the same point
 // lifetime: the button handles the release, fires clicked() and drops its own
 // grab before the platform's bookkeeping can interfere.
-void QmlOverlay::deliverToQuick(QMouseEvent& evt)
+void QmlOverlay::deliverToQuick(QMouseEvent& evt) const
 {
     QCoreApplication::sendEvent(mQuickWindow.get(), &evt);
 }

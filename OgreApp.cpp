@@ -113,10 +113,12 @@ void resizeQmlOverlay(const QmlOverlayStage& stage, const Ogre::TexturePtr& tex,
     // image is blitted into its top-left. Map exactly that sub-region onto the
     // full relative panel, so a smaller window samples a smaller texel rect and
     // the blit never stretches the scene (fixed-size text stays pixel-exact).
-    const Ogre::uint32 texW = tex->getWidth();
-    const Ogre::uint32 texH = tex->getHeight();
-    if (texW && texH)
+    if (tex->getWidth() && tex->getHeight())
+    {
+        const Ogre::uint32 texW = tex->getWidth();
+        const Ogre::uint32 texH = tex->getHeight();
         stage.panel->setUV(0.0f, 0.0f, float(winW) / float(texW), float(winH) / float(texH));
+    }
 
     // Rebind the material's sampler only when the texture object actually changed
     // (i.e. the allocation grew). Ordinary resizes keep the same GPU texture, so
@@ -154,8 +156,8 @@ bool OrbitInput::mousePressed(const OgreBites::MouseButtonEvent& evt)
         return false;
 
     down = true;
-    lx = evt.x;
-    ly = evt.y;
+    lx = static_cast<Ogre::Real>(evt.x);
+    ly = static_cast<Ogre::Real>(evt.y);
     return true;
 }
 
@@ -172,12 +174,14 @@ bool OrbitInput::mouseMoved(const OgreBites::MouseMotionEvent& evt)
 
     // Same sign as the sliders: dragging right/into positive yaw and down into
     // positive pitch, so a drag and a slider never disagree.
-    const float yaw = (evt.x - lx) * 0.4f;
-    const float pitch = (evt.y - ly) * 0.2f;
+    const Ogre::Real x = static_cast<Ogre::Real>(evt.x);
+    const Ogre::Real y = static_cast<Ogre::Real>(evt.y);
+    const Ogre::Real yaw = (x - lx) * 0.4f;
+    const Ogre::Real pitch = (y - ly) * 0.2f;
 
     mRotateHandler(pitch, yaw);
 
-    lx = evt.x;
-    ly = evt.y;
+    lx = x;
+    ly = y;
     return true;
 }

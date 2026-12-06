@@ -25,7 +25,9 @@ static Display* x11Display()
 static unsigned long long readSyncCounterXid(Display* dpy, unsigned winId)
 {
     const auto prop = XInternAtom(dpy, "_NET_WM_SYNC_REQUEST_COUNTER", False);
-    Atom actualType = XA_CARDINAL;
+    // Pure out-param of XGetWindowProperty; 0 (XA_NONE) as the seed because
+    // XA_CARDINAL is a plain int macro and the variable must stay an Atom.
+    Atom actualType = 0;
     int format = 0;
     unsigned long nitems = 0;
     unsigned long bytesAfter = 0;

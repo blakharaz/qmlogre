@@ -84,7 +84,7 @@ public:
 private:
     /// Hands a mouse event to the Quick window, see the definition for why
     /// synchronous delivery is required. The event is borrowed, not owned.
-    void deliverToQuick(QMouseEvent& evt);
+    void deliverToQuick(QMouseEvent& evt) const;
 
     /// The two halves of a QML frame; only renderIfDirty() calls them, so the
     /// readback can never run against an FBO that was not just redrawn.
