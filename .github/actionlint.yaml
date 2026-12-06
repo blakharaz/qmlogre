@@ -1,0 +1,6 @@
+# actionlint 1.7.12's built-in runner-label list predates Ubuntu 26.04.
+# GitHub documents `ubuntu-26.04` as a hosted x64 label, so declare it here
+# to keep workflow linting meaningful without suppressing other label checks.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

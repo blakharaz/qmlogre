@@ -32,7 +32,7 @@ env:
   PATHS_FILTER_VERSION: "v3"         # dorny/paths-filter
   # The release tag is derived from these versions + revision at runtime
   # (env values cannot reference other env values in GitHub Actions).
-  TOOLCHAIN_REVISION: "v1"    # bump when build flags/deps layout change
+  TOOLCHAIN_REVISION: "v2"    # bump when build flags/deps layout change
   QT_VERSION: "6.12.1"        # keep in sync with the dev machine (Qt 6.8 is the floor)
   OGRE_VERSION: "v14.5.2"     # keep in sync with the dev machine
   QT_DIR: /opt/Qt
@@ -42,7 +42,7 @@ jobs:
   # Fast lane: runs on every PR in ~1 min. actionlint catches broken workflow
   # syntax/expressions (critical while the workflow itself is under review).
   validate:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       has_sources: ${{ steps.src.outputs.has_sources }}
       needs_ogre_qt: ${{ steps.src.outputs.needs_ogre_qt }}
@@ -74,7 +74,7 @@ jobs:
   # Doc-, plan- and workflow-only PRs stay in the fast lane. Skipped jobs
   # count as successful for required checks.
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Only this job needs to read changed files via the GitHub API.
     permissions:
       contents: read
@@ -101,7 +101,7 @@ jobs:
     # Runs whenever the project declares Ogre/Qt, regardless of the changed-path
     # filter - the Sonar job needs the toolchain even on docs-only PRs.
     if: needs.validate.outputs.needs_ogre_qt == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       # System packages: the build toolchain, plus every package the repo's and
       # Ogre's pkg_check_modules()/find_package() calls resolve against on a
@@ -111,10 +111,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config git ccache \
-            python3 python3-pip python3-pipx \
+            python3 python3-pip pipx \
             libglvnd-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
             libgles2-mesa-dev mesa-vulkan-drivers \
-            libvulkan-dev libvulkan-volk-dev libglslang-dev libspirv-tools-dev \
+            libvulkan-dev libvulkan-volk-dev glslang-dev spirv-tools \
             spirv-headers \
             libx11-dev libxext-dev libxcb1-dev libxcursor-dev libxrandr-dev \
             libxi-dev libxtst-dev libxkbcommon-dev \
@@ -195,7 +195,7 @@ jobs:
           test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/cmake/Qt6/Qt6Config.cmake"
 
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: [deps, validate, changes]
     # Light mode when deps is skipped (bootstrap/no Ogre-Qt tree).
     if: >-
@@ -233,14 +233,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.QT_DIR }}
-          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu24.04-v1
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
 
       - name: Cache Ogre
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         uses: actions/cache@v4
         with:
           path: ${{ env.OGRE_PREFIX }}
-          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu24.04-v1
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
 
       - name: Cache ccache
         if: needs.validate.outputs.needs_ogre_qt == 'true'
@@ -291,7 +291,7 @@ jobs:
   # It builds one configuration (gcc/Release/static) to get a compilation
   # database; a scanner outage cannot block the four matrix legs.
   sonar:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: [validate, deps]
     if: >-
       always() && (needs.deps.result == 'success' || needs.deps.result == 'skipped') &&
@@ -318,14 +318,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.QT_DIR }}
-          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu24.04-v1
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
 
       - name: Cache Ogre
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         uses: actions/cache@v4
         with:
           path: ${{ env.OGRE_PREFIX }}
-          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu24.04-v1
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
 
       - name: Cache ccache
         if: needs.validate.outputs.needs_ogre_qt == 'true'
@@ -374,7 +374,7 @@ jobs:
   # dynamic (and render literally when skipped), so requiring them directly
   # is fragile. This gate aggregates every job's result under a fixed name.
   ci-gate:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: [validate, changes, deps, build, sonar]
     if: always()
     env:

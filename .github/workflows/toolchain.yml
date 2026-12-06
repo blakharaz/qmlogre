@@ -18,13 +18,13 @@ permissions:
 env:
   QT_VERSION: "6.12.1"
   OGRE_VERSION: "v14.5.2"
-  TOOLCHAIN_REVISION: "v1"   # bump when the build recipe changes
+  TOOLCHAIN_REVISION: "v2"   # bump when the build recipe changes
   QT_DIR: /opt/Qt
   OGRE_PREFIX: /usr/local/ogre
 
 jobs:
   build-and-publish:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write   # create the release and upload assets
     steps:
@@ -35,10 +35,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config git ccache \
-            python3 python3-pip python3-pipx \
+            python3 python3-pip pipx \
             libglvnd-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
             libgles2-mesa-dev mesa-vulkan-drivers \
-            libvulkan-dev libvulkan-volk-dev libglslang-dev libspirv-tools-dev \
+            libvulkan-dev libvulkan-volk-dev glslang-dev spirv-tools \
             spirv-headers \
             libx11-dev libxext-dev libxcb1-dev libxcursor-dev libxrandr-dev \
             libxi-dev libxtst-dev libxkbcommon-dev \
@@ -57,7 +57,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.QT_DIR }}
-          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu24.04-v1
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
 
       - name: Install Qt ${{ env.QT_VERSION }} (aqtinstall)
         if: steps.cache-qt.outputs.cache-hit != 'true'
@@ -71,7 +71,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.OGRE_PREFIX }}
-          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu24.04-v1
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
 
       # Qt must be present first: Ogre only builds BitesQt when it finds Qt
       # at configure time, and the CMakeLists requires OGRE-BitesQt.pc.
