@@ -237,21 +237,21 @@ jobs:
 
       - name: Cache Qt
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.QT_DIR }}
           key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
 
       - name: Cache Ogre
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
           key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
 
       - name: Cache ccache
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .ccache
           key: ccache-${{ matrix.cc }}-${{ matrix.build_type }}-v1
@@ -322,21 +322,21 @@ jobs:
 
       - name: Cache Qt
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.QT_DIR }}
           key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
 
       - name: Cache Ogre
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
           key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
 
       - name: Cache ccache
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .ccache
           key: ccache-sonar-v1

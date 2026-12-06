@@ -73,7 +73,7 @@ jobs:
       # nothing version-pinned changed.
       - name: Cache Qt
         id: cache-qt
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.QT_DIR }}
           key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-v1
@@ -88,7 +88,7 @@ jobs:
 
       - name: Cache Ogre
         id: cache-ogre
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
           key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-v1
