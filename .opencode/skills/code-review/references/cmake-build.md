@@ -43,6 +43,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build -
 cmake -S . -B build-shared -G Ninja -DOGREQML_SHARED=ON && cmake --build build-shared --parallel
 cmake -S . -B build-cov -G Ninja -DOGREQML_COVERAGE=ON && cmake --build build-cov --parallel
 ctest --test-dir build --output-on-failure
+ctest --test-dir build-shared --output-on-failure   # configuration-specific failures
+ctest --test-dir build-cov --output-on-failure      # also produces execution coverage
 ./scripts/verify-installed-package.sh            # private mktemp prefix
 ./scripts/verify-installed-package.sh /some/prefix
 podman run --rm -v "$PWD":/repo:ro,Z -w /repo docker.io/rhysd/actionlint:latest -color

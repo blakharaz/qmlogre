@@ -31,9 +31,12 @@ Consult this when the diff touches `*.qml`, `QmlRenderTarget`, `QmlOverlayHost`,
 - Resize: grow the Ogre texture before committing the Qt target; publish
   `width()`/`height()` only after both succeed and map panels to the retained
   size. Require a usable Ogre context before any texture allocation/upload.
-- Smoke runs must be bounded (`timeout 5s ./run.sh`); exit 124 is healthy,
-  134/139 are failures. Readiness markers belong to the consumer binary, not to
-  `run.sh`/`OgreQmlProto`.
+- Smoke runs must be bounded (`timeout 5s ./run.sh`). Exit 124 only means the
+  process was still alive when killed, not that the overlay initialized;
+  134/139 are failures. Treat the run as healthy only when its output has no
+  `QmlOverlayHost: failed to initialize the QML overlay` warning — that path
+  logs and returns false while the render loop keeps running. Readiness markers
+  belong to the consumer binary, not to `run.sh`/`OgreQmlProto`.
 
 ## Commands
 
