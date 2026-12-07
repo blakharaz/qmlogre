@@ -75,5 +75,7 @@ dependencies; do not propose library or standard upgrades as review findings.
 
 Report each finding as `path:line — severity — failing scenario — concrete fix`,
 then state which gates were re-run. A finding without a falsifiable failing
-scenario is a preference, not a finding. Do not leave a finding unrepaired
-without a specific reason it is not applicable.
+scenario is a preference, not a finding. When fixes were not authorized, report
+valid findings as **open** with that scenario and fix — do not claim they were
+addressed. A specific reason is required only when marking a finding **not
+applicable**.
