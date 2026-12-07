@@ -5,6 +5,8 @@
 
 #include <OgreOverlayManager.h>
 
+#include <QDebug>
+
 #include <atomic>
 #include <format>
 #include <map>
@@ -36,6 +38,40 @@ namespace
     {
         static std::map<Ogre::String, QPointer<QmlRenderTarget>, std::less<>> registry;
         return registry;
+    }
+
+    /// Creates a private material for one panel element. Empty when no free name
+    /// can be found or Ogre refuses the clone: never adopt a material we did not
+    /// create, since teardown removes it by name.
+    Ogre::MaterialPtr createPrivatePanelMaterial(const Ogre::String& elementName, const Ogre::MaterialPtr& original,
+                                                 const Ogre::TexturePtr& tex)
+    {
+        const Ogre::MaterialManager* mm = Ogre::MaterialManager::getSingletonPtr();
+        if (!mm)
+            return {};
+
+        static std::atomic<int> nextId{0};
+        for (int attempt = 0; attempt < 32; ++attempt)
+        {
+            const Ogre::String name = std::format("{}_QmlPanelMat{}", elementName, nextId.fetch_add(1));
+            if (mm->getByName(name))
+                continue; // an application material owns this name - try the next one
+
+            if (original)
+            {
+                // Clone the *assigned* material (not a by-name lookup that could
+                // pick another resource group's material) and check the result.
+                if (const Ogre::MaterialPtr clone = original->clone(name); clone)
+                    return clone;
+                continue; // a collision handler rejected the name
+            }
+
+            createQmlPanelMaterial(name, tex);
+            if (const Ogre::MaterialPtr created = mm->getByName(name); created)
+                return created;
+        }
+        qWarning() << "QmlPanelOverlayElement: no free material name for" << elementName;
+        return {};
     }
 
 } // namespace
@@ -108,22 +144,19 @@ void QmlPanelOverlayElement::_update()
         mTargetAvailable = true;
         if (mAutoMaterialName.empty())
         {
-            // Unique per element: the generated name must not collide with a
-            // material the embedding application already owns, and teardown
-            // must only remove a material this element created.
-            static std::atomic<int> nextId{0};
-            mAutoMaterialName = std::format("{}_QmlPanelMat{}", getName(), nextId.fetch_add(1));
-
-            // Clone the *assigned* material (getMaterial(), not a name lookup
-            // that could find a different group's material). Rebinding the
-            // clone's sampler below then cannot affect another element.
-            if (const Ogre::MaterialPtr original = getMaterial(); original)
-                original->clone(mAutoMaterialName);
+            if (const Ogre::MaterialPtr material = createPrivatePanelMaterial(getName(), getMaterial(), tex); material)
+            {
+                mAutoMaterialName = material->getName();
+                setMaterialName(mAutoMaterialName);
+            }
             else
-                createQmlPanelMaterial(mAutoMaterialName, tex);
-            setMaterialName(mAutoMaterialName);
+            {
+                // No private material: do not draw through a caller-owned one.
+                mTargetAvailable = false;
+            }
         }
-        mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height());
+        if (mTargetAvailable)
+            mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height());
     }
 
     // Queueing is gated on mTargetAvailable rather than on setVisible(): an

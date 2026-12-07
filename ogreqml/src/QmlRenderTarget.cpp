@@ -376,6 +376,17 @@ void QmlRenderTarget::resize(int w, int h)
         return;
     }
 
+    // Ogre side first: a manual texture has no public resize, so grow the
+    // persistent texture before touching the Qt target. If that fails there is
+    // nothing to roll back on the Qt side, and a retry at the same size will
+    // grow the texture then. An early growth that succeeds but is followed by a
+    // Qt failure is harmless - the texture is simply larger than needed.
+    if (!ensureOgreTexture(w, h))
+    {
+        qWarning() << "QmlRenderTarget: texture growth failed, keeping the old dimensions";
+        return;
+    }
+
     // QML side: the render target the scene graph draws into has to match the new
     // size. The backend returns the new target with its device still current.
     const QQuickRenderTarget target = mBackend->resize(w, h);
@@ -396,15 +407,6 @@ void QmlRenderTarget::resize(int w, int h)
         item->setSize(QSizeF(w, h));
 
     mBackend->doneCurrent();
-
-    // Ogre side: a manual texture has no public resize. Grow the persistent
-    // texture only if the window is bigger than what is allocated; the panel UV
-    // is updated by the caller (see resizeQmlOverlay).
-    if (!ensureOgreTexture(w, h))
-    {
-        qWarning() << "QmlRenderTarget: texture growth failed, keeping the old dimensions";
-        return;
-    }
 
     // Only now, after both resources are in place, report the new size.
     mWidth = w;

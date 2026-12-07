@@ -34,7 +34,7 @@ cmake --install "$here/build" --prefix "$prefix"
 
 # Pin find_package to the config just installed, so another copy on the search
 # path cannot be selected before we get a chance to check what was found.
-config_file=$(find "$prefix" -type f -name OgreQmlConfig.cmake -print -quit)
+config_file=$(find -H "$prefix" -type f -name OgreQmlConfig.cmake -print -quit)
 if [ -z "$config_file" ]; then
     echo "no OgreQmlConfig.cmake under '$prefix'" >&2
     exit 1
