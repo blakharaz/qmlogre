@@ -18,7 +18,10 @@
 /// current UVs when the allocation has no measured size.
 struct QmlPanelUvRect
 {
-    float left, top, right, bottom;
+    float left;
+    float top;
+    float right;
+    float bottom;
 };
 
 inline QmlPanelUvRect qmlPanelUvRect(int winW, int winH, int texW, int texH)
@@ -33,7 +36,8 @@ inline QmlPanelUvRect qmlPanelUvRect(int winW, int winH, int texW, int texH)
 struct TextureGrowPlan
 {
     bool recreate;
-    int width, height;
+    int width;
+    int height;
 };
 
 inline TextureGrowPlan planTextureGrow(int curW, int curH, int winW, int winH)

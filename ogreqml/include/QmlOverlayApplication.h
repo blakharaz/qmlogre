@@ -312,7 +312,7 @@ protected:
             // window's XSync counter from the QWidget paint path, which a bare
             // QWindow does not have, so the first drag-resize would stall for 10 s
             // (PLAN.md §14).
-            if (QWindow* win = nativeWindow())
+            if (const QWindow* win = nativeWindow())
                 installXcbSyncAck(win);
         }
         else

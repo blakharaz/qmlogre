@@ -34,8 +34,7 @@ void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr
     // full relative panel, so a smaller window samples a smaller texel rect and
     // the blit never stretches the scene (fixed-size text stays pixel-exact).
     const Ogre::uint32 texW = tex->getWidth();
-    const Ogre::uint32 texH = tex->getHeight();
-    if (texW && texH)
+    if (const Ogre::uint32 texH = tex->getHeight(); texW && texH)
     {
         const QmlPanelUvRect uv = qmlPanelUvRect(winW, winH, int(texW), int(texH));
         panel->setUV(uv.left, uv.top, uv.right, uv.bottom);

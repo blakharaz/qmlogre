@@ -11,7 +11,7 @@ class TestOverlayScaling : public QObject
     Q_OBJECT
 
 private slots:
-    void uvCoversWholeTextureWhenWindowMatchesAllocation()
+    void uvCoversWholeTextureWhenWindowMatchesAllocation() const
     {
         const QmlPanelUvRect uv = qmlPanelUvRect(1024, 768, 1024, 768);
         QVERIFY2(qFuzzyCompare(uv.left, 0.0f) && qFuzzyCompare(uv.top, 0.0f) && qFuzzyCompare(uv.right, 1.0f) &&
@@ -19,7 +19,7 @@ private slots:
                  "whole-allocation UV must be (0,0,1,1)");
     }
 
-    void uvSamplesTheWindowRectNotTheWholeAllocation()
+    void uvSamplesTheWindowRectNotTheWholeAllocation() const
     {
         // The 800x600 image was blitted into the top-left of a 1024x768
         // allocation; sampling the full allocation would stretch the image and
@@ -31,7 +31,7 @@ private slots:
         QVERIFY(uv.bottom < 1.0f);
     }
 
-    void uvIsRelativeAndNeverFlipped()
+    void uvIsRelativeAndNeverFlipped() const
     {
         const QmlPanelUvRect uv = qmlPanelUvRect(512, 384, 1024, 768);
         QVERIFY2(qFuzzyCompare(uv.left, 0.0f) && qFuzzyCompare(uv.top, 0.0f) && qFuzzyCompare(uv.right, 0.5f) &&
@@ -40,7 +40,7 @@ private slots:
         QVERIFY(uv.right > 0.0f); // no window/texture swap: right/bottom are fractions
     }
 
-    void textureAllocationStartsAtTheFirstWindowSize()
+    void textureAllocationStartsAtTheFirstWindowSize() const
     {
         const TextureGrowPlan plan = planTextureGrow(0, 0, 800, 600);
         QVERIFY(plan.recreate);
@@ -48,7 +48,7 @@ private slots:
         QCOMPARE(plan.height, 600);
     }
 
-    void textureAllocationIsReusedWhenWindowFits()
+    void textureAllocationIsReusedWhenWindowFits() const
     {
         // The same GPU object must survive ordinary resizes - recreating it
         // would churn the material's sampler on every drag step.
@@ -58,7 +58,7 @@ private slots:
         QVERIFY(!shrink.recreate);
     }
 
-    void textureAllocationGrowsKeepingTheOldExtent()
+    void textureAllocationGrowsKeepingTheOldExtent() const
     {
         // Width-only growth keeps the old height: the blit copies the old
         // image region, so the allocation must cover both.
@@ -73,7 +73,7 @@ private slots:
         QCOMPARE(both.height, 900);
     }
 
-    void scaleModeAcceptsTheKnownModesCaseInsensitively()
+    void scaleModeAcceptsTheKnownModesCaseInsensitively() const
     {
         bool unknown = false;
         QCOMPARE(normalizeUiScaleMode(QStringLiteral("area"), unknown), QStringLiteral("area"));
@@ -86,14 +86,14 @@ private slots:
         QVERIFY(!unknown);
     }
 
-    void emptyScaleModeIsTheSilentDefault()
+    void emptyScaleModeIsTheSilentDefault() const
     {
         bool unknown = false;
         QCOMPARE(normalizeUiScaleMode(QStringLiteral("  "), unknown), QStringLiteral("none"));
         QVERIFY(!unknown); // unset is not a mistake: no warning logged
     }
 
-    void unknownScaleModeFallsBackAndIsReported()
+    void unknownScaleModeFallsBackAndIsReported() const
     {
         bool unknown = false;
         QCOMPARE(normalizeUiScaleMode(QStringLiteral("diagonal"), unknown), QStringLiteral("none"));

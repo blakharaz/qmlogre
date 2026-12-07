@@ -22,7 +22,7 @@ void QmlOverlayPanel::show(const Ogre::TexturePtr& tex, int winW, int winH)
     if (om.hasOverlayElement(kPanelName))
         om.destroyOverlayElement(kPanelName);
 
-    mOverlay = static_cast<Ogre::Overlay*>(om.create(kOverlayName));
+    mOverlay = om.create(kOverlayName);
 
     mPanel = static_cast<Ogre::PanelOverlayElement*>(om.createOverlayElement("Panel", kPanelName));
 

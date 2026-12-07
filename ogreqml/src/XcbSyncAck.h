@@ -12,7 +12,8 @@
 /// types so the layout is unit tested headless (issue #3).
 struct XcbSyncCounterValue
 {
-    int lo, hi;
+    int lo;
+    int hi;
 };
 
 inline XcbSyncCounterValue syncCounterFromData32(const uint32_t data32[4])

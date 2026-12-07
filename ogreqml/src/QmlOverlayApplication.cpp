@@ -26,7 +26,7 @@ Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested,
 
     QStringList names;
     names.reserve(int(root->getAvailableRenderers().size()));
-    for (Ogre::RenderSystem* rs : root->getAvailableRenderers())
+    for (const Ogre::RenderSystem* rs : root->getAvailableRenderers())
         names << QString::fromStdString(rs->getName());
 
     const QString chosen = matchRenderSystemName(names, requested, matches);
@@ -65,8 +65,9 @@ public:
 
 void installSwapchainLogFilter()
 {
-    // Leaked on purpose: the listener has to outlive Ogre's log, which outlives main().
-    static auto* filter = new SwapchainLogFilter;
+    // Leaked on purpose: the listener has to outlive Ogre's log, which outlives
+    // main() - so the unique_ptr is released instead of kept.
+    static auto* filter = std::make_unique<SwapchainLogFilter>().release();
     static bool installed = false;
     if (installed)
         return;

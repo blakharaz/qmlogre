@@ -15,28 +15,28 @@ private:
                                 "OpenGL 3+ Rendering Subsystem"};
 
 private slots:
-    void exactNameWins()
+    void exactNameWins() const
     {
         QStringList matches;
         QCOMPARE(matchRenderSystemName(mNames, QStringLiteral("OpenGL 3+ Rendering Subsystem"), matches),
                  QStringLiteral("OpenGL 3+ Rendering Subsystem"));
     }
 
-    void uniqueFragmentResolves()
+    void uniqueFragmentResolves() const
     {
         QStringList matches;
         QCOMPARE(matchRenderSystemName(mNames, QStringLiteral("3+"), matches),
                  QStringLiteral("OpenGL 3+ Rendering Subsystem"));
     }
 
-    void fragmentMatchingIsCaseInsensitive()
+    void fragmentMatchingIsCaseInsensitive() const
     {
         QStringList matches;
         QCOMPARE(matchRenderSystemName(mNames, QStringLiteral("3D9"), matches),
                  QStringLiteral("Direct3D9 Rendering Subsystem"));
     }
 
-    void ambiguousFragmentIsRejected()
+    void ambiguousFragmentIsRejected() const
     {
         // "GL" alone hits both GL render systems ("GL alone is ambiguous" in
         // the README): the matcher refuses instead of guessing, and clears the
@@ -46,7 +46,7 @@ private slots:
         QVERIFY(matches.isEmpty());
     }
 
-    void exactMatchBeatsAnEarlierPartial()
+    void exactMatchBeatsAnEarlierPartial() const
     {
         // The scan returns on the exact name even when a partial match was seen
         // first - the quirk callers rely on (matches is only read when the
@@ -57,14 +57,14 @@ private slots:
                  QStringLiteral("OpenGL Rendering Subsystem"));
     }
 
-    void unknownFragmentYieldsNothing()
+    void unknownFragmentYieldsNothing() const
     {
         QStringList matches;
         QCOMPARE(matchRenderSystemName(mNames, QStringLiteral("es 2"), matches), QString());
         QVERIFY(matches.isEmpty());
     }
 
-    void emptyRequestIsAmbiguous()
+    void emptyRequestIsAmbiguous() const
     {
         // An empty fragment is a substring of every name: no pick, and the
         // candidate list is cleared before returning.

@@ -77,8 +77,7 @@ void loadSceneResources(const Ogre::String& mediaDir)
 {
     const Ogre::String script = mediaDir + "/materials/scripts/Ogre.material";
 
-    auto file = std::make_unique<std::ifstream>(script);
-    if (file->is_open())
+    if (auto file = std::make_unique<std::ifstream>(script); file->is_open())
     {
         // Named "Ogre.material" so script errors point at the file, not the path.
         // freeOnClose=false: this scope's unique_ptr owns the stream, and it
