@@ -104,11 +104,18 @@ void QmlPanelOverlayElement::_update()
     if (const Ogre::TexturePtr tex = mTarget ? mTarget->getOgreTexture() : Ogre::TexturePtr(); tex)
     {
         mTargetAvailable = true;
-        if (getMaterialName().empty() && mAutoMaterialName.empty())
+        if (mAutoMaterialName.empty())
         {
-            // Per-instance name: several QML panels can be live at once.
+            // Per-instance name: several QML panels can be live at once. A
+            // material named by the XML is cloned first - rebinding its sampler
+            // below must not change what another element sees.
             mAutoMaterialName = getName() + "_QmlPanelMat";
-            createQmlPanelMaterial(mAutoMaterialName, tex);
+            Ogre::MaterialManager* mm = Ogre::MaterialManager::getSingletonPtr();
+            const Ogre::MaterialPtr original = mm ? mm->getByName(getMaterialName()) : Ogre::MaterialPtr();
+            if (original)
+                original->clone(mAutoMaterialName);
+            else
+                createQmlPanelMaterial(mAutoMaterialName, tex);
             setMaterialName(mAutoMaterialName);
         }
         mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height());

@@ -3,10 +3,12 @@
 # prefix, then build examples/consumer against that prefix and smoke-run it -
 # the consumer sees nothing from this tree except the package config.
 #
-#   scripts/verify-installed-package.sh [prefix]      (default /tmp/ogreqml-prefix)
+#   scripts/verify-installed-package.sh [prefix]      (default: a fresh mktemp dir)
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-prefix=${1:-/tmp/ogreqml-prefix}
+# Never use a predictable shared path by default: another local user could own
+# the prefix and make find_package() execute their package config.
+prefix=${1:-$(mktemp -d /tmp/ogreqml-prefix.XXXXXX)}
 
 cmake -S "$here" -B "$here/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$here/build" --parallel
@@ -17,6 +19,18 @@ cmake --install "$here/build" --prefix "$prefix"
 rm -rf "$here/examples/consumer/build"
 cmake -S "$here/examples/consumer" -B "$here/examples/consumer/build" -G Ninja \
       -DCMAKE_PREFIX_PATH="$prefix"
+
+# Prove the consumer actually selected the package just installed, not another
+# copy that happens to be on the search path.
+configured=$(sed -n 's/^OgreQml_DIR:PATH=//p' "$here/examples/consumer/build/CMakeCache.txt" | head -1)
+case "$configured" in
+    "$prefix"/*) ;;
+    *)
+        echo "consumer resolved OgreQml from '$configured', not from '$prefix'" >&2
+        exit 1
+        ;;
+esac
+
 cmake --build "$here/examples/consumer/build" --parallel
 
 # The consumer logs "window mapped" (unbuffered) before its frame loop; the run

@@ -34,9 +34,9 @@ class QmlRenderTarget;
 /// the same measured mapping.
 ///
 /// With no `material` in the XML the element builds its own unlit alpha material. If
-/// the XML *does* name one, the QML texture is bound to that material's first
-/// texture unit instead - the script cannot reference the texture by name, since it
-/// is generated at runtime.
+/// the XML *does* name one, that material is cloned for this instance before the
+/// QML texture is bound to its first texture unit - the script cannot reference the
+/// texture by name, and another element sharing the original must keep its sampler.
 class QmlPanelOverlayElement : public Ogre::PanelOverlayElement
 {
 public:
