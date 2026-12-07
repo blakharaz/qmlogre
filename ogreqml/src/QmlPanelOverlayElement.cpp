@@ -5,6 +5,7 @@
 
 #include <OgreOverlayManager.h>
 
+#include <atomic>
 #include <map>
 #include <memory>
 
@@ -106,13 +107,16 @@ void QmlPanelOverlayElement::_update()
         mTargetAvailable = true;
         if (mAutoMaterialName.empty())
         {
-            // Per-instance name: several QML panels can be live at once. A
-            // material named by the XML is cloned first - rebinding its sampler
-            // below must not change what another element sees.
-            mAutoMaterialName = getName() + "_QmlPanelMat";
-            const Ogre::MaterialManager* mm = Ogre::MaterialManager::getSingletonPtr();
-            if (const Ogre::MaterialPtr original = mm ? mm->getByName(getMaterialName()) : Ogre::MaterialPtr();
-                original)
+            // Unique per element: the generated name must not collide with a
+            // material the embedding application already owns, and teardown
+            // must only remove a material this element created.
+            static std::atomic<int> nextId{0};
+            mAutoMaterialName = getName() + "_QmlPanelMat" + std::to_string(nextId.fetch_add(1));
+
+            // Clone the *assigned* material (getMaterial(), not a name lookup
+            // that could find a different group's material). Rebinding the
+            // clone's sampler below then cannot affect another element.
+            if (const Ogre::MaterialPtr original = getMaterial(); original)
                 original->clone(mAutoMaterialName);
             else
                 createQmlPanelMaterial(mAutoMaterialName, tex);

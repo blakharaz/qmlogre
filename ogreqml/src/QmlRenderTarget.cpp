@@ -129,18 +129,18 @@ bool QmlRenderTarget::createOgreTexture(int w, int h)
     return true;
 }
 
-void QmlRenderTarget::ensureOgreTexture(int w, int h)
+bool QmlRenderTarget::ensureOgreTexture(int w, int h)
 {
     // Fixed/grow-only texture (planTextureGrow, unit tested in tests/): a
     // smaller or equal window needs no new texture, so the panel keeps
     // sampling the same GPU object. Only grow when needed.
     const TextureGrowPlan plan = planTextureGrow(mTexture ? mTexW : 0, mTexture ? mTexH : 0, w, h);
     if (!plan.recreate)
-        return;
+        return true;
 
     if (!activateOgreContext())
-        return; // no Ogre context: allocating here would write through no context
-    createOgreTexture(plan.width, plan.height);
+        return false; // no Ogre context: allocating here would write through no context
+    return createOgreTexture(plan.width, plan.height);
 }
 
 QString QmlRenderTarget::normalizedScaleMode() const
@@ -366,36 +366,49 @@ void QmlRenderTarget::resize(int w, int h)
         return;
     }
 
+    // Before changing the Qt target, make sure the Ogre side can grow the
+    // texture too: otherwise the new dimensions would be committed while the
+    // panel still maps the old allocation (and a retry at the same size would
+    // then be skipped by the early return above).
+    if (!activateOgreContext())
+    {
+        qWarning() << "QmlRenderTarget: resize skipped, no usable Ogre context";
+        return;
+    }
+
     // QML side: the render target the scene graph draws into has to match the new
     // size. The backend returns the new target with its device still current.
-    if (const QQuickRenderTarget target = mBackend->resize(w, h); target.isNull())
+    const QQuickRenderTarget target = mBackend->resize(w, h);
+    if (target.isNull())
     {
         // width()/height() must keep reporting the last *successful* size: the
         // existing FBO, Quick window and layout are all still at the old one.
         qWarning() << "QmlRenderTarget: resize produced no render target, keeping the old size";
+        return;
     }
-    else
-    {
-        mWidth = w;
-        mHeight = h;
 
-        // The window still points at the resources the backend just released.
-        mQuickWindow->setRenderTarget(target);
+    // The window still points at the resources the backend just released.
+    mQuickWindow->setRenderTarget(target);
+    mQuickWindow->setWidth(w);
+    mQuickWindow->setHeight(h);
 
-        mQuickWindow->setWidth(w);
-        mQuickWindow->setHeight(h);
+    if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject.get()))
+        item->setSize(QSizeF(w, h));
 
-        if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject.get()))
-            item->setSize(QSizeF(w, h));
-
-        mBackend->doneCurrent();
-    }
+    mBackend->doneCurrent();
 
     // Ogre side: a manual texture has no public resize. Grow the persistent
     // texture only if the window is bigger than what is allocated; the panel UV
-    // is updated by the caller (see resizeQmlOverlay). ensureOgreTexture()
-    // activates Ogre's context itself and skips allocation when that fails.
-    ensureOgreTexture(w, h);
+    // is updated by the caller (see resizeQmlOverlay).
+    if (!ensureOgreTexture(w, h))
+    {
+        qWarning() << "QmlRenderTarget: texture growth failed, keeping the old dimensions";
+        return;
+    }
+
+    // Only now, after both resources are in place, report the new size.
+    mWidth = w;
+    mHeight = h;
 }
 
 bool QmlRenderTarget::activateOgreContext()

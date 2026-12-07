@@ -117,7 +117,10 @@ void QmlOverlayHost::resize(int w, int h)
         return;
 
     mTarget->resize(w, h);
-    mPanel.resize(mTarget->getOgreTexture(), w, h);
+    // Map the dimensions the target actually kept, not the requested ones: a
+    // failed resize leaves the old FBO/texture in place and width()/height()
+    // report that state.
+    mPanel.resize(mTarget->getOgreTexture(), mTarget->width(), mTarget->height());
 }
 
 void QmlOverlayHost::renderFrame(Ogre::Root* root)

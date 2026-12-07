@@ -142,7 +142,9 @@ private:
     /// Grows the Ogre texture only when the window exceeds the current allocation.
     /// Normal resizes never touch the texture, so the panel's sampler is never
     /// rebound - which is what kept the GPU sampling a stale, original-size object.
-    void ensureOgreTexture(int w, int h);
+    /// Grows the persistent texture when needed. False when no Ogre context is
+    /// available and the allocation had to be skipped.
+    bool ensureOgreTexture(int w, int h);
     void destroyOgreTexture();
     void uploadToOgre(const QImage& img) const;
 
