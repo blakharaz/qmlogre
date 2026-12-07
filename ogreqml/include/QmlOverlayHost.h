@@ -6,6 +6,7 @@
 #include <Ogre.h>
 
 #include <QHash>
+#include <QMetaObject>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -90,7 +91,9 @@ public:
     /// input forwarder through `addInputListener`.
     ///
     /// Returns false when the overlay could not be created. The host can carry on
-    /// without it - renderFrame() still renders the scene.
+    /// without it - renderFrame() still renders the scene. A second call while the
+    /// overlay is live is rejected: call shutdown() first (the application then has
+    /// to unregister the old input forwarder before re-registering the new one).
     bool initialize(Ogre::RenderWindow* win, const AddInputListener& addInputListener);
 
     /// The overlay is drawn by the `OverlaySystem` render-queue listener, and Bites
@@ -140,6 +143,7 @@ private:
     std::unique_ptr<QmlInputForwarder> mForwarder;
     QmlOverlayPanel mPanel;
     QTimer mTimer;
+    QMetaObject::Connection mFrameConnection;
     std::function<void()> mPollHostEvents;
     std::vector<SceneManagerLink> mSceneManagers;
 

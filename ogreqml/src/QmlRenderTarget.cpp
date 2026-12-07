@@ -138,7 +138,8 @@ void QmlRenderTarget::ensureOgreTexture(int w, int h)
     if (!plan.recreate)
         return;
 
-    activateOgreContext();
+    if (!activateOgreContext())
+        return; // no Ogre context: allocating here would write through no context
     createOgreTexture(plan.width, plan.height);
 }
 
@@ -244,8 +245,15 @@ bool QmlRenderTarget::initialize(const QString& qmlFile)
     mBackend->doneCurrent();
 
     // createManual() allocates the GL texture immediately, so Ogre's context
-    // must be current here.
-    activateOgreContext();
+    // must be current here. An untested renderer accepted through the GL fallback
+    // may have no GLCONTEXT at all: fail loudly instead of allocating through it.
+    if (!activateOgreContext())
+    {
+        qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
+                       "the render system does not match the backend";
+        mBackend->doneCurrent();
+        return false;
+    }
 
     // Allocate the blit target once, big enough for any window on this screen.
     // The panel's sampler only ever binds this one texture; a runtime rebind to a
@@ -319,8 +327,8 @@ void QmlRenderTarget::updateOgreTexture()
 
     // blitFromMemory() touches Ogre's GL texture, so Ogre's context must be
     // current. The QML context is not shared with it.
-    activateOgreContext();
-    uploadToOgre(img);
+    if (activateOgreContext())
+        uploadToOgre(img);
 }
 
 void QmlRenderTarget::uploadToOgre(const QImage& img) const
@@ -346,23 +354,31 @@ void QmlRenderTarget::resize(int w, int h)
     if (w == mWidth && h == mHeight)
         return;
 
-    mWidth = w;
-    mHeight = h;
     // The render target is about to be recreated (and the QML layout re-laid out),
     // so the next frame must be drawn no matter what the scene graph requested.
     mDirty = true;
 
     if (!mInitialized)
+    {
+        // Nothing to resize yet: these are the dimensions initialize() will use.
+        mWidth = w;
+        mHeight = h;
         return;
+    }
 
     // QML side: the render target the scene graph draws into has to match the new
     // size. The backend returns the new target with its device still current.
     if (const QQuickRenderTarget target = mBackend->resize(w, h); target.isNull())
     {
+        // width()/height() must keep reporting the last *successful* size: the
+        // existing FBO, Quick window and layout are all still at the old one.
         qWarning() << "QmlRenderTarget: resize produced no render target, keeping the old size";
     }
     else
     {
+        mWidth = w;
+        mHeight = h;
+
         // The window still points at the resources the backend just released.
         mQuickWindow->setRenderTarget(target);
 
@@ -377,15 +393,14 @@ void QmlRenderTarget::resize(int w, int h)
 
     // Ogre side: a manual texture has no public resize. Grow the persistent
     // texture only if the window is bigger than what is allocated; the panel UV
-    // is updated by the caller (see resizeQmlOverlay).
-    activateOgreContext();
+    // is updated by the caller (see resizeQmlOverlay). ensureOgreTexture()
+    // activates Ogre's context itself and skips allocation when that fails.
     ensureOgreTexture(w, h);
 }
 
-void QmlRenderTarget::activateOgreContext()
+bool QmlRenderTarget::activateOgreContext()
 {
-    if (mBackend)
-        mBackend->activateOgreContext();
+    return mBackend && mBackend->activateOgreContext();
 }
 
 static Qt::MouseButton ogreButtonToQt(int button)

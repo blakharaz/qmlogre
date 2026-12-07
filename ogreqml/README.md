@@ -75,10 +75,12 @@ a window is created.
 
 The QML root context always has `screenSize` (a `QSize` that follows the window). Anything the UI
 needs from the application - a controls bridge, sliders bound to scene state - is registered by
-name with `addContextObject("sceneControls", &bridge)` before `startRenderLoop()`. The component
-deliberately knows nothing about scenes, so a QML file that uses such a name must tolerate it
-being absent (check `typeof name === "object"` before using it): that is what lets the same QML
-run in a minimal application that registers nothing.
+name with `addContextObject("sceneControls", &bridge)` in `createScene()` (or before `initApp()`
+when the object already exists). Registration after `initApp()` is too late: the registry is
+copied into the QML engine while the overlay is initialized. The component deliberately knows
+nothing about scenes, so a QML file that uses such a name must tolerate it being absent (check
+`typeof name === "object"` before using it): that is what lets the same QML run in a minimal
+application that registers nothing.
 
 ### A panel declared in `.overlay` XML
 

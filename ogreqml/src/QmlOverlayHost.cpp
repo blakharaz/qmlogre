@@ -52,6 +52,13 @@ OgreBites::InputListener* QmlOverlayHost::inputForwarder() const
 
 bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener& addInputListener)
 {
+    if (mTarget)
+    {
+        // Replacing a live target would leave the registered forwarder pointing
+        // at freed memory on both the success and the failure path.
+        qWarning() << "QmlOverlayHost: already initialized - shutdown() first";
+        return false;
+    }
     if (!win)
     {
         qWarning() << "QmlOverlayHost: no render window, cannot create the overlay";
@@ -158,19 +165,24 @@ void QmlOverlayHost::startRenderLoop(Ogre::Root* root, std::function<void()> pol
 
     mPollHostEvents = std::move(pollHostEvents);
 
-    QObject::connect(&mTimer, &QTimer::timeout, &mTimer,
-                     [this, root]
-                     {
-                         if (mPollHostEvents)
-                             mPollHostEvents();
-                         renderFrame(root);
-                     });
+    // One connection only: a restart (or a second start without stop) must not
+    // add another per-tick callback on top of the previous one.
+    QObject::disconnect(mFrameConnection);
+    mFrameConnection = QObject::connect(&mTimer, &QTimer::timeout, &mTimer,
+                                        [this, root]
+                                        {
+                                            if (mPollHostEvents)
+                                                mPollHostEvents();
+                                            renderFrame(root);
+                                        });
     mTimer.start(intervalMs);
 }
 
 void QmlOverlayHost::stopRenderLoop()
 {
     mTimer.stop();
+    QObject::disconnect(mFrameConnection);
+    mFrameConnection = {};
     mPollHostEvents = nullptr;
 }
 

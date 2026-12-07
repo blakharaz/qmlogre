@@ -85,27 +85,40 @@ QmlPanelOverlayElement::QmlPanelOverlayElement(const Ogre::String& name) : Ogre:
     }
 }
 
+QmlPanelOverlayElement::~QmlPanelOverlayElement()
+{
+    // Only the material we created ourselves; an application-supplied one stays.
+    if (!mAutoMaterialName.empty())
+        if (Ogre::MaterialManager* mm = Ogre::MaterialManager::getSingletonPtr())
+            mm->remove(mAutoMaterialName);
+}
+
 void QmlPanelOverlayElement::_update()
 {
     // Re-resolve every frame rather than cache a pointer at set-parameter time:
     // at parse time the target usually does not exist yet, and it may disappear
     // while the overlay lives on.
     mTarget = findTarget(mTargetName);
+    const Ogre::TexturePtr tex = mTarget ? mTarget->getOgreTexture() : Ogre::TexturePtr();
 
-    if (mTarget)
+    if (tex)
     {
-        const Ogre::TexturePtr tex = mTarget->getOgreTexture();
-        if (tex)
+        if (getMaterialName().empty() && mAutoMaterialName.empty())
         {
-            if (getMaterialName().empty() && mAutoMaterialName.empty())
-            {
-                // Per-instance name: several QML panels can be live at once.
-                mAutoMaterialName = getName() + "_QmlPanelMat";
-                createQmlPanelMaterial(mAutoMaterialName, tex);
-                setMaterialName(mAutoMaterialName);
-            }
-            mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height());
+            // Per-instance name: several QML panels can be live at once.
+            mAutoMaterialName = getName() + "_QmlPanelMat";
+            createQmlPanelMaterial(mAutoMaterialName, tex);
+            setMaterialName(mAutoMaterialName);
         }
+        mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height());
+        // A target that came back after being destroyed must draw again.
+        setVisible(true);
+    }
+    else
+    {
+        // Skipping the texture update alone would leave the previous frame on
+        // screen: the documented "simply stops drawing" needs the panel hidden.
+        setVisible(false);
     }
 
     Ogre::PanelOverlayElement::_update();

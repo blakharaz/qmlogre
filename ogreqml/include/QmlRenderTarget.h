@@ -106,7 +106,10 @@ public:
         mContextObjects[name] = object;
     }
 
-    void activateOgreContext();
+    /// Makes Ogre's context current for texture access. False when the backend
+    /// cannot provide one (e.g. GL fallback on a non-GL render system); callers
+    /// must then skip allocation/upload instead of writing through no context.
+    bool activateOgreContext();
 
     /// True when an interactive Qt Quick control is under this window position.
     /// Used to keep scene-orbiting and UI handling from fighting.

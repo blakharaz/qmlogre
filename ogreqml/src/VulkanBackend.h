@@ -11,5 +11,5 @@ class VulkanBackend final : public QtGlBackend
 public:
     VulkanBackend() = default;
 
-    void activateOgreContext() override;
+    bool activateOgreContext() override;
 };

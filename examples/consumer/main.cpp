@@ -42,6 +42,11 @@ protected:
         Ogre::Camera* camera = mSmgr->createCamera("cam");
         camera->setNearClipDistance(0.1f);
         camera->setFarClipDistance(500.0f);
+        // The overlay's scene manager listener draws into this viewport; without
+        // one, neither the head nor the QML panel reaches the window.
+        Ogre::Viewport* vp = this->getRenderWindow()->addViewport(camera);
+        vp->setDimensions(0.0f, 0.0f, 1.0f, 1.0f);
+        camera->setAutoAspectRatio(true);
         // Same pairing as the prototype: camera at +z, entity at the origin.
         mSmgr->getRootSceneNode()->createChildSceneNode(Ogre::Vector3(0, 0, 100))->attachObject(camera);
         mSmgr->getRootSceneNode()->createChildSceneNode()->attachObject(mSmgr->createEntity("ogrehead.mesh"));
@@ -77,15 +82,27 @@ int main(int argc, char** argv)
     if (const QString why = checkGlIntegration(ctx.getRenderWindow()); !why.isEmpty())
     {
         qCritical().noquote() << "GL integration check:" << why;
+        // Overlay first: the QML engine and the bridge it uses must still exist.
+        ctx.shutdownOverlay();
+        ctx.shutdown();
+        return 1;
+    }
+
+    if (!ctx.overlay() || !ctx.overlay()->isInitialized())
+    {
+        qCritical() << "consumer: QML overlay failed to initialize";
+        ctx.shutdownOverlay();
         ctx.shutdown();
         return 1;
     }
 
     // Unbuffered and before the frame loop: Qt's own logging is block-buffered
     // when stderr is redirected, and the smoke run ends on kill-on-timeout
-    // (§13 scratch-harness note).
+    // (§13 scratch-harness note). The second marker is a real readiness check:
+    // a window can map even when the QML file failed to load.
     fprintf(stderr, "consumer: window mapped %dx%d\n", ctx.getRenderWindow()->getWidth(),
             ctx.getRenderWindow()->getHeight());
+    fprintf(stderr, "consumer: overlay ready\n");
     fflush(stderr);
 
     ctx.startRenderLoop();

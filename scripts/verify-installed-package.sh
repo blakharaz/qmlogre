@@ -12,6 +12,9 @@ cmake -S "$here" -B "$here/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$here/build" --parallel
 cmake --install "$here/build" --prefix "$prefix"
 
+# A stale cache can keep OgreQml_DIR from an earlier prefix, making a later run
+# test the old install instead of the one just built here.
+rm -rf "$here/examples/consumer/build"
 cmake -S "$here/examples/consumer" -B "$here/examples/consumer/build" -G Ninja \
       -DCMAKE_PREFIX_PATH="$prefix"
 cmake --build "$here/examples/consumer/build" --parallel
@@ -31,6 +34,11 @@ if [ "$status" -ne 0 ] && [ "$status" -ne 124 ] && [ "$status" -ne 143 ]; then
 fi
 if ! grep -q "consumer: window mapped" "$log"; then
     echo "consumer never mapped a window - last lines:" >&2
+    tail -20 "$log" >&2
+    exit 1
+fi
+if ! grep -q "consumer: overlay ready" "$log"; then
+    echo "consumer's QML overlay never initialized - last lines:" >&2
     tail -20 "$log" >&2
     exit 1
 fi

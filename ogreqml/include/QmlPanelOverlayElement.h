@@ -58,6 +58,7 @@ public:
     static void installFactory();
 
     explicit QmlPanelOverlayElement(const Ogre::String& name);
+    ~QmlPanelOverlayElement() override;
 
     /// The `target` XML property: name of the QmlRenderTarget to draw.
     void setQmlTarget(std::string_view name)

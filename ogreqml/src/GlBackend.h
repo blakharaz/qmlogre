@@ -18,7 +18,7 @@
 class GlBackend : public QtGlBackend
 {
 public:
-    void activateOgreContext() override;
+    bool activateOgreContext() override;
 
     /// Makes `win`'s Ogre GL context current through this leaf's plugin binding,
     /// without touching any of the backend's own resources. False when the window

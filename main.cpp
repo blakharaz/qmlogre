@@ -124,7 +124,10 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
 
     parser.process(arguments);
 
-    settings.uiScaleMode = parser.value(QStringLiteral("ui-scale"));
+    // Keep the OGREQML_UI_SCALE default when the flag was not given; assigning
+    // parser.value() unconditionally would replace it with an empty string.
+    if (parser.isSet(QStringLiteral("ui-scale")))
+        settings.uiScaleMode = parser.value(QStringLiteral("ui-scale"));
     if (!parser.value(QStringLiteral("renderer")).isEmpty())
         settings.renderer = parser.value(QStringLiteral("renderer"));
     if (!parser.value(QStringLiteral("windowing")).isEmpty())
@@ -198,6 +201,9 @@ template <typename App> int runApp(const AppSettings& settings)
     if (const QString why = checkGlIntegration(context.getRenderWindow()); !why.isEmpty())
     {
         qCritical().noquote() << "GL integration check:" << why;
+        // The panel samples the texture through OverlayManager: take the overlay
+        // down while the engine and the bridges it uses are still alive.
+        context.shutdownOverlay();
         context.shutdown();
         return 1;
     }
@@ -235,14 +241,12 @@ int main(int argc, char** argv)
     if (qEnvironmentVariableIsEmpty("QT_XCB_GL_INTEGRATION"))
         qputenv("QT_XCB_GL_INTEGRATION", "xcb_egl");
 
-    QStringList arguments;
-    for (int i = 0; i < argc; ++i)
-        arguments << QString::fromLocal8Bit(argv[i]);
-
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("OgreQmlProto"));
 
-    const AppSettings settings = settingsFromCommandLine(arguments);
+    // Read the arguments after Qt had its say: -platform xcb and other Qt-owned
+    // options must not be reported as unknown by our own parser.
+    const AppSettings settings = settingsFromCommandLine(app.arguments());
     if (!settings.ok)
         return 1;
 

@@ -2,29 +2,28 @@
 
 #include "QmlPanelMaterial.h"
 
-namespace
+#include <atomic>
+
+QmlOverlayPanel::QmlOverlayPanel()
 {
-
-    /// Names in OverlayManager are global; one component, one set of names.
-    const Ogre::String kOverlayName = "QmlOverlay";
-    const Ogre::String kPanelName = "QmlPanel";
-    const Ogre::String kMaterialName = "QmlOverlayMaterial";
-
-} // namespace
+    // Function-local static: unique per panel, no global mutable state. The
+    // suffix keeps two instances from deleting each other's global resources.
+    static std::atomic<int> nextId{0};
+    const Ogre::String suffix = std::to_string(nextId.fetch_add(1));
+    mOverlayName = "QmlOverlay" + suffix;
+    mPanelName = "QmlPanel" + suffix;
+    mMaterialName = "QmlOverlayMaterial" + suffix;
+}
 
 void QmlOverlayPanel::show(const Ogre::TexturePtr& tex, int winW, int winH)
 {
+    // A repeated show() replaces this instance's own resources, never another
+    // panel's. Call hide() first so no dangling handles survive the replacement.
+    hide();
+
     Ogre::OverlayManager& om = Ogre::OverlayManager::getSingleton();
-
-    // Overlay and element names are global; drop leftovers from a previous call.
-    if (Ogre::Overlay* old = om.getByName(kOverlayName))
-        om.destroy(old);
-    if (om.hasOverlayElement(kPanelName))
-        om.destroyOverlayElement(kPanelName);
-
-    mOverlay = om.create(kOverlayName);
-
-    mPanel = static_cast<Ogre::PanelOverlayElement*>(om.createOverlayElement("Panel", kPanelName));
+    mOverlay = om.create(mOverlayName);
+    mPanel = static_cast<Ogre::PanelOverlayElement*>(om.createOverlayElement("Panel", mPanelName));
 
     // Relative metrics: the panel always covers the whole viewport, whatever its
     // size, so there is no pixel->fraction conversion to keep in sync. Pixel
@@ -35,8 +34,8 @@ void QmlOverlayPanel::show(const Ogre::TexturePtr& tex, int winW, int winH)
     mPanel->setPosition(0, 0);
     mPanel->setDimensions(1.0, 1.0);
 
-    createQmlPanelMaterial(kMaterialName, tex);
-    mPanel->setMaterialName(kMaterialName);
+    createQmlPanelMaterial(mMaterialName, tex);
+    mPanel->setMaterialName(mMaterialName);
 
     mOverlay->add2D(mPanel);
     mOverlay->show();
@@ -59,11 +58,23 @@ void QmlOverlayPanel::resize(const Ogre::TexturePtr& tex, int winW, int winH)
 
 void QmlOverlayPanel::hide()
 {
-    Ogre::OverlayManager& om = Ogre::OverlayManager::getSingleton();
-    if (mOverlay)
-        om.destroy(mOverlay);
-    if (mPanel)
-        om.destroyOverlayElement(mPanel);
+    // Bites' shutdown() may destroy OverlayManager before the application's
+    // destructor reaches us; with nothing left to release, do not touch the
+    // singleton (getSingleton() asserts when it is gone).
+    if (!mOverlay && !mPanel)
+        return;
+
+    if (Ogre::OverlayManager* om = Ogre::OverlayManager::getSingletonPtr())
+    {
+        if (mOverlay)
+            om->destroy(mOverlay);
+        if (mPanel)
+            om->destroyOverlayElement(mPanel);
+    }
     mOverlay = nullptr;
     mPanel = nullptr;
+
+    // The material holds the texture; this panel owns its per-instance name.
+    if (Ogre::MaterialManager* mm = Ogre::MaterialManager::getSingletonPtr())
+        mm->remove(mMaterialName);
 }

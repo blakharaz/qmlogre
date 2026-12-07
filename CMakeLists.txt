@@ -18,6 +18,14 @@ endif()
 # The Ogre install this build uses. The package config file bakes the path in, so a
 # consumer of find_package(OgreQml) does not have to set PKG_CONFIG_PATH itself.
 set(OGRE_PKGCONFIG_DIR "/usr/local/ogre/lib/pkgconfig")
+# Record the directory that actually supplied OGRE.pc, so a consumer installed
+# under a prefix found through PKG_CONFIG_PATH can find it again from the package
+# config (the hard-coded default only covers the standard build image).
+string(REPLACE ":" ";" _ogreqml_pkg_path "$ENV{PKG_CONFIG_PATH}")
+find_file(_ogreqml_ogre_pc OGRE.pc HINTS ${_ogreqml_pkg_path} PATHS ${OGRE_PKGCONFIG_DIR} NO_DEFAULT_PATH)
+if(_ogreqml_ogre_pc)
+    get_filename_component(OGRE_PKGCONFIG_DIR "${_ogreqml_ogre_pc}" DIRECTORY)
+endif()
 set(ENV{PKG_CONFIG_PATH} "${OGRE_PKGCONFIG_DIR}:$ENV{PKG_CONFIG_PATH}")
 
 find_package(PkgConfig REQUIRED)
@@ -71,7 +79,6 @@ add_library(ogreqml ${OGREQML_LINKAGE}
 
 target_include_directories(ogreqml
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/include>
-           $<INSTALL_INTERFACE:include/ogreqml>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/src
 )
 

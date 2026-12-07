@@ -8,13 +8,15 @@
 /// The Ogre side of a QML overlay: a full-screen `PanelOverlayElement` drawing the
 /// texture a `QmlRenderTarget` renders into.
 ///
-/// Names in `OverlayManager` are global, so `show()` drops the instances of a
-/// previous call instead of failing on the duplicate name. The panel samples the
-/// texture through a material, so `hide()` has to run before the overlay goes away
-/// for good (see the note about the sampler in `resize()`).
+/// Names in `OverlayManager` are global, so each instance gets its own suffix at
+/// construction - two panels cannot invalidate each other's overlay/element. A
+/// repeated `show()` on the same instance replaces only that instance's resources.
+/// The panel samples the texture through a material, so `hide()` has to run before
+/// the overlay goes away for good (see the note about the sampler in `resize()`).
 class QmlOverlayPanel
 {
 public:
+    QmlOverlayPanel();
     /// Creates the overlay and panel drawing `tex`, and maps the `winW` x `winH`
     /// region of it. `winW`/`winH` are the overlay's pixel size, not the texture's:
     /// the texture is allocated for the largest size seen so it survives a resize
@@ -40,6 +42,11 @@ public:
     }
 
 private:
+    // Per-instance names (OverlayManager's namespace is global).
+    Ogre::String mOverlayName;
+    Ogre::String mPanelName;
+    Ogre::String mMaterialName;
+
     Ogre::Overlay* mOverlay = nullptr;
     Ogre::PanelOverlayElement* mPanel = nullptr;
 };

@@ -66,9 +66,12 @@ public:
 
     /// Makes the *Ogre* render window's context current. Required before touching
     /// an Ogre texture from application code (`blitFromMemory`), since that context
-    /// is not shared with the Qt-side one. Render systems without a per-thread
-    /// context (Vulkan) have nothing to activate and use the call to release ours.
-    virtual void activateOgreContext() = 0;
+    /// is not shared with the Qt-side one. False means no usable context exists
+    /// (e.g. an unknown render system tried through BackendFallback::Gl) and the
+    /// caller must not allocate, upload or grow a texture. Render systems without
+    /// a per-thread context (Vulkan) have nothing to activate: they release ours
+    /// and report success.
+    virtual bool activateOgreContext() = 0;
 };
 
 /// What to do with a render system the component has no backend for.

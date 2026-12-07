@@ -23,10 +23,10 @@ bool GlBackend::setWindowContextCurrent(Ogre::RenderWindow* win)
     return true;
 }
 
-void GlBackend::activateOgreContext()
+bool GlBackend::activateOgreContext()
 {
     if (!ogreWindow())
-        return;
+        return false;
 
     void* ogreCtx = nullptr;
     try
@@ -45,9 +45,11 @@ void GlBackend::activateOgreContext()
             qWarning() << "GlBackend: the Ogre window exposes no GLCONTEXT, the overlay"
                        << "cannot be updated - the render system does not match the backend";
         }
-        return;
+        return false;
     }
 
-    if (ogreCtx)
-        setCurrentContext(ogreCtx);
+    if (!ogreCtx)
+        return false;
+    setCurrentContext(ogreCtx);
+    return true;
 }
