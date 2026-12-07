@@ -63,11 +63,13 @@ public:
     virtual bool makeCurrent() = 0;
     virtual void doneCurrent() = 0;
 
-    /// Copies the rendered frame out of the render target, always ARGB32, size of
-    /// the last create()/resize(). Null image on failure. GL backends return a VIEW
-    /// on the backend's own buffer - it is valid only until the next readback() or
-    /// resize(), so callers upload immediately. The row order is described by
-    /// readbackIsBottomUp(); readbackInto() is the intended fused entry point.
+    /// Copies the rendered frame out of the render target, always
+    /// ARGB32_Premultiplied (the upload convention the panel material's
+    /// ONE/ONE_MINUS_SRC_ALPHA blend expects), size of the last create()/resize().
+    /// Null image on failure. GL backends return a VIEW on the backend's own
+    /// buffer - it is valid only until the next readback() or resize(), so callers
+    /// upload immediately. The row order is described by readbackIsBottomUp();
+    /// readbackInto() is the intended fused entry point.
     virtual QImage readback() = 0;
 
     /// Makes the *Ogre* render window's context current. Required before touching
@@ -81,10 +83,13 @@ public:
 
     /// Readback and upload in one entry point: writes the last create()/resize()
     /// frame straight into the Ogre texture buffer, into its top-left `w x h`
-    /// region (the texture may be a larger grow-only allocation). The backend owns
-    /// the Ogre-context handover around the write, since it alone knows where the
+    /// region (the texture may be a larger grow-only allocation). What lands is
+    /// premultiplied A8R8G8B8 - the upload convention of the whole seam, matching
+    /// the panel material's ONE/ONE_MINUS_SRC_ALPHA blend. The backend owns the
+    /// Ogre-context handover around the write, since it alone knows where the
     /// pixels may go without an intermediate copy. The default keeps the portable
-    /// baseline for backends without a fused path: `readback()` plus one
+    /// baseline for backends without a fused path: `readback()` (converting to
+    /// premultiplied if the backend returned straight alpha) plus one
     /// `blitFromMemory()` of its image.
     virtual void readbackInto(Ogre::HardwarePixelBuffer& buf);
 

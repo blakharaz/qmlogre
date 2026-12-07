@@ -9,6 +9,9 @@
 #ifndef GL_BGRA
 #define GL_BGRA 0x80E0
 #endif
+#ifndef GL_PACK_ROW_LENGTH
+#define GL_PACK_ROW_LENGTH 0x0D02
+#endif
 
 QtGlBackend::~QtGlBackend()
 {
@@ -159,9 +162,12 @@ QImage QtGlBackend::readback()
 
     // The QImage is a view on our buffer (owned, alive until the next readback -
     // the caller uploads immediately, which is the contract around readback()).
-    // It is bottom-up: QImage's first row is the bottom of the frame.
+    // It is bottom-up: QImage's first row is the bottom of the frame. The
+    // ARGB32_Premultiplied tag matters: these are the scene graph's native
+    // premultiplied bytes, NOT straight-alpha ARGB32 - the panel composites them
+    // with ONE/ONE_MINUS_SRC_ALPHA and the fallback upload converts from here.
     return QImage(reinterpret_cast<const uchar*>(mPixelBuf.constData()), mWidth, mHeight, stride,
-                  QImage::Format_ARGB32);
+                  QImage::Format_ARGB32_Premultiplied);
 }
 
 void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
@@ -175,10 +181,25 @@ void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
         // rectangle in one call, bottom-up order kept.
         gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst);
     }
-    else
+    else if (mCtx->format().renderableType() == QSurfaceFormat::OpenGL)
     {
         // Wider destination rows (the grow-only texture is screen-sized while
-        // the window is smaller): per-row reads honour the pitch.
+        // the window is smaller). glReadPixels is governed by the PACK pixel
+        // store (an earlier experiment that set GL_UNPACK_ROW_LENGTH measured
+        // the wrong half of the state): desktop GL has GL_PACK_ROW_LENGTH since
+        // 1.1, and a local probe measured it honoured on this Mesa 4.6 - one
+        // pitched read equals per-row reads byte for byte.
+        gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        gl->glPixelStorei(GL_PACK_ROW_LENGTH, int(dstRowBytes / 4)); // in pixels
+        gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst);
+        // Back to GL defaults (no query in QOpenGLFunctions; nothing else in
+        // this context sets PACK state - QRhi only uses it for debug captures).
+        gl->glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+        gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    }
+    else
+    {
+        // ES contexts have no GL_PACK_ROW_LENGTH: per-row reads honour the pitch.
         for (int row = 0; row < h; ++row)
             gl->glReadPixels(0, row, w, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst + size_t(row) * dstRowBytes);
     }

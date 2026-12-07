@@ -72,9 +72,9 @@ private:
     bool createFbo(int w, int h);
 
     /// Reads the current FBO rect (bottom-up, readbackIsBottomUp()) into `dst`,
-    /// honouring wider destination rows (`dstRowBytes`) with per-row reads -
-    /// measured: this Mesa ignores GL_UNPACK_ROW_LENGTH (only row 0 lands), so
-    /// there is no single-call shortcut for that case. Must be called with our
+    /// honouring wider destination rows (`dstRowBytes`) via GL_PACK_ROW_LENGTH on
+    /// desktop GL (probe-measured to be honoured on this Mesa) and per-row reads
+    /// on ES contexts, which lack the PACK parameter. Must be called with our
     /// context current; restores the pixel-store state for QRhi, which renders
     /// through this same context.
     void readFboRect(uchar* dst, int w, int h, size_t dstRowBytes);

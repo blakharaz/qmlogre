@@ -21,6 +21,13 @@ void OverlayBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
         return;
     }
 
+    // The upload convention is premultiplied (the panel material blends with
+    // ONE/ONE_MINUS_SRC_ALPHA). A backend that honors the ARGB32_Premultiplied
+    // contract passes through untouched; a straight-alpha one is converted here
+    // so the fallback can never darkening/halo the blend.
+    if (img.format() != QImage::Format_ARGB32_Premultiplied)
+        img = img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+
     const int w = qMin(img.width(), int(buf.getWidth()));
     const int h = qMin(img.height(), int(buf.getHeight()));
     // PixelBox takes a writable uchar* by design (the same type serves blit
