@@ -4,9 +4,18 @@
 
 #include <cmath>
 
-SceneControls::SceneControls(Ogre::SceneNode* headNode, Ogre::Entity* headEntity, QObject* parent)
-    : QObject(parent), mHeadNode(headNode), mHeadEntity(headEntity)
+SceneControls::SceneControls(QObject* parent) : QObject(parent)
 {
+}
+
+void SceneControls::setTarget(Ogre::SceneNode* headNode, Ogre::Entity* headEntity)
+{
+    mHeadNode = headNode;
+    mHeadEntity = headEntity;
+
+    // A control may already have moved the values while the scene did not exist.
+    applyOrientation();
+    applyWireframe();
 }
 
 qreal SceneControls::wrapTo180(qreal degrees)

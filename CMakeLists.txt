@@ -1,10 +1,32 @@
 cmake_minimum_required(VERSION 3.16)
-project(OgreQmlProto LANGUAGES CXX)
+project(OgreQmlProto VERSION 0.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(ENV{PKG_CONFIG_PATH} "/usr/local/ogre/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+# The component builds static by default; the shared form is offered so a consumer
+# can replace it without relinking (same headers, same package config). No visibility
+# macros: the code exports everything, which is what an internal prototype library
+# needs to keep the Ogre/Qt templates usable from both forms.
+option(OGREQML_SHARED "Build the ogreqml component as a shared library" OFF)
+if(OGREQML_SHARED)
+    set(OGREQML_LINKAGE SHARED)
+else()
+    set(OGREQML_LINKAGE STATIC)
+endif()
+
+# The Ogre install this build uses. The package config file bakes the path in, so a
+# consumer of find_package(OgreQml) does not have to set PKG_CONFIG_PATH itself.
+set(OGRE_PKGCONFIG_DIR "/usr/local/ogre/lib/pkgconfig")
+# Record the directory that actually supplied OGRE.pc, so a consumer installed
+# under a prefix found through PKG_CONFIG_PATH can find it again from the package
+# config (the hard-coded default only covers the standard build image).
+string(REPLACE ":" ";" _ogreqml_pkg_path "$ENV{PKG_CONFIG_PATH}")
+find_file(_ogreqml_ogre_pc OGRE.pc HINTS ${_ogreqml_pkg_path} PATHS ${OGRE_PKGCONFIG_DIR} NO_DEFAULT_PATH)
+if(_ogreqml_ogre_pc)
+    get_filename_component(OGRE_PKGCONFIG_DIR "${_ogreqml_ogre_pc}" DIRECTORY)
+endif()
+set(ENV{PKG_CONFIG_PATH} "${OGRE_PKGCONFIG_DIR}:$ENV{PKG_CONFIG_PATH}")
 
 find_package(PkgConfig REQUIRED)
 # IMPORTED_TARGET so the dependency headers are used as SYSTEM includes
@@ -21,37 +43,148 @@ pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11 xext xcb)
 find_package(Qt6 REQUIRED COMPONENTS Gui Core Quick QuickControls2 Qml OpenGL)
 qt_standard_project_setup(REQUIRES 6.8)
 
+# ---------------------------------------------------------------------------
+# ogreqml: the reusable part (PLAN.md §13) - QML overlay render target, the
+# OverlayBackend seam (the public extension point) and the Bites host that wires
+# them into a render loop. The demo application below is its consumer.
+# ---------------------------------------------------------------------------
+add_library(ogreqml ${OGREQML_LINKAGE}
+    ogreqml/include/OverlayBackend.h
+    ogreqml/include/QmlOverlayApplication.h
+    ogreqml/include/QmlOverlayHost.h
+    ogreqml/include/QmlOverlayPanel.h
+    ogreqml/include/QmlPanelOverlayElement.h
+    ogreqml/include/QmlRenderTarget.h
+    ogreqml/src/QmlOverlayApplication.cpp
+    ogreqml/src/QmlOverlayHost.cpp
+    ogreqml/src/QmlOverlayPanel.cpp
+    ogreqml/src/QmlPanelMaterial.cpp
+    ogreqml/src/QmlPanelOverlayElement.cpp
+    ogreqml/src/QmlRenderTarget.cpp
+    ogreqml/src/OverlayBackend.cpp
+    ogreqml/src/QtGlBackend.h
+    ogreqml/src/QtGlBackend.cpp
+    ogreqml/src/GlBackend.h
+    ogreqml/src/GlBackend.cpp
+    ogreqml/src/Gl3PlusBackend.cpp
+    ogreqml/src/GlLegacyBackend.cpp
+    ogreqml/src/GlIntegration.cpp
+    ogreqml/src/OverlayScaling.h
+    ogreqml/src/RendererSelection.h
+    ogreqml/src/VulkanBackend.h
+    ogreqml/src/VulkanBackend.cpp
+    ogreqml/src/XcbSyncAck.h
+    ogreqml/src/XcbSyncAck.cpp
+)
+
+target_include_directories(ogreqml
+    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/include>
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/src
+)
+
+# The Qt targets are exportable (Qt exports them); the pkg-config ones only exist
+# inside this build tree, so they are wrapped in BUILD_INTERFACE and re-attached by
+# OgreQmlConfig.cmake for anyone using the installed package.
+target_link_libraries(ogreqml PUBLIC
+    $<BUILD_INTERFACE:PkgConfig::OGRE>
+    $<BUILD_INTERFACE:PkgConfig::OGRE_BITES>
+    $<BUILD_INTERFACE:PkgConfig::OGRE_BITESQT>
+    # Bites' ApplicationContextBase.h includes OgreRTShaderSystem.h, so anyone
+    # using the Bites host needs it too.
+    $<BUILD_INTERFACE:PkgConfig::OGRE_RTSS>
+    $<BUILD_INTERFACE:PkgConfig::OGRE_OVERLAY>
+    $<BUILD_INTERFACE:PkgConfig::SDL2>
+    $<BUILD_INTERFACE:PkgConfig::X11>
+    Qt6::Gui
+    Qt6::Core
+    Qt6::Quick
+    Qt6::Qml
+    Qt6::OpenGL
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(ogreqml PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# Headless unit tests (issue #3): GPU-independent logic only, run by ctest in
+# every CI build leg; the CI sonar leg configures with OGREQML_COVERAGE=ON and
+# turns the ctest run into Sonar's coverage XML via gcovr.
+# ---------------------------------------------------------------------------
+option(OGREQML_BUILD_TESTS "Build the headless CTest unit tests" ON)
+option(OGREQML_COVERAGE "Instrument the component and tests with gcov (CI coverage leg)" OFF)
+
+if(OGREQML_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # PUBLIC: a static lib archives instrumented objects, and every consumer
+    # link (the demo app, the tests) must therefore resolve the gcov runtime.
+    target_compile_options(ogreqml PUBLIC --coverage)
+    target_link_options(ogreqml PUBLIC --coverage)
+endif()
+
+if(OGREQML_SHARED)
+    set_target_properties(ogreqml PROPERTIES
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR}
+    )
+endif()
+
+if(OGREQML_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+# ---------------------------------------------------------------------------
+# Installing the component as a package: find_package(OgreQml) +
+# target_link_libraries(app PRIVATE OgreQml::ogreqml).
+# ---------------------------------------------------------------------------
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+install(TARGETS ogreqml EXPORT ogreqmlTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ogreqml
+)
+install(DIRECTORY ogreqml/include/
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ogreqml
+    FILES_MATCHING PATTERN "*.h"
+)
+install(EXPORT ogreqmlTargets
+    FILE OgreQmlTargets.cmake
+    NAMESPACE OgreQml::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/OgreQml
+)
+configure_package_config_file(cmake/OgreQmlConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/OgreQml
+)
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/OgreQml
+)
+
+# ---------------------------------------------------------------------------
+# The prototype application: scene + QML UI, built on ogreqml.
+# ---------------------------------------------------------------------------
 qt_add_executable(${PROJECT_NAME}
     main.cpp
     OgreApp.h
     OgreApp.cpp
-    QmlOverlay.h
-    QmlOverlay.cpp
-    OverlayBackend.h
-    OverlayBackend.cpp
-    GlBackend.h
-    GlBackend.cpp
     SceneControls.h
     SceneControls.cpp
-    XcbSyncAck.h
-    XcbSyncAck.cpp
     overlay.qml
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    PkgConfig::OGRE
-    PkgConfig::OGRE_BITES
-    PkgConfig::OGRE_BITESQT
+    ogreqml
     PkgConfig::OGRE_RTSS
-    PkgConfig::OGRE_OVERLAY
-    PkgConfig::SDL2
-    Qt6::Gui
-    Qt6::Core
-    Qt6::Quick
     Qt6::QuickControls2
-    Qt6::Qml
-    Qt6::OpenGL
-    PkgConfig::X11
 )
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

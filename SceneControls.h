@@ -25,7 +25,12 @@ class SceneControls : public QObject
     Q_PROPERTY(bool wireframe READ wireframe WRITE setWireframe NOTIFY wireframeChanged)
 
 public:
-    SceneControls(Ogre::SceneNode* headNode, Ogre::Entity* headEntity, QObject* parent = nullptr);
+    explicit SceneControls(QObject* parent = nullptr);
+
+    /// The node and entity the pose and wireframe state are applied to. The QML
+    /// side can exist before the scene does, so the values set before this call are
+    /// only remembered, and applied here.
+    void setTarget(Ogre::SceneNode* headNode, Ogre::Entity* headEntity);
 
     qreal rotationX() const
     {

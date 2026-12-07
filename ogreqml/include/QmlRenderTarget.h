@@ -17,12 +17,20 @@
 #include <Ogre.h>
 #include <OgreInput.h>
 
-class QmlOverlay : public QObject
+// Field/method counts (S1820/S1448): this class is one overlay's state hub - the
+// fields are the three resource groups (Ogre texture, Qt Quick view, backend) and
+// the methods are mostly their accessors. Splitting to satisfy the metric would
+// scatter the measured teardown and resize order across objects, so the size is
+// kept and deliberately accepted here.
+class QmlRenderTarget : public QObject // NOSONAR
 {
     Q_OBJECT
 public:
-    explicit QmlOverlay(Ogre::RenderWindow* win);
-    ~QmlOverlay() override;
+    /// `fallback` decides what an unknown render system does: by default the overlay
+    /// stays off with a clear message; BackendFallback::Gl assumes the OpenGL backend
+    /// (the only way to try the component on a renderer it has no backend for).
+    explicit QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback = BackendFallback::None);
+    ~QmlRenderTarget() override;
 
     /// Graphics API the chosen backend needs, for the global
     /// QQuickWindow::setGraphicsApi(). Must be applied before initialize() (and
@@ -50,6 +58,23 @@ public:
         return mUiScaleMode;
     }
 
+    /// The size the QML layout was designed for, handed to the QML file as
+    /// `overlayConfig.designWidth/Height`; the "area"/"width"/"height" scale modes
+    /// are all relative to it. Must be set before initialize().
+    void setDesignSize(int w, int h)
+    {
+        mDesignW = w;
+        mDesignH = h;
+    }
+    int designWidth() const
+    {
+        return mDesignW;
+    }
+    int designHeight() const
+    {
+        return mDesignH;
+    }
+
     Ogre::TexturePtr getOgreTexture() const
     {
         return mTexture;
@@ -57,6 +82,17 @@ public:
     bool isInitialized() const
     {
         return mInitialized;
+    }
+
+    /// The overlay's current pixel size - the window size it renders and lays the
+    /// QML out at. Valid after initialize(); follows resize().
+    int width() const
+    {
+        return mWidth;
+    }
+    int height() const
+    {
+        return mHeight;
     }
 
     /// Look up a QML item by its objectName (used to wire controls from C++).
@@ -70,7 +106,10 @@ public:
         mContextObjects[name] = object;
     }
 
-    void activateOgreContext();
+    /// Makes Ogre's context current for texture access. False when the backend
+    /// cannot provide one (e.g. GL fallback on a non-GL render system); callers
+    /// must then skip allocation/upload instead of writing through no context.
+    bool activateOgreContext();
 
     /// True when an interactive Qt Quick control is under this window position.
     /// Used to keep scene-orbiting and UI handling from fighting.
@@ -103,19 +142,20 @@ private:
     /// Grows the Ogre texture only when the window exceeds the current allocation.
     /// Normal resizes never touch the texture, so the panel's sampler is never
     /// rebound - which is what kept the GPU sampling a stale, original-size object.
-    void ensureOgreTexture(int w, int h);
+    /// Grows the persistent texture when needed. False when no Ogre context is
+    /// available and the allocation had to be skipped.
+    bool ensureOgreTexture(int w, int h);
     void destroyOgreTexture();
     void uploadToOgre(const QImage& img) const;
-
-    /// The layout in overlay.qml was designed for this window size; the scale
-    /// modes are all relative to it.
-    static constexpr int kDesignWidth = 1024;
-    static constexpr int kDesignHeight = 768;
 
     /// Validates mUiScaleMode, warning and falling back to "none" if unknown.
     QString normalizedScaleMode() const;
 
     Ogre::RenderWindow* mWindow;
+
+    /// The layout in the QML file was designed for this size; see setDesignSize().
+    int mDesignW = 1024;
+    int mDesignH = 768;
 
     Ogre::TexturePtr mTexture;
     Ogre::String mTexName;

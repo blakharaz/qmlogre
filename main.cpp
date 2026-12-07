@@ -1,268 +1,153 @@
 #include <QCommandLineParser>
 #include <QGuiApplication>
-#include <QQuickWindow>
-#include <QSGRendererInterface>
-#include <QTimer>
-#include <QWindow>
+#include <QString>
 
-#include <OgreApplicationContext.h>
-#include <OgreApplicationContextQt.h>
-#include <OgreOverlaySystem.h>
-#include <OgreRoot.h>
-
-#include <functional>
 #include <memory>
-#include <optional>
-#include <type_traits>
 
 #include "OgreApp.h"
-#include "QmlOverlay.h"
+#include "QmlOverlayApplication.h"
 #include "SceneControls.h"
-#include "XcbSyncAck.h"
 
-class QmlInputForwarder : public OgreBites::InputListener
-{
-public:
-    explicit QmlInputForwarder(QmlOverlay* overlay) : mOverlay(overlay)
-    {
-    }
-    bool mousePressed(const OgreBites::MouseButtonEvent& evt) override
-    {
-        return mOverlay ? mOverlay->mousePressed(evt) : false;
-    }
-    bool mouseReleased(const OgreBites::MouseButtonEvent& evt) override
-    {
-        return mOverlay ? mOverlay->mouseReleased(evt) : false;
-    }
-    bool mouseMoved(const OgreBites::MouseMotionEvent& evt) override
-    {
-        return mOverlay ? mOverlay->mouseMoved(evt) : false;
-    }
-
-private:
-    QmlOverlay* mOverlay;
-};
-
-/// Initial window size. The QML layout is designed for this size (see
-/// QmlOverlay's kDesignWidth/kDesignHeight). It must not come from the render
-/// system's "Video Mode" default: that differs per system (legacy GL defaults to
-/// 320x200, GL3+ to 1024x768), so the window would change size with --renderer.
-static constexpr uint32_t kInitialWidth = 1024;
-static constexpr uint32_t kInitialHeight = 768;
-
-/// The app-level half of the windowing host, shared by both Bites contexts
-/// (PLAN.md §12): renderer selection, an explicit initial window size, and a
-/// resize hook. Bites itself does not tell applications about geometry changes.
-template <typename Base> class QmlApplicationContextT : public Base
+/// The prototype's application: the ogreqml component plus a demo scene. What is
+/// left here is exactly what the component cannot know: the scene itself, the media
+/// it uses, and the camera orbit.
+template <typename Base> class QmlProtoAppT : public Base
 {
 public:
     using Base::Base;
 
-    void setResizeHandler(std::function<void(int, int)> handler)
+    /// QML reads the pose through this; it exists from createScene() on.
+    SceneControls* controls()
     {
-        mResizeHandler = std::move(handler);
+        return mControls.get();
     }
 
-    /// Renderer to force instead of restoring/saving the Bites config. A name that
-    /// matches no installed render system makes oneTimeConfig() fail, and main()
-    /// then exits - silently keeping the default would hide the typo.
-    void setRenderer(const QString& name)
+    /// The camera orbit, so the host can unhook it at the end.
+    OrbitInput* orbit()
     {
-        mRenderer = name;
+        return mOrbit.get();
     }
 
-    /// True when startup was rejected (bad --renderer value or an unsupported
-    /// render system); main() then exits without touching the window.
-    bool configFailed() const
+    /// Destroys the objects the app registered - after they were unhooked from
+    /// Bites and the QML engine went down, before the context itself unwinds.
+    void dropSceneObjects()
     {
-        return mConfigFailed;
-    }
-
-    /// The native Qt window Bites created for the first render window. Only the Qt
-    /// host has one: with SDL the handle is an SDL_Window*. Bites stores the handle
-    /// opaquely, so the pointer round-trip through reinterpret_cast is the only option.
-    QWindow* nativeWindow() const
-    {
-        static_assert(std::is_base_of_v<OgreBites::ApplicationContextQt, Base>,
-                      "nativeWindow() is only available with --windowing=qt");
-        return this->mWindows.empty() ? nullptr : reinterpret_cast<QWindow*>(this->mWindows[0].native); // NOSONAR
-    }
-
-    /// The app owns its initial window size (the QML design size); see
-    /// kInitialWidth. Bites would otherwise use the render system's "Video Mode".
-    /// The using-declaration keeps the host's other createWindow overloads
-    /// visible - declaring this one would otherwise hide them by name.
-    using Base::createWindow;
-    OgreBites::NativeWindowPair createWindow(const Ogre::String& name, uint32_t w = 0, uint32_t h = 0,
-                                             Ogre::NameValuePairList miscParams = Ogre::NameValuePairList()) override
-    {
-        if (w == 0 && h == 0)
-        {
-            w = kInitialWidth;
-            h = kInitialHeight;
-        }
-        return Base::createWindow(name, w, h, std::move(miscParams));
-    }
-
-    void windowResized(Ogre::RenderWindow* win) override
-    {
-        Base::windowResized(win);
-        if (mResizeHandler && win)
-            mResizeHandler(int(win->getWidth()), int(win->getHeight()));
-    }
-
-    /// Feed OS window events (input, resize, close) into the app. The Qt host
-    /// gets them from the Qt event loop; the SDL host has to be pumped.
-    void pumpWindowEvents()
-    {
-        if constexpr (!std::is_base_of_v<OgreBites::ApplicationContextQt, Base>)
-            this->pollEvents();
+        mOrbit.reset();
+        mControls.reset();
     }
 
 protected:
-    /// Reports that --renderer= matched nothing; lists the substring candidates
-    /// when there were any, else the full set of installed render systems.
-    void reportUnmatchedRenderer()
+    /// Component hook: the window, the render system and the resource groups all
+    /// exist here, and it runs before the QML overlay is created, so the bridge
+    /// exposed to QML can be built from the scene.
+    void createScene() override
     {
-        if (mMatches.isEmpty())
-            for (const Ogre::RenderSystem* avail : this->mRoot->getAvailableRenderers())
-                mMatches << QString::fromStdString(avail->getName());
+        mScene = setupScene(this->getRoot(), this->getRenderWindow());
 
-        qCritical().noquote() << "Unknown renderer" << mRenderer
-                              << (mMatches.isEmpty() ? QStringLiteral(".")
-                                                     : QStringLiteral(": no render system matched."));
-        for (const QString& candidate : mMatches)
-            qCritical().noquote() << "   " << candidate;
+        // Bites registers its OverlaySystem on its internal dummy scene only, so
+        // every scene manager that should draw the overlay has to be attached.
+        this->attachSceneManager(mScene.smgr);
+
+        mControls = std::make_unique<SceneControls>();
+        mControls->setTarget(mScene.headNode, mScene.headEntity);
+        this->addContextObject(QStringLiteral("sceneControls"), mControls.get());
+
+        mOrbit = std::make_unique<OrbitInput>();
+        // Drag and sliders drive the same angles, so the orbit writes through the
+        // same bridge QML uses.
+        mOrbit->setRotateHandler([this](float pitch, float yaw) { mControls->rotateBy(pitch, yaw); });
+        this->addInputListener(mOrbit.get());
     }
 
-    /// Replaces Bites' restoreConfig()/config-dialog pair when a renderer was
-    /// requested; the pair stays in charge otherwise.
-    bool oneTimeConfig() override
+    /// Media scoping: only what setupScene() uses, not the whole installed media
+    /// tree (see declareSceneResources for why).
+    void locateResources() override
     {
-        if (mRenderer.isEmpty())
-        {
-            if (!Base::oneTimeConfig())
-                return false;
-        }
-        else
-        {
-            Ogre::RenderSystem* rs = findRenderSystem(mRenderer, mMatches);
-            if (!rs)
-            {
-                reportUnmatchedRenderer();
-                mConfigFailed = true;
-                return false;
-            }
-
-            this->mRoot->setRenderSystem(rs);
-        }
-
-        // Refuse a render system the overlay is known not to work with *before*
-        // setup() tries to create a window with it, so the failure is a clear
-        // message instead of an Ogre exception or a half-initialised window.
-        if (const Ogre::RenderSystem* rs = this->mRoot->getRenderSystem();
-            rs && !overlayUnsupportedReason(*rs).isEmpty())
-        {
-            qCritical().noquote() << "Render system" << QString::fromStdString(rs->getName())
-                                  << "is not supported:" << overlayUnsupportedReason(*rs);
-            mConfigFailed = true;
-            return false;
-        }
-        return true;
+        declareSceneResources(Base::getDefaultMediaDir());
     }
-
-    /// Exact name first, then a case-insensitive substring, so short but unique
-    /// fragments of the Ogre names work (`--renderer=3+`, `--renderer=gl3plus`,
-    /// `--renderer=es 2`). A fragment that matches several systems is *not*
-    /// resolved: `matches` collects the candidates and the caller reports them.
-    Ogre::RenderSystem* findRenderSystem(const QString& requested, QStringList& matches) const
+    void loadResources() override
     {
-        const QString lower = requested.toLower();
-        Ogre::RenderSystem* partial = nullptr;
-        int partialCount = 0;
-
-        // getAvailableRenderers() hands out the Root-owned RenderSystem*s; we
-        // only forward them, so no const-casting is involved.
-        for (Ogre::RenderSystem* rs : this->mRoot->getAvailableRenderers())
-        {
-            const QString name = QString::fromStdString(rs->getName());
-            if (name == requested)
-                return rs;
-            if (name.toLower().contains(lower))
-            {
-                matches << name;
-                partial = rs;
-                ++partialCount;
-            }
-        }
-
-        if (partialCount == 1)
-            return partial;
-        matches.clear();
-        return nullptr;
+        loadSceneResources(Base::getDefaultMediaDir());
     }
 
 private:
-    std::function<void(int, int)> mResizeHandler;
-    QString mRenderer;
-    QStringList mMatches;
-    bool mConfigFailed = false;
+    Scene mScene;
+    std::unique_ptr<SceneControls> mControls;
+    std::unique_ptr<OrbitInput> mOrbit;
 };
 
-/// Bites' two desktop hosts. Both run the same app; only event pumping and the
-/// X11-specific workaround differ.
-using QmlApplicationContext = QmlApplicationContextT<OgreBites::ApplicationContextQt>;
-using QmlApplicationContextSdl = QmlApplicationContextT<OgreBites::ApplicationContextSDL>;
+using QmlProtoApp = QmlProtoAppT<QmlOverlayApplication>;
+using QmlProtoAppSdl = QmlProtoAppT<QmlOverlayApplicationSdl>;
 
 /// Command line / environment configuration read before Ogre comes up, so that
 /// --help and a bad --renderer/--windowing value never start the engine.
 struct AppSettings
 {
-    /// Overlay scaling rule: --ui-scale=none|area|width|height. QmlOverlay validates it.
+    /// Overlay scaling rule: --ui-scale=none|area|width|height (the component validates it).
     QString uiScaleMode;
-    /// Render system name to force instead of the Bites config file (--renderer=).
+    /// Render system to force instead of ogre.cfg: --renderer / OGREQML_RENDERER.
     QString renderer;
-    /// Window host: "qt" (Bites' QWindow) or "sdl" (SDL2 window).
-    QString windowing;
+    /// Window host: "qt" or "sdl" (--windowing / OGREQML_WINDOWING).
+    QString windowing = QStringLiteral("qt");
+    /// False when the arguments were rejected (or --help was asked for).
+    bool ok = true;
 };
 
-static AppSettings settingsFromCommandLine(const QCoreApplication& app)
+/// Parses the command line over the `OGREQML_*` environment defaults. Returns with
+/// `ok` false for an unknown --windowing; --help is handled by the parser itself,
+/// which ends the process before Ogre is loaded.
+static AppSettings settingsFromCommandLine(const QStringList& arguments)
 {
-    QCommandLineParser parser;
-    parser.setApplicationDescription("Ogre3D 14 + Qt Quick overlay prototype");
-    parser.addHelpOption();
-
-    QCommandLineOption scaleOption(QStringLiteral("ui-scale"),
-                                   QStringLiteral("How the overlay UI scales with the window: "
-                                                  "none|area|width|height (default: none).\n"
-                                                  "Can also be set with OGREQML_UI_SCALE."),
-                                   QStringLiteral("mode"));
-    parser.addOption(scaleOption);
-
-    QCommandLineOption rendererOption(QStringLiteral("renderer"),
-                                      QStringLiteral("Render system to use: exact Ogre name, or a fragment that "
-                                                     "matches exactly one (\"3+\", \"gl3plus\"). Default: whatever "
-                                                     "ogre.cfg remembers.\n"
-                                                     "Can also be set with OGREQML_RENDERER."),
-                                      QStringLiteral("name"));
-    parser.addOption(rendererOption);
-
-    QCommandLineOption windowingOption(QStringLiteral("windowing"),
-                                       QStringLiteral("Window host: qt (Bites' Qt window) or sdl (SDL2 window).\n"
-                                                      "Can also be set with OGREQML_WINDOWING."),
-                                       QStringLiteral("backend"));
-    parser.addOption(windowingOption);
-
-    parser.process(app);
-
     AppSettings settings;
-    settings.uiScaleMode =
-        parser.isSet(scaleOption) ? parser.value(scaleOption) : qEnvironmentVariable("OGREQML_UI_SCALE", "none");
-    settings.renderer =
-        parser.isSet(rendererOption) ? parser.value(rendererOption) : qEnvironmentVariable("OGREQML_RENDERER");
-    settings.windowing =
-        parser.isSet(windowingOption) ? parser.value(windowingOption) : qEnvironmentVariable("OGREQML_WINDOWING", "qt");
+    settings.uiScaleMode = qEnvironmentVariable("OGREQML_UI_SCALE");
+    settings.renderer = qEnvironmentVariable("OGREQML_RENDERER");
+    settings.windowing = qEnvironmentVariable("OGREQML_WINDOWING", settings.windowing);
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(
+        "Ogre 3D + Qt Quick (QML) overlay prototype.\n"
+        "Drag the head with the left mouse button; the QML panel on top takes its own clicks.");
+    parser.addHelpOption();
+    parser.addOption({{QStringLiteral("u"), QStringLiteral("ui-scale")},
+                      "Overlay scaling: none (reflow, fixed text), area, width, height. "
+                      "Can also be set with OGREQML_UI_SCALE.",
+                      QStringLiteral("mode")});
+    parser.addOption({{QStringLiteral("r"), QStringLiteral("renderer")},
+                      "Render system name or fragment, for example vulkan, 3+, es 2, Direct3D9 "
+                      "Rendering Subsystem. Overrides what ogre.cfg remembers. "
+                      "Can also be set with OGREQML_RENDERER.",
+                      QStringLiteral("name")});
+    parser.addOption({{QStringLiteral("w"), QStringLiteral("windowing")},
+                      "Window host: qt (Bites' Qt host) or sdl. "
+                      "Can also be set with OGREQML_WINDOWING.",
+                      QStringLiteral("host")});
+
+    parser.process(arguments);
+
+    // Keep the OGREQML_UI_SCALE default when the flag was not given; assigning
+    // parser.value() unconditionally would replace it with an empty string.
+    if (parser.isSet(QStringLiteral("ui-scale")))
+        settings.uiScaleMode = parser.value(QStringLiteral("ui-scale"));
+    if (!parser.value(QStringLiteral("renderer")).isEmpty())
+        settings.renderer = parser.value(QStringLiteral("renderer"));
+    if (!parser.value(QStringLiteral("windowing")).isEmpty())
+        settings.windowing = parser.value(QStringLiteral("windowing"));
+
+    if (settings.windowing != QStringLiteral("qt") && settings.windowing != QStringLiteral("sdl"))
+    {
+        qCritical().noquote() << "Unknown windowing host" << settings.windowing << R"(- expected "qt" or "sdl".)";
+        settings.ok = false;
+        return settings;
+    }
     return settings;
+}
+
+/// True when Qt is running on X11. This Ogre build's windowing plugins only know
+/// X11 (PLAN.md §12): Wayland surfaces, eglfs and linuxfb cannot hand over a display
+/// Bites' Qt path understands, so the Qt host requires the xcb plugin.
+static bool qtXcbPlatform()
+{
+    return QGuiApplication::platformName() == QLatin1String("xcb");
 }
 
 /// Environment settings that cannot work with this Ogre build whatever the windowing host:
@@ -291,41 +176,90 @@ static bool glEnvironmentUsable()
     return true;
 }
 
-/// Everything after the windowing host has been chosen. Template on the context
-/// so both Bites hosts share one code path; the `if constexpr` blocks are the
-/// only places where they differ.
-template <typename Context> static int runApp(Context& ctx, const AppSettings& settings, QGuiApplication& app)
+/// Starts the app, creates its window and scene, then drives the QML + Ogre frame
+/// loop on the Qt event loop. One implementation for both hosts: they share the
+/// Bites interface and only differ in how the native window is reached.
+template <typename App> int runApp(const AppSettings& settings)
 {
-    constexpr bool kQtWindow = std::is_base_of_v<OgreBites::ApplicationContextQt, Context>;
-
     if (!glEnvironmentUsable())
         return 1;
 
-    if constexpr (kQtWindow)
-    {
-        // With the Qt host, Bites hands Ogre the handle of the QWindow it created,
-        // so that window has to come from a windowing system Ogre can open a
-        // display on. This Ogre build's GL plugins only know X11 (PLAN.md §12):
-        // - Wayland: Bites' Qt window is a Wayland surface, which the X11-only
-        //   windowing cannot use - and the EGL/Wayland support in this build
-        //   segfaults inside Mesa as soon as it opens the display.
-        // - eglfs/linuxfb/vkkhrdisplay: no windowing system to share, and Bites'
-        //   Qt path does not hand over a native display at all.
-        // The other hosts are not usable either (no window to see), but xcb is the
-        // one that is actually exercised here, so that is what we require.
-        if (QGuiApplication::platformName() != QLatin1String("xcb"))
-        {
-            qCritical().noquote() << "Qt platform plugin" << QGuiApplication::platformName()
-                                  << "is not supported with --windowing=qt: this Ogre build only has X11"
-                                  << "windowing. Use QT_QPA_PLATFORM=xcb (see run.sh); --windowing=sdl only"
-                                  << "helps where an X11 display exists (SDL opens its own X11 window).";
-            return 1;
-        }
+    App context(Ogre::String("OgreQmlProto"));
 
-        ctx.useQtEventLoop(true);
-    }
-    else
+    // The overlay's QML lives in a Qt resource, compiled in by qt_add_resources.
+    context.setQmlSource(QStringLiteral(":/overlay.qml"));
+    context.setUiScaleMode(settings.uiScaleMode);
+    context.setRenderer(settings.renderer);
+
+    context.initApp();
+    if (context.configFailed())
+        return 1;
+
+    // Fail early with the reason when the platform's GL integration cannot pair the
+    // Qt and Ogre contexts - otherwise the overlay just goes dead mid-run, which is
+    // how this misconfiguration looked before run.sh existed (PLAN.md).
+    if (const QString why = checkGlIntegration(context.getRenderWindow()); !why.isEmpty())
     {
+        qCritical().noquote() << "GL integration check:" << why;
+        // The panel samples the texture through OverlayManager: take the overlay
+        // down while the engine and the bridges it uses are still alive.
+        context.shutdownOverlay();
+        context.shutdown();
+        return 1;
+    }
+
+    // Orbit uses the scene the app built in createScene(). Its hit test skips the
+    // drag when an interactive QML control is under the cursor.
+    context.orbit()->setUiHitTest([&context](float x, float y) { return context.wantsMouse(x, y); });
+
+    context.startRenderLoop();
+    QGuiApplication::exec();
+
+    // The controls bridge is exposed to QML: take the overlay (and with it the QML
+    // engine) down while both are still alive, then the objects the app registered
+    // itself.
+    context.shutdownOverlay();
+    context.removeWindowInputListener(context.orbit());
+    context.dropSceneObjects();
+
+    // Bites' closeApp() additionally calls Root::saveConfig(), which would write the
+    // render system of *this* run into ogre.cfg - so a single --renderer=vulkan run
+    // would silently change the default of every later one. shutdown() is the same
+    // teardown without the save; the Root object stays for the process to reclaim.
+    context.shutdown();
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    // Qt picks its xcb GL integration when the platform plugin starts, so the default has
+    // to be in place before QGuiApplication: this Ogre build renders through EGL and a
+    // Qt context from another integration cannot pair with it - the overlay then fails to
+    // initialize while the render loop keeps running (PLAN.md §12). run.sh exports the
+    // same value; this is what a direct launch gets when the variable is unset, and
+    // glEnvironmentUsable() refuses an explicit different value.
+    if (qEnvironmentVariableIsEmpty("QT_XCB_GL_INTEGRATION"))
+        qputenv("QT_XCB_GL_INTEGRATION", "xcb_egl");
+
+    QGuiApplication app(argc, argv);
+    QGuiApplication::setApplicationName(QStringLiteral("OgreQmlProto"));
+
+    // Read the arguments after Qt had its say: -platform xcb and other Qt-owned
+    // options must not be reported as unknown by our own parser.
+    const AppSettings settings = settingsFromCommandLine(QGuiApplication::arguments());
+    if (!settings.ok)
+        return 1;
+
+    if (settings.windowing == QStringLiteral("sdl"))
+    {
+        // SDL makes its own window and pumps its own events, so this host also
+        // covers desktops Ogre cannot open a display on (see the guards below).
+        // SDL2 would pick Wayland on a Wayland session, but this Ogre build's GL
+        // plugins only have X11 windowing and Bites' SDL path only forwards an X11
+        // window handle (PLAN.md §12), so stay on X11 unless the user picked a driver.
+        if (qEnvironmentVariableIsEmpty("SDL_VIDEODRIVER"))
+            qputenv("SDL_VIDEODRIVER", "x11");
+
         // The SDL host brings its own window, so Bites never hands Ogre a Qt window -
         // but Qt's GL and that window still have to sit on one display, and this Ogre
         // build's windowing is X11-only (PLAN.md §12). The cases below used to die
@@ -359,170 +293,17 @@ template <typename Context> static int runApp(Context& ctx, const AppSettings& s
                                   << "Use QT_QPA_PLATFORM=xcb, or --windowing=qt on an X11 display.";
             return 1;
         }
+
+        return runApp<QmlProtoAppSdl>(settings);
     }
 
-    if (!settings.renderer.isEmpty())
-        ctx.setRenderer(settings.renderer);
-    ctx.initApp();
-    if (ctx.configFailed())
-        return 1;
-
-    auto* win = ctx.getRenderWindow();
-    auto* root = ctx.getRoot();
-
-    // What we asked for, and what Ogre actually ended up with - the overlay backend
-    // is chosen from the latter, so it is worth having in the log.
-    if (!settings.renderer.isEmpty())
-        qInfo().noquote() << "Requested renderer" << settings.renderer;
-    qInfo().noquote() << "Using render system" << QString::fromStdString(root->getRenderSystem()->getName()) << "with"
-                      << (kQtWindow ? "Qt" : "SDL") << "windowing";
-
-    auto scene = setupScene(root, win);
-
-    // Single owner of the head pose / wireframe state, shared by the QML
-    // controls and the mouse orbit.
-    SceneControls controls(scene.headNode, scene.headEntity);
-
-    // Bites only registers its OverlaySystem on the internal dummy scene.
-    // Our own scene manager needs the render-queue listener for overlays.
-    scene.smgr->addRenderQueueListener(ctx.getOverlaySystem());
-
-    // Owned here, used by the resize handler, the hit test, the input
-    // forwarder and the frame timer - all of which only need a raw pointer.
-    auto qmlOverlay = std::make_unique<QmlOverlay>(win);
-    // The Qt Quick scene graph must use the same graphics API as the render system
-    // Ogre actually ended up with (the overlay picks its backend from it). This is
-    // a global setting and it has to be applied before any QQuickWindow exists,
-    // i.e. before initialize() creates one.
-    QQuickWindow::setGraphicsApi(qmlOverlay->graphicsApi());
-
-    qmlOverlay->setUiScaleMode(settings.uiScaleMode);
-    qmlOverlay->setContextObject("sceneControls", &controls);
-    if (!qmlOverlay->initialize("overlay.qml"))
+    if (!qtXcbPlatform())
     {
-        qWarning() << "Failed to initialize QML overlay, continuing without it";
-    }
-    QmlOverlay* overlay = qmlOverlay.get();
-
-    QmlOverlayStage stage;
-    if (overlay->isInitialized())
-    {
-        stage = setupQmlOverlay(overlay->getOgreTexture());
-    }
-
-    ctx.setResizeHandler(
-        [overlay, stage](int w, int h)
-        {
-            if (overlay->isInitialized())
-            {
-                overlay->resize(w, h);
-                resizeQmlOverlay(stage, overlay->getOgreTexture(), w, h);
-            }
-        });
-
-    OrbitInput input;
-    input.setUiHitTest([overlay](float x, float y) { return overlay->wantsMouse(x, y); });
-    input.setRotateHandler([&controls](float pitch, float yaw) { controls.rotateBy(pitch, yaw); });
-    ctx.addInputListener(&input);
-
-    QmlInputForwarder qmlInput(overlay);
-    ctx.addInputListener(&qmlInput);
-
-    // Answer KWin's _NET_WM_SYNC_REQUEST if the Qt host is in play: Qt only drives
-    // the window's XSync counter from the QWidget paint path, which a bare QWindow
-    // does not have (see PLAN.md §14 - the first drag-resize stall is still
-    // unresolved). optional (not a local in the block): the installed filter must
-    // outlive the event loop and still be destroyed before `app` is.
-    std::optional<XcbSyncAck> syncAck;
-    if constexpr (kQtWindow)
-    {
-        syncAck.emplace(static_cast<unsigned>(ctx.nativeWindow()->winId()));
-        app.installNativeEventFilter(&*syncAck);
-    }
-
-    QTimer renderTimer;
-    QObject::connect(&renderTimer, &QTimer::timeout,
-                     [overlay, root, &ctx]
-                     {
-                         // SDL has no Qt event loop feeding it, so its input, resize and close
-                         // events have to be pumped here; the Qt host's pump is a no-op.
-                         ctx.pumpWindowEvents();
-
-                         // A quit request that Bites understands (SDL_QUIT, Qt's QEvent::Quit,
-                         // its config dialog buttons) ends up as Root::queueEndRendering(). We
-                         // drive frames from this timer instead of Root::startRendering(), so
-                         // nothing else looks at that flag.
-                         if (root->endRenderingQueued())
-                         {
-                             qInfo() << "Render loop ended by a quit request, quitting";
-                             QCoreApplication::quit();
-                             return;
-                         }
-
-                         overlay->renderIfDirty();
-
-                         overlay->activateOgreContext();
-                         if (!root->renderOneFrame())
-                         {
-                             // Ogre says the render system is gone (window destroyed, context
-                             // lost, ...). Calling it again would only walk a half-dead engine,
-                             // so end the loop instead of spinning on it.
-                             qWarning() << "Ogre render system shut down, quitting";
-                             QCoreApplication::quit();
-                         }
-                     });
-    renderTimer.start(16);
-
-    const int status = QGuiApplication::exec();
-
-    // Ordered teardown. The resize handler lives in ctx, which is destroyed after
-    // these locals, so it can still fire while the overlay is already gone:
-    // unregister first, then destroy the overlay.
-    renderTimer.stop();
-    ctx.setResizeHandler(nullptr);
-    qmlOverlay.reset();
-
-    return status;
-}
-
-int main(int argc, char* argv[])
-{
-    // Qt picks its xcb GL integration when the platform plugin starts, so the default has
-    // to be in place before QGuiApplication: this Ogre build renders through EGL and a
-    // Qt context from another integration cannot pair with it - the overlay then fails to
-    // initialize while the render loop keeps running (PLAN.md §12). run.sh exports the
-    // same value; this is what a direct launch gets when the variable is unset, and
-    // glEnvironmentUsable() refuses an explicit different value.
-    if (qEnvironmentVariableIsEmpty("QT_XCB_GL_INTEGRATION"))
-        qputenv("QT_XCB_GL_INTEGRATION", "xcb_egl");
-
-    QGuiApplication app(argc, argv);
-
-    // Read the configuration before Ogre comes up, so --help does not start the engine.
-    const AppSettings settings = settingsFromCommandLine(app);
-
-    const QString windowing = settings.windowing.trimmed().toLower();
-    if (windowing != QLatin1String("qt") && windowing != QLatin1String("sdl"))
-    {
-        qCritical().noquote() << "Unknown windowing backend" << settings.windowing << "- use qt or sdl.";
+        qCritical().noquote() << "Qt platform plugin" << QGuiApplication::platformName()
+                              << "is not supported with --windowing=qt: this Ogre build only has X11"
+                              << "windowing. Use QT_QPA_PLATFORM=xcb (see run.sh); --windowing=sdl only"
+                              << "helps where an X11 display exists (SDL opens its own X11 window).";
         return 1;
     }
-
-    if (windowing == QLatin1String("sdl"))
-    {
-        // SDL makes its own window and pumps its own events, so this host also
-        // covers desktops Ogre cannot open a display on (see the platform check in
-        // runApp). SDL2 would pick Wayland on a Wayland session, but this Ogre
-        // build's GL plugins only have X11 windowing and Bites' SDL path only
-        // forwards an X11 window handle (PLAN.md §12), so stay on X11 unless the
-        // user picked a driver.
-        if (qEnvironmentVariableIsEmpty("SDL_VIDEODRIVER"))
-            qputenv("SDL_VIDEODRIVER", "x11");
-
-        QmlApplicationContextSdl ctx("OgreQmlProto");
-        return runApp(ctx, settings, app);
-    }
-
-    QmlApplicationContext ctx("OgreQmlProto");
-    return runApp(ctx, settings, app);
+    return runApp<QmlProtoApp>(settings);
 }

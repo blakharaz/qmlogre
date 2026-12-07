@@ -13,19 +13,20 @@ namespace Ogre
     class RenderWindow;
 }
 
-/// OpenGL implementation of OverlayBackend, matching Ogre's GL3Plus renderer (and,
-/// to be confirmed in PLAN.md §10, the legacy GL one).
+/// The Qt Quick side of OverlayBackend, shared by every render system that keeps
+/// QML on OpenGL: our own GL context + offscreen surface, a w x h FBO handed to the
+/// scene graph as render target, and the CPU readback of that FBO.
 ///
-/// QML is rendered by Qt into a QOpenGLFramebufferObject whose texture is handed to
-/// the scene graph as the render target; the frame is then read back into a QImage
-/// and uploaded to an Ogre manual texture. Nothing is shared with Ogre's context -
-/// the two only meet through that CPU readback, which is why the Ogre context has
-/// to be made current separately before `blitFromMemory` (see activateOgreContext()).
-class GlBackend final : public OverlayBackend
+/// Nothing here knows about Ogre - the two render systems meet only through the
+/// QImage from readback(), which the caller uploads to an Ogre texture. What differs
+/// per render system is how (or whether) Ogre's own context has to be activated, so
+/// `activateOgreContext()` is left to the subclasses: GlBackend (GL3+/legacy GL) and
+/// VulkanBackend.
+class QtGlBackend : public OverlayBackend
 {
 public:
-    GlBackend() = default;
-    ~GlBackend() override;
+    QtGlBackend() = default;
+    ~QtGlBackend() override;
 
     QSGRendererInterface::GraphicsApi graphicsApi() const override
     {
@@ -42,12 +43,20 @@ public:
     void doneCurrent() override;
 
     QImage readback() override;
-    void activateOgreContext() override;
+
+protected:
+    /// The Ogre window handed to create(); GlBackend's activateOgreContext()
+    /// reaches its GLCONTEXT through this. Members stay private.
+    Ogre::RenderWindow* ogreWindow() const
+    {
+        return mWin;
+    }
 
 private:
     /// (Re)allocates the FBO; must be called with the GL context current.
     bool createFbo(int w, int h);
 
+    /// The Ogre window the overlay is drawn into, kept for activateOgreContext().
     Ogre::RenderWindow* mWin = nullptr;
 
     // Declared context -> surface -> fbo: the implicit member teardown then

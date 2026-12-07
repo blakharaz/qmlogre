@@ -1,4 +1,6 @@
-#include "QmlOverlay.h"
+#include "QmlRenderTarget.h"
+
+#include "OverlayScaling.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -13,7 +15,7 @@
 #include <algorithm>
 #include <format>
 
-QmlOverlay::QmlOverlay(Ogre::RenderWindow* win) : mWindow(win)
+QmlRenderTarget::QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback) : mWindow(win)
 {
     // The render system is already chosen when the overlay is constructed (after
     // ApplicationContext::initApp), so everything driver-specific is picked here.
@@ -21,15 +23,15 @@ QmlOverlay::QmlOverlay(Ogre::RenderWindow* win) : mWindow(win)
     // the overlay exists.
     if (Ogre::Root* root = Ogre::Root::getSingletonPtr())
         if (const Ogre::RenderSystem* rs = root->getRenderSystem())
-            mBackend = createOverlayBackend(*rs);
+            mBackend = createOverlayBackend(*rs, fallback);
 }
 
-QSGRendererInterface::GraphicsApi QmlOverlay::graphicsApi() const
+QSGRendererInterface::GraphicsApi QmlRenderTarget::graphicsApi() const
 {
     return mBackend ? mBackend->graphicsApi() : QSGRendererInterface::OpenGL;
 }
 
-QmlOverlay::~QmlOverlay()
+QmlRenderTarget::~QmlRenderTarget()
 {
     // The scene graph still owns GL handles, so tear it down with its context current.
     if (mBackend)
@@ -50,7 +52,7 @@ QmlOverlay::~QmlOverlay()
     destroyOgreTexture();
 }
 
-void QmlOverlay::destroyOgreTexture()
+void QmlRenderTarget::destroyOgreTexture()
 {
     if (mTexture && Ogre::TextureManager::getSingletonPtr() && !mTexName.empty())
         Ogre::TextureManager::getSingleton().remove(mTexName);
@@ -58,11 +60,11 @@ void QmlOverlay::destroyOgreTexture()
     mTexture.reset();
 }
 
-bool QmlOverlay::createQuickResources()
+bool QmlRenderTarget::createQuickResources()
 {
     if (!mBackend)
     {
-        qCritical() << "QmlOverlay: no graphics backend for this render system";
+        qCritical() << "QmlRenderTarget: no graphics backend for this render system";
         return false;
     }
 
@@ -80,8 +82,8 @@ bool QmlOverlay::createQuickResources()
     // press states, animations, transitions) and sceneChanged after the item
     // tree changed. Reacting to them directly would render several times per
     // event, so they only set the flag that renderIfDirty() consumes.
-    connect(mRenderControl.get(), &QQuickRenderControl::renderRequested, this, &QmlOverlay::markDirty);
-    connect(mRenderControl.get(), &QQuickRenderControl::sceneChanged, this, &QmlOverlay::markDirty);
+    connect(mRenderControl.get(), &QQuickRenderControl::renderRequested, this, &QmlRenderTarget::markDirty);
+    connect(mRenderControl.get(), &QQuickRenderControl::sceneChanged, this, &QmlRenderTarget::markDirty);
 
     // Hand the scene graph our device instead of letting QRhi create a private one.
     mQuickWindow->setGraphicsDevice(mBackend->graphicsDevice());
@@ -99,7 +101,7 @@ bool QmlOverlay::createQuickResources()
     return true;
 }
 
-bool QmlOverlay::createOgreTexture(int w, int h)
+bool QmlRenderTarget::createOgreTexture(int w, int h)
 {
     destroyOgreTexture();
 
@@ -114,39 +116,42 @@ bool QmlOverlay::createOgreTexture(int w, int h)
         qCritical() << "Failed to create Ogre texture for QML overlay";
         return false;
     }
-    // Force the GL texture to exist now, so a later material rebind samples this
-    // object instead of a stale, not-yet-allocated one.
+    // Force the GPU texture to exist now, so a later material rebind samples this
+    // object instead of a stale, not-yet-allocated one. The destination box has to
+    // match the 1x1 source: Vulkan's blitFromMemory rejects a scaling blit, which
+    // the single-argument overload would ask for (GL silently stretched it).
     {
         static Ogre::uint32 blank = 0;
         Ogre::PixelBox box(1, 1, 1, Ogre::PF_A8R8G8B8, &blank);
-        mTexture->getBuffer()->blitFromMemory(box);
+        mTexture->getBuffer()->blitFromMemory(box, Ogre::Box(0, 0, 1, 1));
     }
 
     return true;
 }
 
-void QmlOverlay::ensureOgreTexture(int w, int h)
+bool QmlRenderTarget::ensureOgreTexture(int w, int h)
 {
-    // Fixed/grow-only texture: a smaller or equal window needs no new texture, so
-    // the panel keeps sampling the same GPU object. Only grow when needed.
-    if (mTexture && w <= mTexW && h <= mTexH)
-        return;
+    // Fixed/grow-only texture (planTextureGrow, unit tested in tests/): a
+    // smaller or equal window needs no new texture, so the panel keeps
+    // sampling the same GPU object. Only grow when needed.
+    const TextureGrowPlan plan = planTextureGrow(mTexture ? mTexW : 0, mTexture ? mTexH : 0, w, h);
+    if (!plan.recreate)
+        return true;
 
-    activateOgreContext();
-    createOgreTexture(std::max(w, mTexW), std::max(h, mTexH));
+    if (!activateOgreContext())
+        return false; // no Ogre context: allocating here would write through no context
+    return createOgreTexture(plan.width, plan.height);
 }
 
-QString QmlOverlay::normalizedScaleMode() const
+QString QmlRenderTarget::normalizedScaleMode() const
 {
-    static const QStringList valid = {"none", "area", "width", "height"};
-
-    const QString mode = mUiScaleMode.trimmed().toLower();
-    if (valid.contains(mode))
-        return mode;
-
-    if (!mode.isEmpty())
-        qWarning() << "QmlOverlay: unknown uiScaleMode" << mUiScaleMode << "- using 'none'";
-    return QStringLiteral("none");
+    // The accepted values and the fallback live in normalizeUiScaleMode(), unit
+    // tested in tests/.
+    bool unknown = false;
+    const QString mode = normalizeUiScaleMode(mUiScaleMode, unknown);
+    if (unknown)
+        qWarning() << "QmlRenderTarget: unknown uiScaleMode" << mUiScaleMode << "- using 'none'";
+    return mode;
 }
 
 /// Turns the "where is the QML file" argument into a URL.
@@ -175,7 +180,7 @@ static QUrl qmlUrlFor(const QString& qmlFile)
     return QUrl::fromLocalFile(QCoreApplication::applicationDirPath() + QLatin1Char('/') + qmlFile);
 }
 
-bool QmlOverlay::initialize(const QString& qmlFile)
+bool QmlRenderTarget::initialize(const QString& qmlFile)
 {
     if (mInitialized)
         return true;
@@ -197,8 +202,8 @@ bool QmlOverlay::initialize(const QString& qmlFile)
         mQmlEngine->setIncubationController(mQuickWindow->incubationController());
     mQmlEngine->rootContext()->setContextProperty("overlayConfig", QVariantMap{
                                                                        {"uiScaleMode", normalizedScaleMode()},
-                                                                       {"designWidth", kDesignWidth},
-                                                                       {"designHeight", kDesignHeight},
+                                                                       {"designWidth", mDesignW},
+                                                                       {"designHeight", mDesignH},
                                                                    });
     for (auto it = mContextObjects.cbegin(); it != mContextObjects.cend(); ++it)
         mQmlEngine->rootContext()->setContextProperty(it.key(), it.value());
@@ -240,8 +245,15 @@ bool QmlOverlay::initialize(const QString& qmlFile)
     mBackend->doneCurrent();
 
     // createManual() allocates the GL texture immediately, so Ogre's context
-    // must be current here.
-    activateOgreContext();
+    // must be current here. An untested renderer accepted through the GL fallback
+    // may have no GLCONTEXT at all: fail loudly instead of allocating through it.
+    if (!activateOgreContext())
+    {
+        qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
+                       "the render system does not match the backend";
+        mBackend->doneCurrent();
+        return false;
+    }
 
     // Allocate the blit target once, big enough for any window on this screen.
     // The panel's sampler only ever binds this one texture; a runtime rebind to a
@@ -257,7 +269,7 @@ bool QmlOverlay::initialize(const QString& qmlFile)
     return true;
 }
 
-void QmlOverlay::renderIfDirty()
+void QmlRenderTarget::renderIfDirty()
 {
     if (!mInitialized || !mDirty)
         return;
@@ -271,33 +283,33 @@ void QmlOverlay::renderIfDirty()
     updateOgreTexture();
 }
 
-void QmlOverlay::render()
+void QmlRenderTarget::render()
 {
     if (!mInitialized)
         return;
 
     if (!mBackend->makeCurrent())
     {
-        qWarning() << "QmlOverlay: failed to make QML context current for render";
+        qWarning() << "QmlRenderTarget: failed to make QML context current for render";
         return;
     }
 
     mRenderControl->beginFrame();
     mRenderControl->polishItems();
     if (!mRenderControl->sync())
-        qWarning() << "QmlOverlay: scene graph sync failed";
+        qWarning() << "QmlRenderTarget: scene graph sync failed";
     mRenderControl->render();
     mRenderControl->endFrame();
 }
 
-void QmlOverlay::updateOgreTexture()
+void QmlRenderTarget::updateOgreTexture()
 {
     if (!mInitialized || !mBackend)
         return;
 
     if (!mBackend->makeCurrent())
     {
-        qWarning() << "QmlOverlay: failed to make QML context current for readback";
+        qWarning() << "QmlRenderTarget: failed to make QML context current for readback";
         return;
     }
 
@@ -306,7 +318,7 @@ void QmlOverlay::updateOgreTexture()
     QImage img = mBackend->readback();
     if (img.isNull())
     {
-        qWarning() << "QmlOverlay: QML frame readback failed";
+        qWarning() << "QmlRenderTarget: QML frame readback failed";
         return;
     }
 
@@ -315,11 +327,11 @@ void QmlOverlay::updateOgreTexture()
 
     // blitFromMemory() touches Ogre's GL texture, so Ogre's context must be
     // current. The QML context is not shared with it.
-    activateOgreContext();
-    uploadToOgre(img);
+    if (activateOgreContext())
+        uploadToOgre(img);
 }
 
-void QmlOverlay::uploadToOgre(const QImage& img) const
+void QmlRenderTarget::uploadToOgre(const QImage& img) const
 {
     if (!mTexture)
         return;
@@ -335,53 +347,75 @@ void QmlOverlay::uploadToOgre(const QImage& img) const
     buf->blitFromMemory(srcBox, Ogre::Box(0, 0, w, h));
 }
 
-void QmlOverlay::resize(int w, int h)
+void QmlRenderTarget::resize(int w, int h)
 {
     if (w <= 0 || h <= 0)
         return;
     if (w == mWidth && h == mHeight)
         return;
 
-    mWidth = w;
-    mHeight = h;
     // The render target is about to be recreated (and the QML layout re-laid out),
     // so the next frame must be drawn no matter what the scene graph requested.
     mDirty = true;
 
     if (!mInitialized)
+    {
+        // Nothing to resize yet: these are the dimensions initialize() will use.
+        mWidth = w;
+        mHeight = h;
         return;
+    }
+
+    // Before changing the Qt target, make sure the Ogre side can grow the
+    // texture too: otherwise the new dimensions would be committed while the
+    // panel still maps the old allocation (and a retry at the same size would
+    // then be skipped by the early return above).
+    if (!activateOgreContext())
+    {
+        qWarning() << "QmlRenderTarget: resize skipped, no usable Ogre context";
+        return;
+    }
+
+    // Ogre side first: a manual texture has no public resize, so grow the
+    // persistent texture before touching the Qt target. If that fails there is
+    // nothing to roll back on the Qt side, and a retry at the same size will
+    // grow the texture then. An early growth that succeeds but is followed by a
+    // Qt failure is harmless - the texture is simply larger than needed.
+    if (!ensureOgreTexture(w, h))
+    {
+        qWarning() << "QmlRenderTarget: texture growth failed, keeping the old dimensions";
+        return;
+    }
 
     // QML side: the render target the scene graph draws into has to match the new
     // size. The backend returns the new target with its device still current.
-    if (const QQuickRenderTarget target = mBackend->resize(w, h); target.isNull())
+    const QQuickRenderTarget target = mBackend->resize(w, h);
+    if (target.isNull())
     {
-        qWarning() << "QmlOverlay: resize produced no render target, keeping the old size";
-    }
-    else
-    {
-        // The window still points at the resources the backend just released.
-        mQuickWindow->setRenderTarget(target);
-
-        mQuickWindow->setWidth(w);
-        mQuickWindow->setHeight(h);
-
-        if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject.get()))
-            item->setSize(QSizeF(w, h));
-
-        mBackend->doneCurrent();
+        // width()/height() must keep reporting the last *successful* size: the
+        // existing FBO, Quick window and layout are all still at the old one.
+        qWarning() << "QmlRenderTarget: resize produced no render target, keeping the old size";
+        return;
     }
 
-    // Ogre side: a manual texture has no public resize. Grow the persistent
-    // texture only if the window is bigger than what is allocated; the panel UV
-    // is updated by the caller (see resizeQmlOverlay).
-    activateOgreContext();
-    ensureOgreTexture(w, h);
+    // The window still points at the resources the backend just released.
+    mQuickWindow->setRenderTarget(target);
+    mQuickWindow->setWidth(w);
+    mQuickWindow->setHeight(h);
+
+    if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject.get()))
+        item->setSize(QSizeF(w, h));
+
+    mBackend->doneCurrent();
+
+    // Only now, after both resources are in place, report the new size.
+    mWidth = w;
+    mHeight = h;
 }
 
-void QmlOverlay::activateOgreContext()
+bool QmlRenderTarget::activateOgreContext()
 {
-    if (mBackend)
-        mBackend->activateOgreContext();
+    return mBackend && mBackend->activateOgreContext();
 }
 
 static Qt::MouseButton ogreButtonToQt(int button)
@@ -427,7 +461,7 @@ static bool itemWantsMouse(const QQuickItem* item, const QPointF& point)
     return false;
 }
 
-bool QmlOverlay::wantsMouse(float x, float y) const
+bool QmlRenderTarget::wantsMouse(float x, float y) const
 {
     if (!mInitialized || !mQuickWindow)
         return false;
@@ -451,14 +485,14 @@ static QQuickItem* findItemByName(QQuickItem* item, const QString& objectName)
     return nullptr;
 }
 
-QQuickItem* QmlOverlay::itemByName(const QString& objectName) const
+QQuickItem* QmlRenderTarget::itemByName(const QString& objectName) const
 {
     if (!mQuickWindow || !mQuickWindow->contentItem())
         return nullptr;
     return findItemByName(mQuickWindow->contentItem(), objectName);
 }
 
-bool QmlOverlay::mousePressed(const OgreBites::MouseButtonEvent& evt)
+bool QmlRenderTarget::mousePressed(const OgreBites::MouseButtonEvent& evt)
 {
     if (!mInitialized || !mQuickWindow)
         return false;
@@ -475,7 +509,7 @@ bool QmlOverlay::mousePressed(const OgreBites::MouseButtonEvent& evt)
     return true;
 }
 
-bool QmlOverlay::mouseReleased(const OgreBites::MouseButtonEvent& evt)
+bool QmlRenderTarget::mouseReleased(const OgreBites::MouseButtonEvent& evt)
 {
     if (!mInitialized || !mQuickWindow)
         return false;
@@ -492,7 +526,7 @@ bool QmlOverlay::mouseReleased(const OgreBites::MouseButtonEvent& evt)
     return true;
 }
 
-bool QmlOverlay::mouseMoved(const OgreBites::MouseMotionEvent& evt) const
+bool QmlRenderTarget::mouseMoved(const OgreBites::MouseMotionEvent& evt) const
 {
     if (!mInitialized || !mQuickWindow)
         return false;
@@ -519,7 +553,7 @@ bool QmlOverlay::mouseMoved(const OgreBites::MouseMotionEvent& evt) const
 // Sending synchronously keeps press and release inside the same point
 // lifetime: the button handles the release, fires clicked() and drops its own
 // grab before the platform's bookkeeping can interfere.
-void QmlOverlay::deliverToQuick(QMouseEvent& evt) const
+void QmlRenderTarget::deliverToQuick(QMouseEvent& evt) const
 {
     QCoreApplication::sendEvent(mQuickWindow.get(), &evt);
 }

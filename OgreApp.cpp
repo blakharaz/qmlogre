@@ -1,6 +1,9 @@
 #include "OgreApp.h"
 #include <RTShaderSystem/OgreRTShaderSystem.h>
 
+#include <fstream>
+#include <memory>
+
 Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
 {
     Scene s;
@@ -49,103 +52,49 @@ Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
     return s;
 }
 
-void createOverlayMaterial(const Ogre::String& matName, const Ogre::TexturePtr& tex)
+void declareSceneResources(const Ogre::String& mediaDir)
 {
-    Ogre::MaterialManager& mm = Ogre::MaterialManager::getSingleton();
+    Ogre::ResourceGroupManager& rgm = Ogre::ResourceGroupManager::getSingleton();
 
-    // May be called again (e.g. after re-creating the overlay); rebuild the
-    // existing material in that case instead of failing on a duplicate name.
-    Ogre::MaterialPtr mat = mm.getByName(matName);
-    if (!mat)
-        mat = mm.create(matName, "General");
+    // Ogre's own media: the render systems load their support shaders from Main, the
+    // RTSS its libraries from RTShaderLib. Terrain is skipped, this app has none.
+    rgm.addResourceLocation(mediaDir + "/Main", "FileSystem", Ogre::RGN_INTERNAL);
+    rgm.addResourceLocation(mediaDir + "/RTShaderLib", "FileSystem", Ogre::RGN_INTERNAL);
 
-    mat->removeAllTechniques();
-    Ogre::Pass* pass = mat->createTechnique()->createPass();
-    pass->setLightingEnabled(false);
-    pass->setDepthCheckEnabled(false);
-    pass->setDepthWriteEnabled(false);
-    pass->setSceneBlending(Ogre::SBT_TRANSPARENT_ALPHA);
+    // What setupScene() draws: ogrehead.mesh, and the textures of the one material
+    // script it needs (GreenSkin.jpg, spheremap.png, tusk.jpg).
+    rgm.addResourceLocation(mediaDir + "/models", "FileSystem", Ogre::RGN_DEFAULT);
+    rgm.addResourceLocation(mediaDir + "/materials/textures", "FileSystem", Ogre::RGN_DEFAULT);
 
-    Ogre::TextureUnitState* tu = pass->createTextureUnitState();
-    tu->setTexture(tex);
-    tu->setTextureAddressingMode(Ogre::TextureUnitState::TAM_CLAMP);
+    // materials/scripts is deliberately *not* a location: a group that contains it
+    // is parsed file by file, and the installed tree is full of sample materials
+    // that reference media (and shader features) this app does not have. The
+    // Vulkan render system reported 29 ScriptCompiler errors and 5 GLSLang
+    // failures from them alone; the one script we want is loaded explicitly below.
 }
 
-QmlOverlayStage setupQmlOverlay(const Ogre::TexturePtr& tex)
+void loadSceneResources(const Ogre::String& mediaDir)
 {
-    Ogre::OverlayManager& om = Ogre::OverlayManager::getSingleton();
+    const Ogre::String script = mediaDir + "/materials/scripts/Ogre.material";
 
-    // Overlay and element names are global; drop leftovers from a previous call.
-    if (Ogre::Overlay* old = om.getByName("QmlOverlay"))
-        om.destroy(old);
-    if (om.hasOverlayElement("QmlPanel"))
-        om.destroyOverlayElement("QmlPanel");
-
-    QmlOverlayStage stage;
-    stage.overlay = om.create("QmlOverlay");
-
-    stage.panel = static_cast<Ogre::PanelOverlayElement*>(om.createOverlayElement("Panel", "QmlPanel"));
-
-    // Relative metrics: the panel always covers the whole viewport, whatever its
-    // size, so there is no pixel->fraction conversion to keep in sync. Pixel
-    // metrics also follow the viewport (measured: a 100x50 pixel element stays
-    // 100x50 at every window size), but for a full-screen blit there is nothing
-    // to convert in the first place.
-    stage.panel->setMetricsMode(Ogre::GMM_RELATIVE);
-    stage.panel->setPosition(0, 0);
-    stage.panel->setDimensions(1.0, 1.0);
-
-    createOverlayMaterial("QmlOverlayMaterial", tex);
-    stage.panel->setMaterialName("QmlOverlayMaterial");
-
-    stage.overlay->add2D(stage.panel);
-    stage.overlay->show();
-
-    return stage;
-}
-
-void resizeQmlOverlay(const QmlOverlayStage& stage, const Ogre::TexturePtr& tex, int winW, int winH)
-{
-    if (!stage.panel || !tex)
-        return;
-
-    // The texture is a fixed allocation that only ever grows; the window-sized
-    // image is blitted into its top-left. Map exactly that sub-region onto the
-    // full relative panel, so a smaller window samples a smaller texel rect and
-    // the blit never stretches the scene (fixed-size text stays pixel-exact).
-    if (tex->getWidth() && tex->getHeight())
+    if (auto file = std::make_unique<std::ifstream>(script); file->is_open())
     {
-        const Ogre::uint32 texW = tex->getWidth();
-        const Ogre::uint32 texH = tex->getHeight();
-        stage.panel->setUV(0.0f, 0.0f, float(winW) / float(texW), float(winH) / float(texH));
+        // Named "Ogre.material" so script errors point at the file, not the path.
+        // freeOnClose=false: this scope's unique_ptr owns the stream, and it
+        // outlives the DataStreamPtr.
+        Ogre::DataStreamPtr stream(
+            std::make_unique<Ogre::FileStreamDataStream>("Ogre.material", file.get(), false).release());
+        Ogre::MaterialManager::getSingleton().parseScript(stream, Ogre::RGN_DEFAULT);
+    }
+    else
+    {
+        // Not fatal: the entity then falls back to untextured passes, and the mesh
+        // lookup reports the same broken media directory if that is the cause.
+        Ogre::LogManager::getSingleton().logError("Media script " + script +
+                                                  " not found - ogrehead.mesh will be untextured");
     }
 
-    // Rebind the material's sampler only when the texture object actually changed
-    // (i.e. the allocation grew). Ordinary resizes keep the same GPU texture, so
-    // the sampler stays valid and cannot latch onto a stale, original-size object.
-    Ogre::MaterialPtr mat = stage.panel->getMaterial();
-    if (mat && mat->getNumTechniques() > 0)
-    {
-        const Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
-        if (pass && pass->getNumTextureUnitStates() > 0)
-        {
-            Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
-            if (tu->_getTexturePtr().get() != tex.get())
-            {
-                tu->setTexture(tex);
-                mat->reload();
-            }
-        }
-    }
-}
-
-void destroyQmlOverlay(const QmlOverlayStage& stage)
-{
-    Ogre::OverlayManager& om = Ogre::OverlayManager::getSingleton();
-    if (stage.overlay)
-        om.destroy(stage.overlay);
-    if (stage.panel)
-        om.destroyOverlayElement(stage.panel);
+    Ogre::ResourceGroupManager::getSingleton().initialiseAllResourceGroups();
 }
 
 bool OrbitInput::mousePressed(const OgreBites::MouseButtonEvent& evt)

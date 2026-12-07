@@ -19,7 +19,7 @@ namespace Ogre
 ///
 /// The cut follows the "Reference: what is API-specific today" list in PLAN.md -
 /// a Qt-side context/device/render-target for the scene graph, a readback of the
-/// rendered frame, and Ogre's own context. Everything else in `QmlOverlay`
+/// rendered frame, and Ogre's own context. Everything else in `QmlRenderTarget`
 /// (QQuickRenderControl, the QML engine, input forwarding, the Ogre manual texture
 /// and the panel UV) is render-system agnostic and stays there.
 ///
@@ -66,14 +66,44 @@ public:
 
     /// Makes the *Ogre* render window's context current. Required before touching
     /// an Ogre texture from application code (`blitFromMemory`), since that context
-    /// is not shared with the Qt-side one.
-    virtual void activateOgreContext() = 0;
+    /// is not shared with the Qt-side one. False means no usable context exists
+    /// (e.g. an unknown render system tried through BackendFallback::Gl) and the
+    /// caller must not allocate, upload or grow a texture. Render systems without
+    /// a per-thread context (Vulkan) have nothing to activate: they release ours
+    /// and report success.
+    virtual bool activateOgreContext() = 0;
+};
+
+/// What to do with a render system the component has no backend for.
+///
+/// The default is deliberately strict: silently drawing the overlay through GL on a
+/// render system the component was never tested with turns a configuration mistake
+/// into a mystery picture (PLAN.md §13: an Experimental-tier mismatch has to fail
+/// loudly, not quietly keep working).
+enum class BackendFallback
+{
+    None, ///< no backend, no overlay: `createOverlayBackend()` returns nullptr
+    Gl,   ///< assume the OpenGL backend and warn
 };
 
 /// Chooses the backend for the render system Ogre actually ended up using
-/// (`RenderSystem::getName()`, i.e. after config restore / dialog). Unknown names
-/// warn and fall back to the GL backend, the only one implemented so far.
-std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem);
+/// (`RenderSystem::getName()`, i.e. after config restore / dialog).
+std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem,
+                                                     BackendFallback fallback = BackendFallback::None);
+
+/// Checks early whether Qt's OpenGL and the Ogre window's GL context can be paired
+/// on this platform — the failure PLAN.md measured without it: Qt's default xcb GL
+/// integration (GLX) cannot make its context current while Ogre's EGL context is,
+/// and that otherwise only surfaces as a dead overlay mid frame loop. Returns an
+/// empty string when the pairing works, otherwise the reason and its fix. Needs a
+/// QGuiApplication to exist; `win` may be null, which checks the Qt side only.
+/// Side effect: with an OpenGL window the probe may leave that window's context
+/// current on the calling thread - harmless before the first frame.
+QString checkGlIntegration(Ogre::RenderWindow* win = nullptr);
+
+/// The render system names `createOverlayBackend()` has a backend for, for the
+/// "no backend for X" message and for whoever adds one.
+QStringList knownOverlayBackends();
 
 /// Empty when the overlay is expected to work with this render system, otherwise a
 /// human-readable reason why it cannot. Currently only the desktop GLES2 case: its

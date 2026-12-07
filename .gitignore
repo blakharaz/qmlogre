@@ -1,6 +1,8 @@
 build
 build-sonar/
 .ccache/
+build-shared
 Ogre.log
 
 .qtcreator/
+build-cov/

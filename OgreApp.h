@@ -4,9 +4,6 @@
 
 #include <Ogre.h>
 #include <OgreInput.h>
-#include <OgreOverlay.h>
-#include <OgreOverlayManager.h>
-#include <OgrePanelOverlayElement.h>
 
 struct Scene
 {
@@ -18,20 +15,15 @@ struct Scene
 
 Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win);
 
-/// The Ogre side of the QML overlay: a full-screen panel drawing the QML texture.
-struct QmlOverlayStage
-{
-    Ogre::Overlay* overlay = nullptr;
-    Ogre::PanelOverlayElement* panel = nullptr;
-};
-
-QmlOverlayStage setupQmlOverlay(const Ogre::TexturePtr& tex);
-
-/// Keeps the panel and its material in sync with a resized QML texture.
-void resizeQmlOverlay(const QmlOverlayStage& stage, const Ogre::TexturePtr& tex, int winW, int winH);
-
-/// Tears the overlay and panel back down (names in OverlayManager are global).
-void destroyQmlOverlay(const QmlOverlayStage& stage);
+/// Declares and loads only the media setupScene() uses, instead of letting Bites
+/// read the installed resources.cfg and pull in the whole Ogre media tree.
+/// `mediaDir` is that tree's root (Bites' getDefaultMediaDir()). Bites' setup()
+/// calls the first after Root::initialise() and the second after the window
+/// exists - that order matters: the script registers materials whose textures are
+/// only findable once the groups are initialised. See the .cpp for why the sample
+/// materials are left out.
+void declareSceneResources(const Ogre::String& mediaDir);
+void loadSceneResources(const Ogre::String& mediaDir);
 
 class OrbitInput : public OgreBites::InputListener
 {

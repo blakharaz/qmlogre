@@ -5,9 +5,11 @@ Ogre texture → `PanelOverlayElement`) but make it correct, stable and resize/i
 Every step ends with a build; runtime checks are done with a short `timeout` run. Any step
 that needs a human visual check stops and asks for verification.
 
-Steps 1-7 (plus 7b and the §14 bug hunt) are the hardening pass — **complete**, with two
-deliberate exceptions left in §14: the first-drag window-resize stall (shelved) and the
-§7 "direct texture sharing instead of readback" stretch (not started, ask first).
+Steps 1-7 (plus 7b and the §14 bug hunt) are the hardening pass — **complete**, with one
+deliberate exception left in §14: the §7 "direct texture sharing instead of readback" stretch
+(not started, ask first). The first-drag window-resize stall is fixed (`XcbSyncAck`) and the
+real drag was confirmed by the user on the step-13 build.
+Step 13 (reuse) is complete apart from its optional `QmlPanelOverlayElement`.
 Steps 8-12 are the portability track:
 supporting other Ogre render systems and other platforms. 8-10 are cheap and done; 11-12 need
 external work (an Ogre rebuild, or an upstream Wayland fix) and are optional *for the
@@ -337,18 +339,63 @@ uses EGL. Consequences observed:
 - [x] Decisions: **GL3+** = required tier (unchanged); **legacy GL** = supported, with the
       caveats above and the note that `GlBackend` reuses the GL3Plus `Ogre::GLContext` header
       (identical class, same export macro) - the component (§13) should give each render system
-      its own backend or a generic context accessor instead of relying on that; **GLES2 on
+      its own backend or a generic context accessor instead of relying on that. **Closed in 13:** the
+      component now has `Gl3PlusBackend`/`GlLegacyBackend`, each binding its own plugin's header -
+      checked first: in 14.5.2 `RenderSystems/GL/OgreGLContext.h` and
+      `RenderSystems/GL3Plus/OgreGLContext.h` (and their prerequisite headers) are byte-identical
+      (`diff` empty), which is why the shared cast worked; **GLES2 on
       desktop** = unsupported, loud startup error; no other render systems are installed, so
       there is nothing else to classify yet.
 
 ### 11. Vulkan render system (optional; needs an Ogre rebuild)
-- Facts: the RS is in the source tree but off (`OGRE_BUILD_RENDERSYSTEM_VULKAN` defaults
-  FALSE, `ogre/CMakeLists.txt:300`; glslang plugin follows it). The SDK is installed here
-  (`vulkan.h`, `glslangValidator`, `glslc`, `libvulkan.so.1`).
-- [ ] Rebuild + install Ogre with the Vulkan RS and `Plugin_GLSLANG`, add
-      `Plugin=RenderSystem_Vulkan` to `plugins.cfg`.
-- [ ] Keep QML on Qt's GL backend, Ogre on Vulkan, keep the CPU upload: the only real work is
-      a Vulkan `activateOgreContext()` (device/queue, no `GLCONTEXT` attribute).
+- Facts (updated): the local install (`/usr/local/ogre`, Ogre 14.5.2 built from
+  `~/Projects/rl/deps/ogre`) was configured with `OGRE_BUILD_RENDERSYSTEM_VULKAN=ON` - the
+  plugin, the headers and `Plugin=RenderSystem_Vulkan` in `plugins.cfg` are all there, so
+  **no rebuild was needed** to reach the render system. What is missing is
+  `OGRE_BUILD_PLUGIN_GLSLANG=OFF` (no `Plugin_GLSLangProgramManager`), i.e. no GLSL->SPIRV
+  program writer; the Vulkan SDK, glslang and SPIRV-Tools libraries are installed. The
+  existing build tree (`~/Projects/rl/deps/build/ogre`, Release, prefix /usr/local/ogre) is
+  still populated, so enabling that one plugin is an incremental build - but it is the
+  user's other project's tree and installing needs sudo, so ask first.
+- [x] Device check: Intel Iris Xe (TGL GT2) via ANV, Vulkan 1.4, `vulkaninfo` clean.
+- [x] Keep QML on Qt's GL backend, Ogre on Vulkan, keep the CPU upload. Done as the
+      `QtGlBackend` split (Qt context/surface/FBO/readback) + `GlBackend` (GLCONTEXT bridge)
+      + `VulkanBackend` (nothing to activate: Vulkan has no per-thread context, and Ogre's
+      `blitFromMemory` runs on its own staging buffers - the call releases our GL context
+      instead). Factory key "Vulkan Rendering Subsystem". Measured: window creation on the
+      X11 handle, device selection, GL/QML scene graph, manual texture and the upload path
+      all work; the first frame then dies in RTShaderSystem with
+      `No program writer for language null` - the missing GLSLang plugin.
+- [x] Also fixed on the way: the 1x1 "force the texture to exist" blit now passes a
+      matching destination box, because `VulkanHardwarePixelBuffer::blitFromMemory` rejects
+      the scaling blit that the single-argument overload asks for (GL silently stretched).
+- [x] **Blocked on** `Plugin_GLSLangProgramManager` → resolved: built and installed from the
+      existing tree, enabled in `plugins.cfg`. `--renderer=vulkan` now reaches the render loop
+      (timeout 124, no `QmlOverlay:` warnings, no crash), the overlay texture path runs
+      silently, the window closes cleanly, and idle cost is *lower* than the GL path:
+      0.48 s CPU per 10 s idle (~4.8% of one core) vs 1.28 s per 12 s for GL3+ (§7).
+      Remaining noise, all from sample media this app never draws (shadows are off):
+      five RTSS/GLSLang failures for `Ogre/DepthShadowmap/Receiver/{RockWall,Athene}(/PCF)`
+      and `Examples/OffsetMapping/IntegratedShadows` with
+      `ERROR: -1:5: '#define' : must be followed by macro name` - the same class of noise as
+      the pre-existing `ScriptCompiler - invalid parameters` warnings, not fixed.
+- [x] Visual confirmation of the Vulkan run: user reports "same as for GL" - scene, overlay
+      panel, controls and rendering all match GL3+. The only difference is the window-resize
+      stall, which is the §14 **Qt-host** bug, not the renderer: `--renderer=vulkan` defaults
+      to `--windowing=qt`, and `--renderer=vulkan --windowing=sdl` runs fine (measured: full
+      10 s run, no `QmlOverlay:` warnings). Resize is therefore tracked in §14 only.
+- [x] `[VulkanWindow] presentMode` / `[VulkanWindow::swapBuffers] swapchain suboptimal or out
+      fo date` are Ogre's own logging, not errors: the swapchain is created and then recreated
+      once at startup because the surface size does not match the requested one, and once per
+      resize (measured: `presentMode` 2 -> 3 -> 4 -> 5 across three resizes, `suboptimal` 0-1
+      per resize - it depends on whether the old size is presented once more). Not per frame.
+      Silenced app-side rather than by patching Ogre: a `LogListener` (`SwapchainLogFilter` in
+      `main.cpp`) drops exactly those two messages at `LML_NORMAL`, installed from
+      `oneTimeConfig()` (Root's log exists by then, no window yet). Vulkan's real failures are
+      `logError`/`LML_CRITICAL`, so they are untouched, as is everything else: verified with
+      resizes 1024x768 -> 1200x800 -> 900x700 (applied, confirmed via X geometry): 0 swapchain
+      lines, 23 normal Ogre lines and 39 error lines still present. GL3+ and the SDL host
+      unchanged (22 normal / 7 error lines on the GL run).
 - [ ] **Ask before starting** the Qt-Vulkan half: `QQuickRenderTarget::fromVulkanImage` and
       `QQuickGraphicsDevice::{fromPhysicalDevice, fromDeviceObjects}` exist in Qt 6.12, but
       `QQuickVulkanRenderControl` is *not* in the installed private headers, so driving
@@ -379,9 +426,10 @@ uses EGL. Consequences observed:
       path are untouched (`sdlwin=` is the only extra miscParam); resize arrives as
       `SDL_WINDOWEVENT_RESIZED` → `windowResized()`; input arrives through SDL's queue and
       is pumped by `ctx.pollEvents()` from the frame timer (the Qt host is pumped by Qt);
-      closing the SDL window does **not** stop the run: Bites ignores
-      `SDL_WINDOWEVENT_CLOSE`, and SDL only posts `SDL_QUIT` once the last window is
-      *destroyed*, which Bites never does - so no end is ever queued (fix tracked below).
+      closing the SDL window works through the close-request watch of the fix below:
+      Bites ignores `SDL_WINDOWEVENT_CLOSE`, and SDL only posts `SDL_QUIT` once the last
+      window is *destroyed*, which Bites never does - so the watch
+      (`SDL_AddEventWatch` → queued `QCoreApplication::quit`) is what ends the run.
       Signal handling (measured under Xvfb): the SDL host turns `SIGTERM` into `SDL_QUIT`,
       the frame timer notices it through `Root::endRenderingQueued()` and the run exits 0
       through the ordered teardown - `timeout(1)` no longer has to escalate to SIGKILL -
@@ -395,6 +443,23 @@ uses EGL. Consequences observed:
       `Using render system ... with SDL windowing` and no `QmlOverlay:` warnings, i.e. sync,
       readback and the texture upload all worked. Whether the panel is actually on screen and
       clickable there is a visual judgement - checklist sent to the user.
+      Verified visually by the user: panel, controls, resize and the close button all
+      behave on the SDL host (the two bugs below were found and fixed in that pass).
+- [x] Two SDL-only bugs the first visual check found, both fixed:
+      **first frame at "half size"** - the panel's UV was only ever set by the resize
+      handler, while the Ogre texture is allocated for the whole *screen*
+      (`QmlOverlay::initialize`), so the initial (0,0)-(1,1) UV squeezed a screen-sized
+      texture into the window (1024x768 on a 1920x1080 screen = 53% - read as "half").
+      The Qt host hides this because Qt delivers a resize event while its window is
+      created; SDL sends none. `setupQmlOverlay()` now takes the overlay size and calls
+      `resizeQmlOverlay()` once, so the window-sized region is mapped from frame one.
+      **the window's X button did nothing** - Bites ignores `SDL_WINDOWEVENT_CLOSE`, and
+      SDL only posts `SDL_QUIT` after the last window is *destroyed*, which Bites never
+      does. An `SDL_AddEventWatch` in the SDL host now turns the close request into a
+      queued `QCoreApplication::quit` (verified by sending a synthetic
+      `WM_DELETE_WINDOW`: clean exit 0, no leftovers).
+      Also confirmed: the first drag-resize stall from §14 does **not** happen on the SDL
+      host (no `_NET_WM_SYNC_REQUEST` involvement) - that workaround is Qt-host-only.
 - [x] Startup guards replace the crash paths: with `--windowing=qt` any Qt platform plugin
       but `xcb` is rejected before `initApp()` (this Ogre build only has X11 windowing, and
       eglfs/linuxfb/vkkhrdisplay have no window to share with it). Verified: `wayland`,
@@ -426,7 +491,8 @@ uses EGL. Consequences observed:
       windowing path this build does not have. HiDPI/DPR stays open.
 - [ ] Windows/macOS notes for later: vcpkg Ogre (no pkg-config), D3D11/Metal RS and
       `QQuickRenderTarget::{fromD3D11Texture, fromMetalTexture}`, and drop the `run.sh`
-      GL-integration exports entirely.
+      GL-integration exports entirely. The full porting strategy (what is OS-gated, what a new
+      backend must implement, sequencing, readback-as-baseline rule) is written up in §15.
 
 ### 13. Reuse: package QML-in-Ogre as a component (after 6-10; parts of 11/12 are the tiers below)
 - Facts: the prototype already splits into driver-specific code (the step-8 `OverlayBackend`
@@ -440,7 +506,74 @@ uses EGL. Consequences observed:
   it would force a Qt-linked shared object on every consumer. The Bites application context is
   where resize, input and the render loop already meet — that is the natural host. A plugin is
   still the right mechanism for one narrow piece: a custom `OverlayElement` factory.
-- Support requirement: the component must work on the major renderer/platform combinations,
+- First slice, done: **media scoping**. Bites' `locateResources()` parses the installed
+  `resources.cfg` - every sample's media - and `loadResources()` then parses every sample
+  material script: 111 script parses and 39 error lines before the first frame (29
+  `ScriptCompiler`, 5 GLSLang/RTSS failures), all from media this app never draws.
+  `declareSceneResources()` / `loadSceneResources()` (`OgreApp`) replace both overrides:
+  Ogre's own `Main` + `RTShaderLib` in `OgreInternal`, `models` + `materials/textures` in
+  `General`, and `materials/scripts/Ogre.material` parsed explicitly - the one script
+  `ogrehead.mesh` needs (`Ogre/Skin`, `Ogre/Eyes`, `Ogre/Earring`, `Ogre/Tusks`). The point is
+  that `materials/scripts` is deliberately *not* a resource location: the group scan is what
+  pulls in the sample materials. Measured on the Vulkan RS: 667 -> 431 log lines, 39 -> 0
+  errors, 111 -> 6 parses, 77 -> 51 CPU ticks 4 s after launch (~0.26 s less startup work);
+  `ogrehead.mesh` and `GreenSkin.jpg` still load. GL3+, legacy GL
+  (`--renderer='OpenGL Rendering Subsystem'`) and `--windowing=sdl` all log 0 errors.
+  Scene media stays app-side - a component cannot know a consumer's assets - so the component
+  only has to document the pattern.
+ - Second slice, done: the `ogreqml` **static library** target and the core rename
+   (`QmlOverlay` -> `QmlRenderTarget`). Public headers `ogreqml/include/OverlayBackend.h`,
+   `QmlRenderTarget.h`; the Qt-side backends and the X11 sync-ack helper live in `ogreqml/src/`.
+   The demo target links the library; the Ogre object names (overlay `QmlOverlay`, element
+   `QmlPanel`, material `QmlOverlayMaterial`) are unchanged so measured behaviour stays comparable.
+ - Third slice, done: the **"new Bite"**, so `main.cpp` is a plain consumer. Three layers:
+   - `QmlOverlayPanel` (`include/QmlOverlayPanel.h` + `src/`): the `PanelOverlayElement` plus the
+     material that samples the QML texture - `show()/resize()/hide()`, keeping both fixes measured
+     earlier (map only the window-sized top-left region of the over-allocated texture; rebind the
+     sampler only when the allocation actually grew).
+   - `QmlOverlayHost` (`include/QmlOverlayHost.h` + `src/`): everything independent of the window
+     host - render target, panel, input forwarder (kept private to the library), frame timer, and
+     the render-queue listeners of the scene managers registered through `attachSceneManager()`.
+     `startRenderLoop()` warns when no scene manager was attached: the 2b "texture has content,
+     nothing is drawn" failure is now the component's job to catch. Fixed teardown order: stop the
+     timer -> remove the render-queue listeners -> hide the panel (its material samples the
+     texture) -> clear the forwarder's target -> destroy the render target.
+   - `QmlOverlayApplicationT<Base>` (`include/QmlOverlayApplication.h`, the non-Bites details in
+     `src/QmlOverlayApplication.cpp`), aliased as `QmlOverlayApplication` /
+     `QmlOverlayApplicationSdl`: renderer selection (9/10), the unsupported-render-system check
+     (12), the swapchain log filter (11), the KWin `_NET_WM_SYNC_REQUEST` ack on the Qt host (14),
+     the SDL close watch (12), the design-size window (`createWindow`), `windowResized` -> host
+     resize, `useQtEventLoop(true)`, and `removeWindowInputListener()` so an application can unhook
+     its own listener before destroying it. SDL and X11 headers no longer leak to consumers: both
+     workarounds are `installSdlCloseWatch()` / `installXcbSyncAck(QWindow*)` defined in the .cpp,
+     which is why `XcbSyncAck.h` moved from `include/` to `src/`.
+   - Ordering hook: `virtual void createScene()` runs after `Base::setup()` (window, render system
+     and resource groups exist) and **before** the overlay is created, so a scene object can be
+     exposed to QML - exactly what `SceneControls` needs. It gained a default constructor plus
+     `setTarget(headNode, headEntity)` for the same reason: values set before the scene exists are
+     remembered and applied when the target arrives. `QmlRenderTarget::setDesignSize()` replaces
+     the private `kDesignWidth/kDesignHeight`, so the design size is app-owned and also drives
+     `createWindow()` - which is why the window is 1024x768 for every renderer, not whatever the
+     render system's video mode happens to be.
+   - `attachSceneManager(smgr, overlaySystem)` stays explicit: `Ogre::Root` offers no way to
+     enumerate scene managers, and Bites registers its `OverlaySystem` on the internal dummy scene
+     only. The component supplies the `OverlaySystem` and remembers the pairing so shutdown
+     removes it again.
+   - Finding while wiring the end of the run: **Bites' `closeApp()` calls `Root::saveConfig()`**
+     (`OgreApplicationContextBase.cpp:87`), so an application that ends with it persists the render
+     system of that run. Measured: one `--renderer=vulkan` run rewrote `Render System=` in
+     `~/.cache/OgreQmlProto/ogre.cfg`, and the next plain run came up on Vulkan (`Using render
+     system Vulkan Rendering Subsystem`, 430 log lines where the GL3+ baseline is 325). The demo
+     ends with Bites' `shutdown()` instead - the same teardown without the save - which is what
+     keeps `--renderer` the per-run override 9 promised; the component's class comment says so.
+     Measured after the extraction, same procedure as the previous slice (`timeout 8`, log lines /
+     `Error:` lines): Qt+GL3+ 325/0, Qt+Vulkan 431/0, legacy GL 282/0 (the earlier 280 plus the two
+     renderer diagnostics the component now logs), SDL+GL3+ 326/0. No run logs an overlay init
+     failure and `ogrehead.mesh` loads in all four. With a WM resize (`_NET_MOVERESIZE_WINDOW` to
+     900x600) followed by a WM close: the window follows the request, stays alive through the
+     resize, and closing exits 0 in all four combinations - SDL's close watch included. A clean
+     `--renderer=vulkan` exit leaves `ogre.cfg` byte-identical.
+ - Support requirement: the component must work on the major renderer/platform combinations,
   not just today's GL3Plus + xcb. Tiers (this promotes steps 9/10 from "optional" to required
   for the component, and gives 11/12 a defined role):
   | Tier | Configuration | Status / plan link |
@@ -449,43 +582,146 @@ uses EGL. Consequences observed:
   | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12; stop it with `SIGTERM` - that reaches the ordered teardown, `SIGINT`/Ctrl-C is swallowed by SDL) | required for a 1.0 component |
   | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | a native Wayland window (impossible with these X11-only GL plugins - `--windowing=sdl` is the Wayland-session workaround), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (needs the §7-stretch per-API texture path) | track per item, not release-blocking |
   | **Unsupported** | GLES2 on desktop (no X11 windowing, step 10); any Qt platform plugin but `xcb` with `--windowing=qt` (step 12) | implemented: `overlayUnsupportedReason()` + the platform check in `runApp()` → clear startup error |
-  - [ ] The `OverlayBackend` factory from step 8 becomes the component's **public extension
+  Verification of the rows above, on the step-13 build: all four configurations (GL3Plus + Qt,
+  Vulkan + Qt, legacy GL + Qt, GL3Plus + SDL) were each smoke-run (`timeout 8`, log line counts
+  and error counts identical to the pre-extraction baseline: 325 / 431 / 282 / 326 lines,
+  0 errors) **and** looked at by the user -
+  textured head, working controls, no camera orbit while dragging a slider, drag-resize with
+  pixel-exact text and no stall, SDL close quitting. The Unsupported rows are verified as
+  *failures*: exit 1 with the message named in the row, before a window is created.
+  - [x] The `OverlayBackend` factory from step 8 becomes the component's **public extension
         point**: a new renderer/platform is a new backend class + a factory key, never a change
         inside the core. Header and contract documented in the component.
-  - [ ] The tier table ships in the README as the support matrix; each Supported/Experimental
+  - [x] The tier table ships in the README as the support matrix; each Supported/Experimental
         row lists its platform env requirements (the things `run.sh` hard-sets today).
-  - [ ] `createOverlayBackend()` failure policy: unknown render system → warning + GL fallback
+  - [x] `createOverlayBackend()` failure policy: unknown render system → warning + GL fallback
         stays for the prototype, but the component API makes fallback an explicit opt-in
         (`createOverlayBackend(rs, /*allowFallback=*/...)` or an error return), so
-        Experimental-tier misconfiguration is loud.
+        Experimental-tier misconfiguration is loud. Done as
+        `createOverlayBackend(rs, BackendFallback)` - default `None` returns nullptr, the overlay
+        stays off with a message naming the render system and `knownOverlayBackends()`, and the
+        application carries on rendering its scene. The opt-in is reachable as
+        `QmlRenderTarget(win, BackendFallback::Gl)` / `QmlOverlayHost::setBackendFallback()` /
+        `QmlOverlayApplication::setBackendFallback()`.
+        Measured with the Vulkan factory key deliberately broken in a scratch build: strict →
+        `no backend known for render system "Vulkan Rendering Subsystem" - the overlay stays
+        off`, the host logs `failed to initialize the QML overlay, continuing without it`, the app
+        keeps running (434 log lines, 0 errors); with the opt-in → `assuming OpenGL` and the frame
+        loop called `RenderTarget::getCustomAttribute("GLCONTEXT")` on a Vulkan window, i.e. an
+        uncaught `Ogre::InvalidParametersException` → **abort (exit 134)**. Hence
+        `GlBackend::activateOgreContext()` now catches it and warns once: the run survives
+        (exit 124, one warning line) with a stale overlay, which is the honest outcome for
+        "try an untested renderer anyway".
 - Layering (the step-8 seam is the library boundary):
-  - [ ] `QmlRenderTarget` — core, mostly today's `QmlOverlay`: RenderControl + `OverlayBackend`
+  - [x] `QmlRenderTarget` — core, mostly today's `QmlOverlay`: RenderControl + `OverlayBackend`
         + Ogre texture. API: `initialize(qmlUrl)`, `render()`, `resize(w,h)`, input forwarders,
         `setContextObject()`, `wantsMouse()`, `getOgreTexture()`. No hard-coded QML file or
         control wiring.
-  - [ ] `QmlOverlayApplication` — the "new Bite": subclass of `ApplicationContextQt` that owns
+  - [x] `QmlOverlayApplication` — the "new Bite": subclass of `ApplicationContextQt` that owns
         a `QmlRenderTarget`, wires `windowResized()`, installs the input forwarder, registers
         the overlay-system render-queue listener on every scene manager (the 2b bug becomes the
         component's job, not the app's), and runs the frame timer with the step-7 dirty flag.
         Hooks: `addContextObject()`, `setUiScaleMode()`.
-  - [ ] Optional `QmlPanelOverlayElement : Ogre::OverlayElement` + `OverlayElementFactory`, so
+  - [x] Optional `QmlPanelOverlayElement : Ogre::OverlayElement` + `OverlayElementFactory`, so
         panels can be declared in `.overlay` XML like built-in elements; optionally shipped as
         an `Ogre::Plugin` that only registers the factory (keeps the plugin Qt-free? no — it
         registers an element backed by the Qt core, so this stays an optional extra, static
         first).
-  - [ ] `SceneControls` stays app-side (it knows the scene); only the `setContextObject`
+        Done as the static form: `QmlPanelOverlayElement` (type name `QmlPanel`) +
+        `QmlPanelOverlayElementFactory`, registered explicitly through
+        `QmlPanelOverlayElement::installFactory()` — the component is a library, so that call is
+        the `Plugin::install()` equivalent, and no loadable `.so` was made. XML reaches a target by
+        name: `registerTarget(name, target)` into a registry of `QPointer`s, and the element
+        re-resolves its `target` parameter every `_update()` — scripts may parse before the target
+        exists, and a destroyed target makes the panel stop drawing instead of dangling. UV region,
+        auto material and the sampler-rebinding rule now live in one place
+        (`QmlPanelMaterial.{h,cpp}`) shared with `QmlOverlayPanel`.
+        Measured: demo smoke unchanged after the refactor (Qt+GL3+ 325 lines / 0 errors, exit 124);
+        the external consumer, extended with a `QmlPanel` element (`hud.overlay`, relative 0.5
+        panel bottom-right, `target hud`) and rebuilt against the installed static package: exit
+        124, log 504 lines including `OverlayElementFactory for type QmlPanel registered.` and no
+        new errors (same 7 pre-existing media errors), and an unbuffered check 2 s in logged
+        `el=yes material=HudPanelXml_QmlPanelMat texture=QmlOverlay_1` — element created, target
+        resolved, auto material bound to the generated QML texture. Scratch-harness note: Qt's
+        qInfo/qWarning output is block-buffered on a redirected stderr and vanishes under
+        kill-on-timeout, so consumer harness checks need unbuffered `fprintf(stderr)` — the
+        "missing log lines" that looked like a stall were just buffering. The user's first visual
+        pass caught a doc bug: the README snippet had `left 0.5 top 0.5 width 0.5 height 0.5` on
+        one line, and the tokenizer reads a whole line as one property - `left` gets 0.5, the rest
+        is silently dropped (no script error), leaving the element at its default `1x1` (element
+        log: l=0.5 t=0 w=1 h=1 - so the corner copy looked like a second full-screen copy). One
+        property per line measures l=0.5 t=0.5 w=0.5 h=0.5; README fixed and warns about it.
+        Visually confirmed by the user on the corrected build: the XML-declared panel draws the
+        QML texture in the bottom-right quarter over the programmatic full-screen one, and stays
+        pinned to that quarter across resizes.
+  - [x] `SceneControls` stays app-side (it knows the scene); only the `setContextObject`
         channel moves into the component.
-- [ ] CMake: build as a separate `ogreqml` target (static library first, shared later if
+- [x] CMake: build as a separate `ogreqml` target (static library first, shared later if
       needed); consider a package config so consumers use `find_package(OgreQml)`.
-- [ ] `run.sh` env requirements (`QT_XCB_GL_INTEGRATION=xcb_egl` etc.) documented in the
-      component README; optionally an `checkGlIntegration()` helper that warns early when the
-      Qt/Ogre context bridge would fail.
-- [ ] Acceptance: the prototype `main.cpp` becomes a plain consumer of the component — same
+      Done, including the shared form: `option(OGREQML_SHARED ...)` (off by default) builds
+      `libogreqml.so.0.3` with `VERSION`/`SOVERSION`, same headers, same package config, no
+      visibility macros (nothing is hidden, which is what both forms need while the component is
+      a prototype). Measured in a second build tree (`-DOGREQML_SHARED=ON`): Qt+GL3+ 325 lines /
+      0 errors, Qt+Vulkan 431/0, legacy GL 282/0, SDL 326/0, `ogrehead.mesh` loaded in each -
+      byte-for-byte the same counts as the static build - and the external consumer above links
+      `libogreqml.so.0` from an installed prefix with the same result (501 lines, no QML error).
+      Package config: `install(TARGETS ogreqml EXPORT ogreqmlTargets)` + header install +
+      `OgreQmlConfig.cmake`/`OgreQmlConfigVersion.cmake` (`configure_package_config_file`,
+      `SameMajorVersion`), namespace `OgreQml::`. The pkg-config targets only exist inside this
+      build tree, so the interface links are wrapped in `$<BUILD_INTERFACE:...>` and the package
+      config re-runs `pkg_check_modules` and re-adds the Ogre `pkgconfig` dir to
+      `PKG_CONFIG_PATH` (`@OGRE_PKGCONFIG_DIR@` baked in at configure time).
+      Verified with a separate 60-line application built against
+      `cmake --install build --prefix /tmp/ogreqml-prefix`: `find_package(OgreQml REQUIRED)` +
+      `OgreQml::ogreqml`, nothing from this tree, `QmlOverlayApplication` + a dummy scene +
+      `attachSceneManager()`. It needed two things the component cannot do for it -
+      `RTShader::ShaderGenerator::addSceneManager(smgr)` (Bites turns the shader generator on
+      globally, and RTSS then asserts `no active SceneManager` on the first frame) and
+      `setRenderer()`, because with no `ogre.cfg` for its app name Bites sits in its config
+      dialog. Run: 1024x768 window mapped, 501 log lines, no QML errors, no overlay failure, and
+      7 media script errors from the default (unscoped) resource groups - see the media note.
+      Two side findings worth keeping: `--renderer` is not read by a consumer (it is the demo's
+      own flag parsing, `setRenderer()` is the API), and X11-side pixel grabbing is useless here -
+      `XGetImage` on the Qt window raises `BadMatch` under the compositor and X11 root coordinates
+      for an XWayland window are not its screen position, so visual acceptance stays manual.
+      The PR that ships the component made this check reproducible: `examples/consumer` +
+      `scripts/verify-installed-package.sh` run install → build-against-prefix → 5 s smoke
+      (measured here: 506 log lines, "window mapped 1024x768", 0 component errors, the same
+      7 unscoped-media script errors). The fixes PR #46 reviewed on the windowing host were
+      reconciled into the extracted classes on the way: `glEnvironmentUsable()` + the SDL
+      pairing rejections + the `QT_XCB_GL_INTEGRATION` default back in app `main.cpp`, the
+      `Root::endRenderingQueued()` stop into `QmlOverlayHost::renderFrame()`, and the
+      unique_ptr member teardown into `QtGlBackend`.
+- [x] `run.sh` env requirements (`QT_XCB_GL_INTEGRATION=xcb_egl` etc.) documented in the
+      component README; the optional `checkGlIntegration()` helper that would warn early when the
+      Qt/Ogre context bridge would fail - implemented since
+      (`checkGlIntegration(Ogre::RenderWindow*)` in `OverlayBackend.h`, `GlIntegration.cpp`):
+      builds a Qt GL context, makes the Ogre window's context current **through the backend that
+      matches the render system** (the same split as the §10 debt closure: `GlBackend` is now a
+      shared base - attribute fetch, once-only warning - with `Gl3PlusBackend` and
+      `GlLegacyBackend` leaves, each including its own plugin's `OgreGLContext.h`, one TU per
+      render system), then probes Qt's `makeCurrent()`. Returns the reason + fix as a string;
+      `BackendFallback::Gl` now assumes GL3+ explicitly. Measured: `QT_XCB_GL_INTEGRATION=glx`
+      → exit 1 with "Qt could not make its OpenGL context current while the Ogre window's
+      context was current … set QT_XCB_GL_INTEGRATION=xcb_egl" (demo calls it in `runApp` after
+      `initApp()`); correct env → silent. Log lines/errors after the split: GL3+ 326/0, legacy
+      GL 283/0, Vulkan 432/0, SDL 327/0 - each +1 line over the earlier baseline, the
+      uncommitted §7-stretch work's "Overlay path:" startup log, not the backend split.
+- [x] Acceptance: the prototype `main.cpp` becomes a plain consumer of the component — same
       behaviour, `main()` reduced to scene setup + `SceneControls` + flags.
-- [ ] Acceptance: the example runs (build + `timeout 5s` smoke + user visual check) in the
+- [x] Acceptance: the example runs (build + `timeout 5s` smoke + user visual check) in the
       Required tier and, before a 1.0 label, in both Supported configurations —
       `--renderer=OpenGL Rendering Subsystem` and `--windowing=sdl`. Steps 9 and 10 are hard
       prerequisites for this step, not optional extras.
+      Confirmed by the user on the component-extracted build, all four configurations (GL3+
+      default, `--renderer=vulkan`, legacy `OpenGL Rendering Subsystem`, `--windowing=sdl`) and
+      all checklist behaviours: textured head, Reset View / Wireframe / sliders working, dragging
+      a slider not orbiting the camera, resize keeping text pixel-exact with the §14 first-drag
+      stall absent, SDL close quitting. So the §3/§14 resize results hold after the extraction,
+      and the §14 stall stays shelved without having come back.
+ - Still open in 13: nothing — the optional overlay element landed above; the loadable-plugin
+   form was deliberately skipped (the factory registration call does what `Plugin::install()`
+   would, without a second ABI surface).
 - Non-goals here: QML module / qmldir packaging, dynamic plugin ABI, docs beyond a README.
 
 ### General rule: visual checks are the user's
@@ -498,7 +734,7 @@ uses EGL. Consequences observed:
   `qWarning` probes, QML `console.log`). When a symptom is reported, ask for the log output
   first — only the parts of a checklist that cannot be seen in logs need a human eye.
 
-### 14. Bug hunt from the 3/7b visual check (closed except the shelved drag-resize item)
+### 14. Bug hunt from the 3/7b visual check (closed)
 
 Reported by the user during the step-3/7b visual check:
 
@@ -589,12 +825,33 @@ Fix workflow:
       — safe here because XWayland composites the surface atomically. Always on.
       (The raw-XCB tracer that produced this evidence was removed with the other
       probes; see the cleanup note below.)
-      **Status: implemented but ineffective, shelved.** The ack demonstrably fires
-      (`[x11 …] sync ack: counter 0x… <- …`) yet KWin still stalls the first drag,
-      so the counter is not what (or not all that) KWin waits for. Root cause
-      unconfirmed; the user asked to focus on the click bug first. Revisit later —
-      note that the current answer is the pragmatic one: a second drag works
-      because KWin drops sync negotiation after its timeout.
+      **Status: fixed, verified mechanically (2026-11-28), and the real drag-resize gesture was
+      confirmed by the user on the step-13 component build** (drag-resize with pixel-exact text,
+      no stall, in all four configurations). The first theory ("the ack never fires") was wrong:
+      the ack fired, with the wrong *value*. `_NET_WM_SYNC_REQUEST` carries
+      `data32[1] = timestamp`, `data32[2] = value.lo`, `data32[3] = value.hi`
+      (`X11Window::sendClientMessage` in kwin `src/x11window.cpp`; Qt reads the same
+      layout in `QXcbWindow`), but the filter built the 64-bit value from
+      `data32[1]` (the timestamp) and `data32[2]`, ignoring `data32[3]` - so it
+      wrote `(timestamp << 32) | lo` instead of 1. Such a jump *does* fire the
+      alarm (measured: 0 -> `(ts<<32)|1` triggers a relative positive-transition
+      alarm), but `SyncAlarmX11Filter::event()` acks only if
+      `alarmEvent->counter_value` equals `syncRequest.value` **exactly**, so KWin
+      rejected every ack, kept `setAllowCommits(false)`, and timed out after 10 s
+      (`ackSyncTimeout` -> `m_syncRequest.enabled = false`) - which is why the
+      second drag works. 13 s silence in the trace = 10 s timeout + slack.
+      Fix: `val.lo = data32[2]; val.hi = data32[3];`.
+      Verification without a physical drag (`/tmp/syncprobe.c`, not in the tree):
+      create a counter, set `_NET_WM_SYNC_REQUEST_COUNTER`, create the alarm exactly
+      as KWin does (Relative / PositiveTransition, value 1 delta 1), send the
+      ClientMessage with a real timestamp, then apply KWin's exact-match test to the
+      `XSyncAlarmNotify`. Before: `counter_value=(12692852,1)` -> REJECT. After:
+      `(0,1)`, `(0,2)`, `(0,3)` for three sequential requests -> ACK every time
+      (alarm auto-rearm included).
+      Related, same host: the §11 Vulkan run showed this exact stall, because it
+      defaults to the Qt host. It is **not** renderer-specific -
+      `--renderer=vulkan --windowing=sdl` runs fine (no sync negotiation on SDL),
+      and the fix is host-level, so both renderers benefit.
 - [x] Temporary probe code **removed** (render/resize/dump/autoprobe harness,
       QML probe markers, `[stage]`/`[tex]`/`[qmlgeom]`/`[resize]` logs,
       `OGREQML_AUTOPROBE`/`DUMPFRAMES`/`DUMPQML`/`PROBE_SIZES`). The input trace
@@ -672,7 +929,7 @@ Fix workflow:
 ### Reference: what is API-specific (now behind `OverlayBackend`)
 | Where | Coupling |
 |---|---|
-| `main.cpp` (`initApp()` after, overlay `initialize()` before) | `QQuickWindow::setGraphicsApi(qmlOverlay->graphicsApi())` |
+| `ogreqml/src/QmlOverlayHost.cpp` (`initialize()`, before the QML window exists) | `QQuickWindow::setGraphicsApi(target->graphicsApi())` |
 | `GlBackend.cpp` (`create`/`createFbo`/`resize`/`graphicsDevice`/`renderTarget`/`readback`) | `QOpenGLContext`, `QOffscreenSurface`, `QOpenGLFramebufferObject`, `fromOpenGLContext`, `fromOpenGLTexture`, `mFbo->toImage()` |
 | `GlBackend.cpp` (`activateOgreContext`) | `getCustomAttribute("GLCONTEXT")`, `RenderSystems/GL3Plus/OgreGLContext.h` |
 | `OverlayBackend.cpp` (`createOverlayBackend`) | mapping `RenderSystem::getName()` -> backend |
@@ -685,6 +942,73 @@ Everything else (`createManual(PF_A8R8G8B8, TU_DYNAMIC_WRITE_ONLY)`, `blitFromMe
 panel material, overlay/panel plumbing) is render-system agnostic — which is why the
 readback path keeps working for any Ogre render system while direct texture sharing
 (§7 stretch) is per-API work.
+
+### 15. Porting to Windows/macOS (planning note; not started)
+
+Facts, checked in this tree (Ogre 14.5.2 + Qt 6, Linux/X11 reference):
+
+- Ogre gates both APIs at CMake level, so neither configures here:
+  `cmake_dependent_option(OGRE_BUILD_RENDERSYSTEM_D3D11 ... "WIN32;DirectX11_FOUND ..." FALSE)`
+  and `cmake_dependent_option(OGRE_BUILD_RENDERSYSTEM_METAL ... FALSE "APPLE" FALSE)`; the Metal
+  target links `-framework Metal`/`QuartzCore` and compiles ObjC++ with ARC.
+- Qt is equally OS-bound: `QQuickWindow::setGraphicsApi()` must match the render system, and the
+  RHI backends exist per OS (D3D11/D3D12 only on Windows, Metal only on macOS).
+- So neither Metal nor D3D11 can be tested on Linux. Wine's D3D11→vkd3d path would test Wine's
+  translation layer rather than the real driver path (and needs a Windows Ogre+Qt build anyway);
+  Metal has no Linux implementation at all.
+- Vulkan is the one genuinely cross-platform renderer: the same `VulkanBackend` code covers
+  Windows, so that port is mostly build plumbing.
+
+What Linux can still cover: the whole render-system-agnostic core (render target, host, XML
+element, packaging, readback/upload, the seam), compile-only validation of an OS backend via
+mingw-w64 + Qt6 for Windows (`#ifdef` rot, wrong API use), and optional Wine/WARP smoke runs
+("does not crash at startup", nothing more).
+
+| Renderer | Where it can be tested | Notes |
+|---|---|---|
+| GL3+ / legacy GL | Linux (reference) | already measured here |
+| Vulkan | Linux now, Windows later | same API on both, cheapest port |
+| D3D11 | Windows box/VM with a GPU (or WARP), or CI | Qt's default RHI on Windows, so users hit it first |
+| Metal | macOS hardware or Apple-silicon CI | Qt's default on macOS; most different backend |
+
+Sequencing (deliberate, not opportunistic):
+
+1. Finish the Linux track first, including the §7-stretch zero-copy work. The `OverlayBackend`
+   seam is the extension point for new backends, and it is better designed against two real
+   backends than four half-written ones.
+2. Windows next: D3D11 is the default there, so that is where real users land. It needs a real
+   Windows environment; a CI spike (WARP needs no GPU, but window creation needs a session) is
+   optional, not a substitute.
+3. macOS last: Metal is not a variant of the GL backend but a different design (below), and it
+   cannot be validated without a Mac.
+
+What a new backend has to implement (`OverlayBackend.h` is the contract): `graphicsApi()`,
+`create()`, `resize()`, `graphicsDevice()`, `renderTarget()`, `makeCurrent()`/`doneCurrent()`,
+`readback()`, `activateOgreContext()`, plus the mapping in `createOverlayBackend()`/
+`knownOverlayBackends()` and the OS-specific Qt platform guard in `overlayUnsupportedReason()`.
+
+Design reality for the two zero-copy ports (to verify on the target OS, not assumed):
+
+- D3D11: Qt Quick creates its own `ID3D11Device` (Qt exposes no RHI init params for Quick), and
+  Ogre's D3D11 RS creates its own as well (`D3D11CreateDeviceN` internally; the 14.5.2 headers
+  have no `setExternalDevice`). Sharing therefore means a shared texture: `CreateSharedHandle`
+  + `OpenSharedResource` on the same adapter, with one GPU-side copy per frame.
+- Metal: same shape — OgreMetal has no public device-injection hook in 14.5.2, so the path is an
+  `IOSurface`-backed texture: Qt renders/copies into it, Ogre wraps it on its own `MTLDevice`.
+  Both designs need a prototype on the target OS before any estimate is meaningful.
+
+Rule that keeps ports cheap: the CPU readback path stays the portable baseline. A new OS is
+brought up with readback first (it only needs the platform's Qt render-target API plus Ogre's
+`blitFromMemory`), and a zero-copy backend is an optimization on the same seam — never the
+prerequisite for the platform working at all.
+
+Packaging side, for when it starts: vcpkg Ogre has no pkg-config, so `OgreQmlConfig.cmake`'s
+`pkg_check_modules` path needs a `find_package(Ogre)`/imported-target alternative, and the
+`run.sh` GL-integration exports (`QT_QPA_PLATFORM`, `EGL_PLATFORM`, `QT_XCB_GL_INTEGRATION`) are
+X11-only and must not be carried over.
+
+Not accepted as port evidence: a Wine-only run, a compile-only build, or a blind backend written
+without the target OS.
 
 ## Notes / non-goals
 - Keyboard and double-click forwarding are out of scope for this prototype pass (Ogre's Qt
