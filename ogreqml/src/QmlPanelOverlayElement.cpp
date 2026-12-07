@@ -110,9 +110,9 @@ void QmlPanelOverlayElement::_update()
             // material named by the XML is cloned first - rebinding its sampler
             // below must not change what another element sees.
             mAutoMaterialName = getName() + "_QmlPanelMat";
-            Ogre::MaterialManager* mm = Ogre::MaterialManager::getSingletonPtr();
-            const Ogre::MaterialPtr original = mm ? mm->getByName(getMaterialName()) : Ogre::MaterialPtr();
-            if (original)
+            const Ogre::MaterialManager* mm = Ogre::MaterialManager::getSingletonPtr();
+            if (const Ogre::MaterialPtr original = mm ? mm->getByName(getMaterialName()) : Ogre::MaterialPtr();
+                original)
                 original->clone(mAutoMaterialName);
             else
                 createQmlPanelMaterial(mAutoMaterialName, tex);
