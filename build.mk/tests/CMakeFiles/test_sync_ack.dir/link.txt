@@ -1,1 +1,0 @@
-/usr/bin/c++ -Wl,--dependency-file=CMakeFiles/test_sync_ack.dir/link.d CMakeFiles/test_sync_ack.dir/test_sync_ack_autogen/mocs_compilation.cpp.o CMakeFiles/test_sync_ack.dir/test_sync_ack.cpp.o -o test_sync_ack  /usr/lib/libQt6Test.so.6.12.1 /usr/lib/libQt6Gui.so.6.12.1 /usr/lib/libGLX.so /usr/lib/libOpenGL.so /usr/lib/libQt6Core.so.6.12.1

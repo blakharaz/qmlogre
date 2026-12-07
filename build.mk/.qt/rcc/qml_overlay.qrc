@@ -1,6 +1,0 @@
-<RCC>
-  <qresource prefix="/">
-    <file alias="overlay.qml">/tmp/opencode/readback/overlay.qml</file>
-  </qresource>
-</RCC>
-
