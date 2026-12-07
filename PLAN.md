@@ -358,13 +358,72 @@ uses EGL. Consequences observed:
 - Bites already abstracts windowing: `ApplicationContextQt` (ours), `ApplicationContextSDL`,
   `ApplicationContextAndroid`. Installed Qt platform plugins: `xcb`, `wayland`, `eglfs`,
   `linuxfb`, `vkkhrdisplay`, `offscreen`, `minimal`, `vnc`.
-- [ ] Wayland: minimal repro of the Ogre EGL-Wayland init crash
-      (`RenderSystems/GL3Plus/src/windowing/EGL/Wayland/`), then a `QT_QPA_PLATFORM=wayland`
-      profile in `run.sh` (it must still hard-set, not default, the GL env vars).
-- [ ] `--windowing=qt|sdl`: `ApplicationContextSDL` variant, then re-verify the context bridge
-      and the Ogre→Qt input mapping for that backend.
-- [ ] Embedded: eglfs / linuxfb / vkkhrdisplay — needs the platform's native surface instead of
-      `QOffscreenSurface`; known HiDPI/DPR limitation still open.
+- [x] Wayland: repro'd, and the plan's `QT_QPA_PLATFORM=wayland` profile turned out to be
+      unreachable. Measured on this KDE Plasma Wayland session (the app normally runs under
+      XWayland): `QT_QPA_PLATFORM=wayland` + `EGL_PLATFORM=wayland` segfaults before any
+      window exists - `wl_proxy_create_wrapper` ← `libEGL_mesa` ←
+      `Ogre::EGLSupport::getGLDisplay()` ← `Ogre::X11EGLSupport::X11EGLSupport()` (during
+      the legacy GL plugin install). With `EGL_PLATFORM=x11` the same session runs fine.
+      Root cause: this build's GL plugins are X11-only - `RenderSystem_GL3Plus.so` and
+      `RenderSystem_GL.so` reference no `wl_display_connect`/`wl_surface` symbol at all, so
+      a Bites Qt window on Wayland has nothing to be attached to, and the EGL/Wayland
+      windowing in the source tree is not built in.
+- [x] Both axes are now configuration: `--windowing=qt|sdl` (`OGREQML_WINDOWING`), and
+      `main.cpp` templates the whole run on the Bites host
+      (`QmlApplicationContextT<OgreBites::ApplicationContextQt|ApplicationContextSDL>`), so
+      renderer selection, the fixed 1024x768 initial size, the resize hook and the overlay
+      wiring stay one code path; only event pumping, the XcbSyncAck filter and the platform
+      check are inside `if constexpr (kQtWindow)`.
+      SDL host facts (measured): Bites logs `[SDL] Creating X11 window` and hands Ogre the
+      same `externalWindowHandle` as the Qt host, so the GL/context bridge and the readback
+      path are untouched (`sdlwin=` is the only extra miscParam); resize arrives as
+      `SDL_WINDOWEVENT_RESIZED` → `windowResized()`; input arrives through SDL's queue and
+      is pumped by `ctx.pollEvents()` from the frame timer (the Qt host is pumped by Qt);
+      closing the SDL window does **not** stop the run: Bites ignores
+      `SDL_WINDOWEVENT_CLOSE`, and SDL only posts `SDL_QUIT` once the last window is
+      *destroyed*, which Bites never does - so no end is ever queued (fix tracked below).
+      Signal handling (measured under Xvfb): the SDL host turns `SIGTERM` into `SDL_QUIT`,
+      the frame timer notices it through `Root::endRenderingQueued()` and the run exits 0
+      through the ordered teardown - `timeout(1)` no longer has to escalate to SIGKILL -
+      while `SIGINT`/Ctrl-C is caught by SDL without posting `SDL_QUIT` and leaves the run
+      going. The Qt host installs no handler for either signal (default disposition, so no
+      ordered teardown); it is stopped by closing its window, which Qt turns into a quit.
+      Cleanup in scripts has to target the instance it started and send `SIGTERM` first
+      (`kill "$pid"`, SIGKILL only for a run that ignores it); `pkill -9 -x OgreQmlProto`
+      would also hit other runs, including a Qt-hosted one.
+      Log-level verification only so far: both hosts reach the render loop with
+      `Using render system ... with SDL windowing` and no `QmlOverlay:` warnings, i.e. sync,
+      readback and the texture upload all worked. Whether the panel is actually on screen and
+      clickable there is a visual judgement - checklist sent to the user.
+- [x] Startup guards replace the crash paths: with `--windowing=qt` any Qt platform plugin
+      but `xcb` is rejected before `initApp()` (this Ogre build only has X11 windowing, and
+      eglfs/linuxfb/vkkhrdisplay have no window to share with it). Verified: `wayland`,
+      `eglfs`, `offscreen` → exit 1 with
+      `Qt platform plugin <name> is not supported with --windowing=qt: this Ogre build only
+      has X11 windowing. Use QT_QPA_PLATFORM=xcb (see run.sh); --windowing=sdl only helps
+      where an X11 display exists (SDL opens its own X11 window).` and no
+      `_createRenderWindow` line. An unknown `--windowing=` value is likewise exit 1.
+      The SDL host is guarded against the pairings that cannot work either: an SDL video
+      driver other than `x11` (Ogre here only has X11 windowing), no `DISPLAY` while SDL is
+      on `x11`, and a Qt platform plugin without an X11 display (`offscreen` died with an
+      X11 `BadAccess` in `X_GLXMakeCurrent`) - all exit 1 before `initApp()`. `xcb` works,
+      `wayland` starts (SDL kept on X11, now pinned by `run.sh` with `SDL_VIDEODRIVER=x11`)
+      with the EGL pairing unverified visually. `EGL_PLATFORM=wayland` is rejected for both
+      hosts, since that EGL path crashes inside Mesa on display open. The GL integration
+      pairing is checked too, for both hosts and for direct launches that bypass `run.sh`:
+      `QT_XCB_GL_INTEGRATION` defaults to `xcb_egl` when unset (set before `QGuiApplication`,
+      which is where Qt reads it), and on the xcb platform - the only plugin that reads the
+      variable - an explicit value other than that exits 1 (measured
+      under Xvfb: with `glx` the run starts and the Ogre loop keeps rendering while the
+      overlay reports `Failed to initialize QML overlay, continuing without it`).
+      The frame timer also stops on `Root::endRenderingQueued()`, the flag Bites sets for
+      the quit requests it understands (`SDL_QUIT`, Qt's `QEvent::Quit`, its config
+      dialog) - we drive frames from a Qt timer, not `Root::startRendering()`, so nothing
+      else would notice it. Closing an SDL window still does not stop the loop: Bites
+      ignores `SDL_WINDOWEVENT_CLOSE`, so no end is ever queued (see below).
+      Embedded platforms (eglfs / linuxfb / vkkhrdisplay) therefore stay unimplemented: they
+      need the platform's native surface instead of `QOffscreenSurface` plus an Ogre
+      windowing path this build does not have. HiDPI/DPR stays open.
 - [ ] Windows/macOS notes for later: vcpkg Ogre (no pkg-config), D3D11/Metal RS and
       `QQuickRenderTarget::{fromD3D11Texture, fromMetalTexture}`, and drop the `run.sh`
       GL-integration exports entirely.
@@ -387,9 +446,9 @@ uses EGL. Consequences observed:
   | Tier | Configuration | Status / plan link |
   |---|---|---|
   | **Required** (must pass, tested in every smoke run) | Ogre GL3Plus + Qt `xcb`, readback path | today's path; steps 1-8 |
-  | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12) | required for a 1.0 component |
-  | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | Wayland (blocked by the Ogre EGL-Wayland init crash), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (needs the §7-stretch per-API texture path) | track per item, not release-blocking |
-  | **Unsupported** | GLES2 on desktop (no X11 windowing, step 10) | implemented: `overlayUnsupportedReason()` → clear startup error |
+  | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12; stop it with `SIGTERM` - that reaches the ordered teardown, `SIGINT`/Ctrl-C is swallowed by SDL) | required for a 1.0 component |
+  | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | a native Wayland window (impossible with these X11-only GL plugins - `--windowing=sdl` is the Wayland-session workaround), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (needs the §7-stretch per-API texture path) | track per item, not release-blocking |
+  | **Unsupported** | GLES2 on desktop (no X11 windowing, step 10); any Qt platform plugin but `xcb` with `--windowing=qt` (step 12) | implemented: `overlayUnsupportedReason()` + the platform check in `runApp()` → clear startup error |
   - [ ] The `OverlayBackend` factory from step 8 becomes the component's **public extension
         point**: a new renderer/platform is a new backend class + a factory key, never a change
         inside the core. Header and contract documented in the component.
