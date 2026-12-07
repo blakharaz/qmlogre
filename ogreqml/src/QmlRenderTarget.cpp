@@ -1,5 +1,6 @@
 #include "QmlRenderTarget.h"
 
+#include "InputTranslation.h"
 #include "OverlayScaling.h"
 
 #include <QCoreApplication>
@@ -418,24 +419,13 @@ bool QmlRenderTarget::activateOgreContext()
     return mBackend && mBackend->activateOgreContext();
 }
 
-static Qt::MouseButton ogreButtonToQt(int button)
-{
-    switch (button)
-    {
-    case OgreBites::BUTTON_LEFT:
-        return Qt::LeftButton;
-    case OgreBites::BUTTON_RIGHT:
-        return Qt::RightButton;
-    case OgreBites::BUTTON_MIDDLE:
-    case Qt::MiddleButton:
-        // Ogre's Qt bridge only remaps the right button, so a middle click
-        // arrives with Qt's raw value (4). Wheel moves arrive as MOUSEWHEEL
-        // events instead, so this cannot collide with BUTTON_WHEEL_UP.
-        return Qt::MiddleButton;
-    default:
-        return Qt::NoButton;
-    }
-}
+// The mapping itself lives in InputTranslation.h (unit tested in tests/); these
+// asserts tie its raw button ids to the OgreBites/Qt enums, so a helper that
+// drifts from the real values fails the component build, not just the tests.
+static_assert(ogreButtonToQt(OgreBites::BUTTON_LEFT) == Qt::LeftButton);
+static_assert(ogreButtonToQt(OgreBites::BUTTON_RIGHT) == Qt::RightButton);
+static_assert(ogreButtonToQt(OgreBites::BUTTON_MIDDLE) == Qt::MiddleButton);
+static_assert(ogreButtonToQt(int(Qt::MiddleButton)) == Qt::MiddleButton);
 
 static bool itemWantsMouse(const QQuickItem* item, const QPointF& point)
 {

@@ -69,6 +69,7 @@ add_library(ogreqml ${OGREQML_LINKAGE}
     ogreqml/src/Gl3PlusBackend.cpp
     ogreqml/src/GlLegacyBackend.cpp
     ogreqml/src/GlIntegration.cpp
+    ogreqml/src/InputTranslation.h
     ogreqml/src/OverlayScaling.h
     ogreqml/src/RendererSelection.h
     ogreqml/src/VulkanBackend.h
