@@ -79,6 +79,11 @@ public:
 
     void _update() override;
 
+    /// Skips queueing while the named target has no texture, without touching
+    /// the caller's own visible flag (a target coming back resumes drawing, but
+    /// an explicit hide() stays hidden).
+    void _updateRenderQueue(Ogre::RenderQueue* queue) override;
+
     const Ogre::String& getTypeName() const override;
 
 private:
@@ -96,6 +101,9 @@ private:
 
     /// Name of the auto-created material ("" when the XML supplied one).
     Ogre::String mAutoMaterialName;
+
+    /// Refreshed in _update(); true only while there is a texture to draw.
+    bool mTargetAvailable = false;
 };
 
 /// Creates `QmlPanelOverlayElement`s; register through `installFactory()`.

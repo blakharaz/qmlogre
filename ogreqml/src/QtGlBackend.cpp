@@ -61,16 +61,18 @@ bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
 
 bool QtGlBackend::createFbo(int w, int h)
 {
-    mFbo = std::make_unique<QOpenGLFramebufferObject>(w, h, QOpenGLFramebufferObject::CombinedDepthStencil);
-
-    // Kept (and deleted by the destructor) even when invalid: it is created with
-    // our context current, so only the context can release it safely.
-    if (!mFbo->isValid())
+    // Transactional: the old, working FBO stays alive until the replacement is
+    // valid, so a failed resize leaves both the resource and the dimensions the
+    // caller reports in step. Both objects are (de)allocated with our context
+    // current, which is the precondition for calling this method.
+    auto fbo = std::make_unique<QOpenGLFramebufferObject>(w, h, QOpenGLFramebufferObject::CombinedDepthStencil);
+    if (!fbo->isValid())
     {
         qCritical() << "QtGlBackend: FBO" << w << "x" << h << "is not valid";
         return false;
     }
 
+    mFbo = std::move(fbo);
     mWidth = w;
     mHeight = h;
     return true;

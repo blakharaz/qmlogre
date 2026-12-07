@@ -17,6 +17,12 @@ class QmlOverlayPanel
 {
 public:
     QmlOverlayPanel();
+
+    // Each instance owns raw OverlayManager handles and a unique set of names:
+    // copying would give two owners the same resources.
+    QmlOverlayPanel(const QmlOverlayPanel&) = delete;
+    QmlOverlayPanel& operator=(const QmlOverlayPanel&) = delete;
+
     /// Creates the overlay and panel drawing `tex`, and maps the `winW` x `winH`
     /// region of it. `winW`/`winH` are the overlay's pixel size, not the texture's:
     /// the texture is allocated for the largest size seen so it survives a resize

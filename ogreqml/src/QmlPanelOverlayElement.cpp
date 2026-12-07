@@ -99,9 +99,11 @@ void QmlPanelOverlayElement::_update()
     // at parse time the target usually does not exist yet, and it may disappear
     // while the overlay lives on.
     mTarget = findTarget(mTargetName);
+    mTargetAvailable = false;
 
     if (const Ogre::TexturePtr tex = mTarget ? mTarget->getOgreTexture() : Ogre::TexturePtr(); tex)
     {
+        mTargetAvailable = true;
         if (getMaterialName().empty() && mAutoMaterialName.empty())
         {
             // Per-instance name: several QML panels can be live at once.
@@ -110,17 +112,18 @@ void QmlPanelOverlayElement::_update()
             setMaterialName(mAutoMaterialName);
         }
         mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height());
-        // A target that came back after being destroyed must draw again.
-        setVisible(true);
-    }
-    else
-    {
-        // Skipping the texture update alone would leave the previous frame on
-        // screen: the documented "simply stops drawing" needs the panel hidden.
-        setVisible(false);
     }
 
+    // Queueing is gated on mTargetAvailable rather than on setVisible(): an
+    // explicit hide() by the application survives a target coming back, while a
+    // missing target cannot leave the previous frame's image on screen.
     Ogre::PanelOverlayElement::_update();
+}
+
+void QmlPanelOverlayElement::_updateRenderQueue(Ogre::RenderQueue* queue)
+{
+    if (mTargetAvailable)
+        Ogre::PanelOverlayElement::_updateRenderQueue(queue);
 }
 
 const Ogre::String& QmlPanelOverlayElement::getTypeName() const
