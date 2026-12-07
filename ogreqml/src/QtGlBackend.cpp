@@ -152,24 +152,40 @@ QImage QtGlBackend::readback()
     // an inverted V. The pixels stay premultiplied, exactly as the scene graph
     // drew them (QmlPanelMaterial composites with ONE/ONE_MINUS_SRC_ALPHA).
     const int stride = mWidth * 4;
-    const qsizetype bytes = qsizetype(stride) * mHeight;
-    if (mPixelBuf.size() != bytes)
+    if (const qsizetype bytes = qsizetype(stride) * mHeight; mPixelBuf.size() != bytes)
         mPixelBuf.resize(bytes);
 
-    QOpenGLFunctions* gl = mCtx->functions();
-    mFbo->bind(); // binds GL_FRAMEBUFFER (read too)
-    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    gl->glReadPixels(0, 0, mWidth, mHeight, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, mPixelBuf.data());
-    mFbo->release();
-    // Restore the default: this is the same context QRhi renders with
-    // (graphicsDevice()), so the pixel-store state must not leak into its transfers.
-    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    readFboRect(reinterpret_cast<uchar*>(mPixelBuf.data()), mWidth, mHeight, size_t(stride));
 
     // The QImage is a view on our buffer (owned, alive until the next readback -
     // the caller uploads immediately, which is the contract around readback()).
     // It is bottom-up: QImage's first row is the bottom of the frame.
     return QImage(reinterpret_cast<const uchar*>(mPixelBuf.constData()), mWidth, mHeight, stride,
                   QImage::Format_ARGB32);
+}
+
+void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
+{
+    QOpenGLFunctions* gl = mCtx->functions();
+    mFbo->bind(); // binds GL_FRAMEBUFFER (read too)
+    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    if (dstRowBytes == size_t(w) * 4)
+    {
+        // The common case (destination rows are exactly the frame): the whole
+        // rectangle in one call, bottom-up order kept.
+        gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst);
+    }
+    else
+    {
+        // Wider destination rows (the grow-only texture is screen-sized while
+        // the window is smaller): per-row reads honour the pitch.
+        for (int row = 0; row < h; ++row)
+            gl->glReadPixels(0, row, w, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst + size_t(row) * dstRowBytes);
+    }
+    mFbo->release();
+    // Restore the default: this is the same context QRhi renders with
+    // (graphicsDevice()), so the pixel-store state must not leak into its transfers.
+    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
 void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
@@ -196,32 +212,10 @@ void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
         return;
     }
 
-    QOpenGLFunctions* gl = mCtx->functions();
-    mFbo->bind();
-    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    uchar* base = dst.data;
     // PixelBox::rowPitch counts PIXELS in Ogre 14 (measured: a 1920-wide locked
     // region reports 1920, not 7680), so byte addressing needs the format size.
     const size_t dstRowBytes = dst.rowPitch * Ogre::PixelUtil::getNumElemBytes(dst.format);
-    if (dst.rowPitch == size_t(w))
-    {
-        // The common case (texture is exactly the frame): the whole rectangle in
-        // one call, bottom-up order kept.
-        gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, base);
-    }
-    else
-    {
-        // Wider destination rows (the grow-only texture is screen-sized while
-        // the window is smaller): per-row reads honour the pitch. (Measured:
-        // one call with GL_UNPACK_ROW_LENGTH set does NOT honour it on this
-        // Mesa - only row 0 lands - so no shortcut here.)
-        for (int row = 0; row < h; ++row)
-            gl->glReadPixels(0, row, w, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, base + size_t(row) * dstRowBytes);
-    }
-    mFbo->release();
-    // Restore the default (same shared-context reason as in readback()) before
-    // handing the thread over to Ogre's side.
-    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    readFboRect(dst.data, w, h, dstRowBytes);
 
     // unlock() pushes the pixels through Ogre's side (GL texture upload or
     // Vulkan staging): the context handover belongs to the fused entry point.

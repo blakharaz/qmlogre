@@ -71,6 +71,14 @@ private:
     /// (Re)allocates the FBO; must be called with the GL context current.
     bool createFbo(int w, int h);
 
+    /// Reads the current FBO rect (bottom-up, readbackIsBottomUp()) into `dst`,
+    /// honouring wider destination rows (`dstRowBytes`) with per-row reads -
+    /// measured: this Mesa ignores GL_UNPACK_ROW_LENGTH (only row 0 lands), so
+    /// there is no single-call shortcut for that case. Must be called with our
+    /// context current; restores the pixel-store state for QRhi, which renders
+    /// through this same context.
+    void readFboRect(uchar* dst, int w, int h, size_t dstRowBytes);
+
     /// The Ogre window the overlay is drawn into, kept for activateOgreContext().
     Ogre::RenderWindow* mWin = nullptr;
 

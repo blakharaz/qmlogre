@@ -14,7 +14,7 @@ void OverlayBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     // The portable baseline kept as the fallback for backends without a fused
     // path: the QImage from readback() (a view on the backend's own buffer) and
     // one blitFromMemory into the top-left of a possibly larger texture.
-    const QImage img = readback();
+    QImage img = readback();
     if (img.isNull())
     {
         qWarning() << "OverlayBackend: QML frame readback failed";
@@ -23,9 +23,12 @@ void OverlayBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
 
     const int w = qMin(img.width(), int(buf.getWidth()));
     const int h = qMin(img.height(), int(buf.getHeight()));
-    // const_cast: PixelBox stores a non-const uchar* by design (it is also the
-    // type for writable targets); this blit only reads from the image.
-    const Ogre::PixelBox src(Ogre::Box(0, 0, w, h), Ogre::PF_A8R8G8B8, const_cast<uchar*>(img.constBits()));
+    // PixelBox takes a writable uchar* by design (the same type serves blit
+    // destinations), and QImage::bits() hands one out without casting const away.
+    // On an image that views foreign memory (GL backends' readback) bits()
+    // detaches into a private copy - acceptable here precisely because this is
+    // the fallback: backends with a fused path override readbackInto().
+    const Ogre::PixelBox src(Ogre::Box(0, 0, w, h), Ogre::PF_A8R8G8B8, img.bits());
 
     // blitFromMemory touches the Ogre texture's GPU side (a GL context on the GL
     // render systems), which the caller can only get right by knowing the backend -
