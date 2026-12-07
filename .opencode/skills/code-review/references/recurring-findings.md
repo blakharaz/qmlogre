@@ -92,9 +92,16 @@ git ls-files -z '*.cpp' '*.h' | grep -zv '^vulkan-shim/' |
     sh -c 'apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq clang-format >/dev/null 2>&1 && cd /src && xargs -0 -r clang-format --dry-run --Werror'
 ```
 
-- Validate workflows with actionlint (podman `rhysd/actionlint:latest`, `-w`),
-  shell scripts with `sh -n`, QML with qmllint, and the runtime smoke with
-  `QT_QPA_PLATFORM=xcb EGL_PLATFORM=x11 QT_XCB_GL_INTEGRATION=xcb_egl`.
+- Validate workflows with actionlint, shell scripts with `sh -n`, QML with
+  qmllint, and the runtime smoke with `QT_QPA_PLATFORM=xcb EGL_PLATFORM=x11
+  QT_XCB_GL_INTEGRATION=xcb_egl`. The container form is:
+
+```sh
+podman run --rm -v "$PWD":/repo:ro,Z -w /repo docker.io/rhysd/actionlint:latest -color
+```
+
+  `-w` belongs to `podman` (workdir), not to `actionlint`; passing `-w` to
+  actionlint fails with `flag provided but not defined: -w`.
 
 ## Review discipline
 

@@ -12,7 +12,10 @@ successive CI/bot rounds.
 
 Load the vendored `cpp` skill first — it is the MIT-licensed C++ conventions hub
 from `nerdneilsfield/skills` and supplies the language/ownership/interface rules.
-This skill adds this repository's gates and its recurring finding patterns.
+This skill adds this repository's gates and its recurring finding patterns. Two
+focused references are consulted only when the diff touches their area:
+`references/cmake-build.md` (CMake, install/export, CI wiring) and
+`references/qml-qt.md` (QML, Qt Quick, input and teardown).
 
 Repository overrides of the upstream hub's defaults: this project is **C++20**
 (not C++23), uses **Qt Test + CTest** (not Catch2), and keeps its existing Qt/Ogre
