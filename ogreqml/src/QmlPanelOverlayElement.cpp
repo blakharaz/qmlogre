@@ -99,9 +99,8 @@ void QmlPanelOverlayElement::_update()
     // at parse time the target usually does not exist yet, and it may disappear
     // while the overlay lives on.
     mTarget = findTarget(mTargetName);
-    const Ogre::TexturePtr tex = mTarget ? mTarget->getOgreTexture() : Ogre::TexturePtr();
 
-    if (tex)
+    if (const Ogre::TexturePtr tex = mTarget ? mTarget->getOgreTexture() : Ogre::TexturePtr(); tex)
     {
         if (getMaterialName().empty() && mAutoMaterialName.empty())
         {

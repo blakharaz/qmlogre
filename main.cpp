@@ -246,7 +246,7 @@ int main(int argc, char** argv)
 
     // Read the arguments after Qt had its say: -platform xcb and other Qt-owned
     // options must not be reported as unknown by our own parser.
-    const AppSettings settings = settingsFromCommandLine(app.arguments());
+    const AppSettings settings = settingsFromCommandLine(QGuiApplication::arguments());
     if (!settings.ok)
         return 1;
 

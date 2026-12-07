@@ -60,6 +60,13 @@ public:
     explicit QmlPanelOverlayElement(const Ogre::String& name);
     ~QmlPanelOverlayElement() override;
 
+    // The destructor releases the auto-created material, so instances are not
+    // trivially copyable or movable (Ogre creates them by name in the factory).
+    QmlPanelOverlayElement(const QmlPanelOverlayElement&) = delete;
+    QmlPanelOverlayElement& operator=(const QmlPanelOverlayElement&) = delete;
+    QmlPanelOverlayElement(QmlPanelOverlayElement&&) = delete;
+    QmlPanelOverlayElement& operator=(QmlPanelOverlayElement&&) = delete;
+
     /// The `target` XML property: name of the QmlRenderTarget to draw.
     void setQmlTarget(std::string_view name)
     {
