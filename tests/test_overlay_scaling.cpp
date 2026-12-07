@@ -40,6 +40,30 @@ private slots:
         QVERIFY(uv.right > 0.0f); // no window/texture swap: right/bottom are fractions
     }
 
+    void flippedUvSwapsTheRegionSVerticalEdges() const
+    {
+        // The fused readback (issues #17-#19) keeps GL's bottom-up rows: the panel
+        // samples the same texel rect with inverted V, so the panel's top edge
+        // (v1) lands on the region's *last* row and the bottom edge (v2) on row 0.
+        const QmlPanelUvRect uv = qmlPanelUvRect(800, 600, 1024, 768, true);
+        QVERIFY(uv.top > uv.bottom); // inverted, not equal or clamped
+        QVERIFY2(qFuzzyCompare(uv.top, float(600) / float(768)) && qFuzzyCompare(uv.bottom, 0.0f),
+                 "flipV must map (0,0,u2,v2) to (0,v2,u2,0)");
+        QVERIFY(qFuzzyCompare(uv.left, 0.0f) && qFuzzyCompare(uv.right, float(800) / float(1024)));
+    }
+
+    void flippedAndUnflippedCoverTheSameRegion() const
+    {
+        // Flipping changes only the direction of V across the same sub-region -
+        // a flipped sample must never leave the allocated rect.
+        const QmlPanelUvRect normal = qmlPanelUvRect(800, 600, 1024, 768, false);
+        const QmlPanelUvRect flipped = qmlPanelUvRect(800, 600, 1024, 768, true);
+        QVERIFY(qFuzzyCompare(normal.top, flipped.bottom));
+        QVERIFY(qFuzzyCompare(normal.bottom, flipped.top));
+        QVERIFY(qFuzzyCompare(normal.left, flipped.left));
+        QVERIFY(qFuzzyCompare(normal.right, flipped.right));
+    }
+
     void textureAllocationStartsAtTheFirstWindowSize() const
     {
         const TextureGrowPlan plan = planTextureGrow(0, 0, 800, 600);

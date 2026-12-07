@@ -1,6 +1,14 @@
 #include "QtGlBackend.h"
 
 #include <QDebug>
+#include <QOpenGLFunctions>
+
+#include <OgreHardwarePixelBuffer.h>
+
+// Not every GL2 header Qt's function wrappers pull in defines these.
+#ifndef GL_BGRA
+#define GL_BGRA 0x80E0
+#endif
 
 QtGlBackend::~QtGlBackend()
 {
@@ -136,15 +144,88 @@ QImage QtGlBackend::readback()
     if (!mFbo)
         return QImage();
 
-    QImage img = mFbo->toImage();
-    if (img.isNull())
+    // One glReadPixels for the whole rectangle into a reused buffer (PLAN.md §7c
+    // candidates 1+2, issues #17-#18): toImage() allocated a fresh QImage per
+    // frame and a per-row read loop existed only to undo the bottom-up order -
+    // 768 driver calls at 1024x768. The order is now kept (readbackIsBottomUp())
+    // and the flip moves to where it is free: the panel samples the region with
+    // an inverted V. The pixels stay premultiplied, exactly as the scene graph
+    // drew them (QmlPanelMaterial composites with ONE/ONE_MINUS_SRC_ALPHA).
+    const int stride = mWidth * 4;
+    const qsizetype bytes = qsizetype(stride) * mHeight;
+    if (mPixelBuf.size() != bytes)
+        mPixelBuf.resize(bytes);
+
+    QOpenGLFunctions* gl = mCtx->functions();
+    mFbo->bind(); // binds GL_FRAMEBUFFER (read too)
+    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    gl->glReadPixels(0, 0, mWidth, mHeight, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, mPixelBuf.data());
+    mFbo->release();
+    // Restore the default: this is the same context QRhi renders with
+    // (graphicsDevice()), so the pixel-store state must not leak into its transfers.
+    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
+    // The QImage is a view on our buffer (owned, alive until the next readback -
+    // the caller uploads immediately, which is the contract around readback()).
+    // It is bottom-up: QImage's first row is the bottom of the frame.
+    return QImage(reinterpret_cast<const uchar*>(mPixelBuf.constData()), mWidth, mHeight, stride,
+                  QImage::Format_ARGB32);
+}
+
+void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
+{
+    if (!mFbo)
+        return;
+
+    // Fused single copy (PLAN.md §7c candidate 2, issue #19): glReadPixels writes
+    // directly into the locked texture buffer, so neither mPixelBuf nor
+    // blitFromMemory's staging copy ever sees the frame. lock(WRITE_ONLY) is
+    // CPU-side memory for both render systems here (GL: the default buffer
+    // uploaded on unlock, Vulkan: its staging buffer); the GPU-side handover is
+    // unlock() itself, which needs Ogre's side active - GL3Plus runs texSubImage
+    // in its context, Vulkan records on its device.
+    const int w = qMin(mWidth, int(buf.getWidth()));
+    const int h = qMin(mHeight, int(buf.getHeight()));
+
+    // Lock only the frame-sized top-left region - not the whole grow-only texture.
+    const Ogre::PixelBox& dst = buf.lock(Ogre::Box(0, 0, w, h), Ogre::HardwareBuffer::HBL_WRITE_ONLY);
+    if (!dst.data)
     {
-        qWarning() << "QtGlBackend: FBO readback failed";
-        return img;
+        qWarning() << "QtGlBackend: could not lock the overlay texture buffer";
+        buf.unlock();
+        return;
     }
 
-    if (img.format() != QImage::Format_ARGB32)
-        img = img.convertToFormat(QImage::Format_ARGB32);
+    QOpenGLFunctions* gl = mCtx->functions();
+    mFbo->bind();
+    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    uchar* base = dst.data;
+    // PixelBox::rowPitch counts PIXELS in Ogre 14 (measured: a 1920-wide locked
+    // region reports 1920, not 7680), so byte addressing needs the format size.
+    const size_t dstRowBytes = dst.rowPitch * Ogre::PixelUtil::getNumElemBytes(dst.format);
+    if (dst.rowPitch == size_t(w))
+    {
+        // The common case (texture is exactly the frame): the whole rectangle in
+        // one call, bottom-up order kept.
+        gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, base);
+    }
+    else
+    {
+        // Wider destination rows (the grow-only texture is screen-sized while
+        // the window is smaller): per-row reads honour the pitch. (Measured:
+        // one call with GL_UNPACK_ROW_LENGTH set does NOT honour it on this
+        // Mesa - only row 0 lands - so no shortcut here.)
+        for (int row = 0; row < h; ++row)
+            gl->glReadPixels(0, row, w, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, base + size_t(row) * dstRowBytes);
+    }
+    mFbo->release();
+    // Restore the default (same shared-context reason as in readback()) before
+    // handing the thread over to Ogre's side.
+    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 
-    return img;
+    // unlock() pushes the pixels through Ogre's side (GL texture upload or
+    // Vulkan staging): the context handover belongs to the fused entry point.
+    if (!activateOgreContext())
+        qWarning() << "QtGlBackend: no usable Ogre context for the texture unlock";
+    buf.unlock();
 }

@@ -2,11 +2,38 @@
 #include "GlBackend.h"
 #include "VulkanBackend.h"
 
+#include <OgreHardwarePixelBuffer.h>
 #include <OgreRenderSystem.h>
 
 #include <QDebug>
 #include <QStringList>
 #include <memory>
+
+void OverlayBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
+{
+    // The portable baseline kept as the fallback for backends without a fused
+    // path: the QImage from readback() (a view on the backend's own buffer) and
+    // one blitFromMemory into the top-left of a possibly larger texture.
+    const QImage img = readback();
+    if (img.isNull())
+    {
+        qWarning() << "OverlayBackend: QML frame readback failed";
+        return;
+    }
+
+    const int w = qMin(img.width(), int(buf.getWidth()));
+    const int h = qMin(img.height(), int(buf.getHeight()));
+    // const_cast: PixelBox stores a non-const uchar* by design (it is also the
+    // type for writable targets); this blit only reads from the image.
+    const Ogre::PixelBox src(Ogre::Box(0, 0, w, h), Ogre::PF_A8R8G8B8, const_cast<uchar*>(img.constBits()));
+
+    // blitFromMemory touches the Ogre texture's GPU side (a GL context on the GL
+    // render systems), which the caller can only get right by knowing the backend -
+    // so it lives here, same as the fused path activating before its unlock().
+    if (!activateOgreContext())
+        return;
+    buf.blitFromMemory(src, Ogre::Box(0, 0, w, h));
+}
 
 QStringList knownOverlayBackends()
 {

@@ -12,6 +12,7 @@ namespace Ogre
 {
     class RenderWindow;
     class RenderSystem;
+    class HardwarePixelBuffer;
 } // namespace Ogre
 
 /// The driver-specific half of the QML overlay: everything that has to know which
@@ -23,10 +24,12 @@ namespace Ogre
 /// (QQuickRenderControl, the QML engine, input forwarding, the Ogre manual texture
 /// and the panel UV) is render-system agnostic and stays there.
 ///
-/// The current implementation is CPU-readback based (`readback()` -> Ogre
-/// `blitFromMemory`). Direct texture sharing (PLAN.md §7 stretch) would add a
-/// "give Ogre a handle to the render target" entry point here, which is exactly
-/// why the seam lives at this boundary.
+/// The current implementation is CPU-readback based: `readbackInto()` fuses the
+/// readback and the texture upload (GL backends read straight into the locked Ogre
+/// buffer; the default keeps the portable `readback()` + `blitFromMemory` pair).
+/// Direct texture sharing (PLAN.md §7 stretch) would add a "give Ogre a handle to
+/// the render target" entry point here, which is exactly why the seam lives at
+/// this boundary.
 class OverlayBackend
 {
 public:
@@ -61,7 +64,10 @@ public:
     virtual void doneCurrent() = 0;
 
     /// Copies the rendered frame out of the render target, always ARGB32, size of
-    /// the last create()/resize(). Null image on failure.
+    /// the last create()/resize(). Null image on failure. GL backends return a VIEW
+    /// on the backend's own buffer - it is valid only until the next readback() or
+    /// resize(), so callers upload immediately. The row order is described by
+    /// readbackIsBottomUp(); readbackInto() is the intended fused entry point.
     virtual QImage readback() = 0;
 
     /// Makes the *Ogre* render window's context current. Required before touching
@@ -72,6 +78,24 @@ public:
     /// a per-thread context (Vulkan) have nothing to activate: they release ours
     /// and report success.
     virtual bool activateOgreContext() = 0;
+
+    /// Readback and upload in one entry point: writes the last create()/resize()
+    /// frame straight into the Ogre texture buffer, into its top-left `w x h`
+    /// region (the texture may be a larger grow-only allocation). The backend owns
+    /// the Ogre-context handover around the write, since it alone knows where the
+    /// pixels may go without an intermediate copy. The default keeps the portable
+    /// baseline for backends without a fused path: `readback()` plus one
+    /// `blitFromMemory()` of its image.
+    virtual void readbackInto(Ogre::HardwarePixelBuffer& buf);
+
+    /// The row order readback()/readbackInto() leave in memory: true keeps GL's
+    /// native bottom-up order (no flip in the copy path at all - whoever samples
+    /// the texture compensates, see mapQmlPanelTexture), false means top-down like
+    /// the QImage itself. A backend that flips must do it in both entry points.
+    virtual bool readbackIsBottomUp() const
+    {
+        return false;
+    }
 };
 
 /// What to do with a render system the component has no backend for.

@@ -27,13 +27,14 @@ public:
     /// region of it. `winW`/`winH` are the overlay's pixel size, not the texture's:
     /// the texture is allocated for the largest size seen so it survives a resize
     /// (see QmlRenderTarget::ensureOgreTexture), so the panel starts out mapping
-    /// only the window-sized top-left region of it.
-    void show(const Ogre::TexturePtr& tex, int winW, int winH);
+    /// only the window-sized top-left region of it. `flipV` matches the texture's
+    /// row order (QmlRenderTarget::textureIsBottomUp).
+    void show(const Ogre::TexturePtr& tex, int winW, int winH, bool flipV = false);
 
     /// Maps the window-sized sub-region of the (possibly larger) texture onto the
     /// full panel, and rebinds the material's sampler when the texture object
     /// itself changed.
-    void resize(const Ogre::TexturePtr& tex, int winW, int winH);
+    void resize(const Ogre::TexturePtr& tex, int winW, int winH, bool flipV = false);
 
     /// Removes overlay and element from `OverlayManager`.
     void hide();

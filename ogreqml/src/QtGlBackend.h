@@ -2,6 +2,7 @@
 
 #include "OverlayBackend.h"
 
+#include <QByteArray>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
@@ -11,17 +12,19 @@
 namespace Ogre
 {
     class RenderWindow;
-}
+    class HardwarePixelBuffer;
+} // namespace Ogre
 
 /// The Qt Quick side of OverlayBackend, shared by every render system that keeps
 /// QML on OpenGL: our own GL context + offscreen surface, a w x h FBO handed to the
 /// scene graph as render target, and the CPU readback of that FBO.
 ///
-/// Nothing here knows about Ogre - the two render systems meet only through the
-/// QImage from readback(), which the caller uploads to an Ogre texture. What differs
-/// per render system is how (or whether) Ogre's own context has to be activated, so
-/// `activateOgreContext()` is left to the subclasses: GlBackend (GL3+/legacy GL) and
-/// VulkanBackend.
+/// The two render systems meet through the CPU frame: readbackInto() writes it
+/// into an Ogre pixel buffer (fused: glReadPixels lands in the locked buffer),
+/// readback() hands back the same pixels as a QImage for callers that upload
+/// themselves. What differs per render system is how (or whether) Ogre's own
+/// context has to be activated, so `activateOgreContext()` is left to the
+/// subclasses: GlBackend (GL3+/legacy GL) and VulkanBackend.
 class QtGlBackend : public OverlayBackend
 {
 public:
@@ -43,6 +46,18 @@ public:
     void doneCurrent() override;
 
     QImage readback() override;
+
+    /// The fused path: glReadPixels straight into the locked Ogre buffer, skipping
+    /// both the intermediate mPixelBuf and blitFromMemory's staging copy. Keeps
+    /// GL's bottom-up row order (readbackIsBottomUp()).
+    void readbackInto(Ogre::HardwarePixelBuffer& buf) override;
+
+    /// readback()/readbackInto() keep the FBO's native bottom-up rows - the only
+    /// flip is the panel's inverted V (see mapQmlPanelTexture).
+    bool readbackIsBottomUp() const override
+    {
+        return true;
+    }
 
 protected:
     /// The Ogre window handed to create(); GlBackend's activateOgreContext()
@@ -68,4 +83,8 @@ private:
 
     int mWidth = 0;
     int mHeight = 0;
+
+    /// Reused readback target (issue #17): one allocation covering the current
+    /// FBO, resized only when the FBO size changes - never per frame.
+    QByteArray mPixelBuf;
 };

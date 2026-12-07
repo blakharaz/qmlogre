@@ -1,0 +1,5 @@
+test_renderer_selection 2 0.00771091
+test_overlay_scaling 2 0.00775258
+test_sync_ack 2 0.00740585
+test_input_translation 2 0.00774482
+---

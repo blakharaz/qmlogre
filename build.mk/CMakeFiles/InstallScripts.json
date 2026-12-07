@@ -1,0 +1,8 @@
+{
+	"InstallScripts" : 
+	[
+		"/tmp/opencode/readback/build/cmake_install.cmake",
+		"/tmp/opencode/readback/build/tests/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

@@ -1,0 +1,11 @@
+-rootPath
+/tmp/opencode/readback
+-cmake-output
+-output-file
+/tmp/opencode/readback/build/.qt/qml_imports/OgreQmlProto_conf.cmake
+-importPath
+/tmp/opencode/readback/build
+-importPath
+/usr/lib/qt6/qml
+-qrcFiles
+/tmp/opencode/readback/build/.qt/rcc/qml_overlay.qrc

@@ -1,0 +1,112 @@
+Start testing: Dec 07 23:31 CET
+----------------------------------------------------------
+1/4 Testing: test_renderer_selection
+1/4 Test: test_renderer_selection
+Command: "/tmp/opencode/readback/build/tests/test_renderer_selection"
+Directory: /tmp/opencode/readback/build/tests
+"test_renderer_selection" start time: Dec 07 23:31 CET
+Output:
+----------------------------------------------------------
+********* Start testing of TestRendererSelection *********
+Config: Using QtTest library 6.12.1, Qt 6.12.1 (x86_64-little_endian-lp64 shared (dynamic) release build; by GCC 16.2.1 20260810), cachyos unknown
+PASS   : TestRendererSelection::initTestCase()
+PASS   : TestRendererSelection::exactNameWins()
+PASS   : TestRendererSelection::uniqueFragmentResolves()
+PASS   : TestRendererSelection::fragmentMatchingIsCaseInsensitive()
+PASS   : TestRendererSelection::ambiguousFragmentIsRejected()
+PASS   : TestRendererSelection::exactMatchBeatsAnEarlierPartial()
+PASS   : TestRendererSelection::unknownFragmentYieldsNothing()
+PASS   : TestRendererSelection::emptyRequestIsAmbiguous()
+PASS   : TestRendererSelection::cleanupTestCase()
+Totals: 9 passed, 0 failed, 0 skipped, 0 blacklisted, 1ms
+********* Finished testing of TestRendererSelection *********
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Passed.
+"test_renderer_selection" end time: Dec 07 23:31 CET
+"test_renderer_selection" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/4 Testing: test_overlay_scaling
+2/4 Test: test_overlay_scaling
+Command: "/tmp/opencode/readback/build/tests/test_overlay_scaling"
+Directory: /tmp/opencode/readback/build/tests
+"test_overlay_scaling" start time: Dec 07 23:31 CET
+Output:
+----------------------------------------------------------
+********* Start testing of TestOverlayScaling *********
+Config: Using QtTest library 6.12.1, Qt 6.12.1 (x86_64-little_endian-lp64 shared (dynamic) release build; by GCC 16.2.1 20260810), cachyos unknown
+PASS   : TestOverlayScaling::initTestCase()
+PASS   : TestOverlayScaling::uvCoversWholeTextureWhenWindowMatchesAllocation()
+PASS   : TestOverlayScaling::uvSamplesTheWindowRectNotTheWholeAllocation()
+PASS   : TestOverlayScaling::uvIsRelativeAndNeverFlipped()
+PASS   : TestOverlayScaling::flippedUvSwapsTheRegionSVerticalEdges()
+PASS   : TestOverlayScaling::flippedAndUnflippedCoverTheSameRegion()
+PASS   : TestOverlayScaling::textureAllocationStartsAtTheFirstWindowSize()
+PASS   : TestOverlayScaling::textureAllocationIsReusedWhenWindowFits()
+PASS   : TestOverlayScaling::textureAllocationGrowsKeepingTheOldExtent()
+PASS   : TestOverlayScaling::scaleModeAcceptsTheKnownModesCaseInsensitively()
+PASS   : TestOverlayScaling::emptyScaleModeIsTheSilentDefault()
+PASS   : TestOverlayScaling::unknownScaleModeFallsBackAndIsReported()
+PASS   : TestOverlayScaling::cleanupTestCase()
+Totals: 13 passed, 0 failed, 0 skipped, 0 blacklisted, 1ms
+********* Finished testing of TestOverlayScaling *********
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Passed.
+"test_overlay_scaling" end time: Dec 07 23:31 CET
+"test_overlay_scaling" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/4 Testing: test_sync_ack
+3/4 Test: test_sync_ack
+Command: "/tmp/opencode/readback/build/tests/test_sync_ack"
+Directory: /tmp/opencode/readback/build/tests
+"test_sync_ack" start time: Dec 07 23:31 CET
+Output:
+----------------------------------------------------------
+********* Start testing of TestSyncAckParse *********
+Config: Using QtTest library 6.12.1, Qt 6.12.1 (x86_64-little_endian-lp64 shared (dynamic) release build; by GCC 16.2.1 20260810), cachyos unknown
+PASS   : TestSyncAckParse::initTestCase()
+PASS   : TestSyncAckParse::counterIsData32TwoAndThree()
+PASS   : TestSyncAckParse::counterKeepsBothHalvesOfThe64BitValue()
+PASS   : TestSyncAckParse::timestampNeverLeaksIntoTheCounter()
+PASS   : TestSyncAckParse::cleanupTestCase()
+Totals: 5 passed, 0 failed, 0 skipped, 0 blacklisted, 1ms
+********* Finished testing of TestSyncAckParse *********
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"test_sync_ack" end time: Dec 07 23:31 CET
+"test_sync_ack" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/4 Testing: test_input_translation
+4/4 Test: test_input_translation
+Command: "/tmp/opencode/readback/build/tests/test_input_translation"
+Directory: /tmp/opencode/readback/build/tests
+"test_input_translation" start time: Dec 07 23:31 CET
+Output:
+----------------------------------------------------------
+********* Start testing of TestInputTranslation *********
+Config: Using QtTest library 6.12.1, Qt 6.12.1 (x86_64-little_endian-lp64 shared (dynamic) release build; by GCC 16.2.1 20260810), cachyos unknown
+PASS   : TestInputTranslation::initTestCase()
+PASS   : TestInputTranslation::ogreButtonsMapToQtButtons()
+PASS   : TestInputTranslation::enumCollisionIsDocumented()
+PASS   : TestInputTranslation::middleClickFromTheQtBridgeMapsToMiddle()
+PASS   : TestInputTranslation::nonButtonsAreRejected()
+PASS   : TestInputTranslation::cleanupTestCase()
+Totals: 6 passed, 0 failed, 0 skipped, 0 blacklisted, 1ms
+********* Finished testing of TestInputTranslation *********
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Passed.
+"test_input_translation" end time: Dec 07 23:31 CET
+"test_input_translation" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 07 23:31 CET
