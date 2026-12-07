@@ -5,6 +5,8 @@
 
 #include <OgreHardwarePixelBuffer.h>
 
+#include <utility>
+
 // Not every GL2 header Qt's function wrappers pull in defines these.
 #ifndef GL_BGRA
 #define GL_BGRA 0x80E0
@@ -199,9 +201,38 @@ void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
     }
     else
     {
-        // ES contexts have no GL_PACK_ROW_LENGTH: per-row reads honour the pitch.
+        // ES contexts have no GL_PACK_ROW_LENGTH, and GL_BGRA with
+        // GL_UNSIGNED_INT_8_8_8_8_REV is not a valid ES read pair either:
+        // GL_BGRA is accepted only with GL_UNSIGNED_BYTE and only when
+        // GL_EXT_read_format_bgra is reported. A rejected read would leave the
+        // destination untouched, so the ES tier reads what the spec guarantees.
+        const bool bgraExt = mCtx->hasExtension("GL_EXT_read_format_bgra");
+        const GLenum format = bgraExt ? GL_BGRA : GL_RGBA;
         for (int row = 0; row < h; ++row)
-            gl->glReadPixels(0, row, w, 1, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst + size_t(row) * dstRowBytes);
+            gl->glReadPixels(0, row, w, 1, format, GL_UNSIGNED_BYTE, dst + size_t(row) * dstRowBytes);
+        if (!bgraExt)
+        {
+            // RGBA lands as R,G,B,A bytes; everything downstream (the premultiplied
+            // A8R8G8B8 upload convention) wants B,G,R,A. ES is the fallback tier in
+            // this project, so the in-place swap is acceptable there.
+            for (int row = 0; row < h; ++row)
+            {
+                uchar* p = dst + size_t(row) * dstRowBytes;
+                for (int col = 0; col < w; ++col, p += 4)
+                    std::swap(p[0], p[2]);
+            }
+        }
+        // Only the ES tier checks: the desktop form/type pair is core-guaranteed,
+        // and glGetError() is an implicit sync point that would stall the tight
+        // desktop path every frame. A failed ES read leaves stale pixels, which
+        // the warning below makes visible (warn once, the cause does not flip).
+        if (gl->glGetError() != GL_NO_ERROR)
+        {
+            static bool warned = false;
+            if (!warned)
+                qWarning() << "QtGlBackend: ES glReadPixels failed - overlay may show stale pixels";
+            warned = true;
+        }
     }
     mFbo->release();
     // Restore the default: this is the same context QRhi renders with
