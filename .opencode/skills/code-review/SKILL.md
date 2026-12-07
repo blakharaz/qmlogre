@@ -46,10 +46,14 @@ dependencies; do not propose library or standard upgrades as review findings.
    - For packaging/config changes: if `scripts/verify-installed-package.sh`
      exists, run it with both an automatic and an explicit prefix; otherwise say
      the installed-package check is unavailable.
-   - For runtime/UI changes: use the smoke entry point that exists (`run.sh`).
-     Check only markers its application actually emits — `examples/consumer/main.cpp`
-     emits `consumer: window mapped` and `consumer: overlay ready`; if that
-     emitter is absent from the revision, the marker check is unavailable.
+   - For runtime/UI changes: always bound the smoke run, e.g.
+     `timeout 5s ./run.sh` (PLAN.md). Exit 124 means it was still running when
+     killed (good); 134/139 mean abort/segfault (bad). `run.sh` launches
+     `build/OgreQmlProto`, so check only markers that binary emits. The
+     `consumer: window mapped` and `consumer: overlay ready` markers belong to
+     `examples/consumer/main.cpp` and are checked by the installed-package
+     script's consumer run, not by `run.sh`; if that emitter is absent from the
+     revision, the marker check is unavailable.
 2. **Review pass**: read every hunk and check it against
    `references/recurring-findings.md`. Look for lifecycle, ownership, API-contract
    and cross-resource problems before style.
@@ -58,10 +62,10 @@ dependencies; do not propose library or standard upgrades as review findings.
    manual string concatenation (`std::format`), C arrays in tests (`std::array`),
    copy/move semantics after a destructor, name hiding/shadowing, and deep nesting.
    External C APIs that force `void*` may be annotated `// NOSONAR` with a reason.
-4. **Fix and re-verify only when authorized**: a review request alone authorizes
-   reading and reporting, not modifying, committing or pushing. If the user asks
-   for fixes, apply them in one logical review-fix commit, re-run the mechanical
-   gates, and push only if they also ask for that. Do not post
+4. **Fix and re-verify only when authorized**: a review request authorizes only
+   reading and reporting. A request for fixes authorizes edits and gate re-runs,
+   but **not** commits or pushes. Commit only if the user explicitly asks for a
+   commit, and push only if they explicitly ask for a push. Do not post
    `@coderabbitai review` comments — CodeRabbit runs on PR changes by itself.
 
 ## Reporting
