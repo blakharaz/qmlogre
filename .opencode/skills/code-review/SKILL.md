@@ -30,15 +30,26 @@ dependencies; do not propose library or standard upgrades as review findings.
 
 ## Sequence
 
-1. **Mechanical gates first** (a finding here is cheaper than a review finding):
+1. **Mechanical gates first** (a finding here is cheaper than a review finding).
+   Use only gates that exist at the revision under review; report an absent gate
+   as unavailable, never as passing:
    - `clang-format --dry-run --Werror` on all tracked `*.cpp`/`*.h` with both the
-     local version and 21 in a container (see `references/recurring-findings.md`).
+     local version and 21 in a container. Pass filenames to the container as
+     NUL-delimited data on stdin — never interpolate a filename into `sh -c` —
+     and mount the checkout read-only for the dry-run check (see
+     `references/recurring-findings.md`).
    - `actionlint` on `.github/workflows/*.yml`; `sh -n` on changed shell scripts.
-   - Configure/build static, shared (`-DOGREQML_SHARED=ON`) and coverage
-     (`-DOGREQML_COVERAGE=ON`) variants; `ctest --test-dir <build>`.
-   - For runtime/UI changes: the smoke run and, for packaging/config changes,
-     `scripts/verify-installed-package.sh` with both an automatic and an explicit
-     prefix.
+   - Configure and build the variants this revision actually defines: check
+     `CMakeLists.txt` for `OGREQML_SHARED`, `OGREQML_COVERAGE`, `enable_testing()`
+     and registered tests before using `-DOGREQML_SHARED=ON`,
+     `-DOGREQML_COVERAGE=ON` or `ctest`.
+   - For packaging/config changes: if `scripts/verify-installed-package.sh`
+     exists, run it with both an automatic and an explicit prefix; otherwise say
+     the installed-package check is unavailable.
+   - For runtime/UI changes: use the smoke entry point that exists (`run.sh`).
+     Check only markers its application actually emits — `examples/consumer/main.cpp`
+     emits `consumer: window mapped` and `consumer: overlay ready`; if that
+     emitter is absent from the revision, the marker check is unavailable.
 2. **Review pass**: read every hunk and check it against
    `references/recurring-findings.md`. Look for lifecycle, ownership, API-contract
    and cross-resource problems before style.
@@ -47,9 +58,11 @@ dependencies; do not propose library or standard upgrades as review findings.
    manual string concatenation (`std::format`), C arrays in tests (`std::array`),
    copy/move semantics after a destructor, name hiding/shadowing, and deep nesting.
    External C APIs that force `void*` may be annotated `// NOSONAR` with a reason.
-4. **Fix and re-verify**: apply all fixes in one logical review-fix commit, re-run
-   the mechanical gates, then push. Do not post `@coderabbitai review` comments —
-   CodeRabbit runs on PR changes by itself.
+4. **Fix and re-verify only when authorized**: a review request alone authorizes
+   reading and reporting, not modifying, committing or pushing. If the user asks
+   for fixes, apply them in one logical review-fix commit, re-run the mechanical
+   gates, and push only if they also ask for that. Do not post
+   `@coderabbitai review` comments — CodeRabbit runs on PR changes by itself.
 
 ## Reporting
 

@@ -69,22 +69,27 @@ finding that appeared once is likely to appear again in the same kind of code.
 - Install-prefix smoke scripts: use a fresh `mktemp -d` default with an exit
   trap, normalise trailing slashes, reject foreign-owned prefixes, pin
   `OgreQml_DIR` to the config just installed, and verify the cached value.
-- Require both readiness markers (`window mapped` and `overlay ready`): a window
-  can map even when the QML file failed to load.
+- When the revision emits them, require both readiness markers from
+  `examples/consumer/main.cpp` (`consumer: window mapped` and
+  `consumer: overlay ready`): a window can map even when the QML file failed to
+  load. Without that emitter, state that the marker check is unavailable — do
+  not invent output or reject a passing run for missing markers.
 
 ## CI / gates
 
-- `ctest` runs in every build leg; the sonar leg builds with
-  `OGREQML_COVERAGE=ON`, runs gcovr and passes `-Dsonar.coverageReportPaths`.
-  ccache is dropped from that leg because cache hits miss `.gcno` pairs.
-- CI clang-format is 21.1.8 while the local one is newer. Check both:
+- Where these gates exist: `ctest` runs in every build leg; the sonar leg builds
+  with `OGREQML_COVERAGE=ON`, runs gcovr and passes
+  `-Dsonar.coverageReportPaths`. ccache is dropped from that leg because cache
+  hits miss `.gcno` pairs. Verify their presence before using them.
+- CI clang-format is 21.1.8 while the local one is newer. Check both. Pass
+  filenames as data, not shell text: a tracked path containing `$(...)` must
+  never be interpolated into the container's `sh -c` program.
 
 ```sh
-files=$(git ls-files '*.cpp' '*.h' | grep -v 'vulkan-shim/')
-printf '%s\n' "$files" | xargs clang-format --dry-run --Werror
-timeout 300 podman run --rm -v "$PWD":/src:Z docker.io/library/ubuntu:26.04 \
-  sh -c "apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq clang-format >/dev/null 2>&1; cd /src; \
-  printf '%s\\n' \"$files\" | xargs clang-format --dry-run --Werror"
+git ls-files -z '*.cpp' '*.h' | grep -zv '^vulkan-shim/' | xargs -0 -r clang-format --dry-run --Werror
+git ls-files -z '*.cpp' '*.h' | grep -zv '^vulkan-shim/' |
+  timeout 300 podman run --rm -i -v "$PWD":/src:ro,Z docker.io/library/ubuntu:26.04 \
+    sh -c 'apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq clang-format >/dev/null 2>&1 && cd /src && xargs -0 -r clang-format --dry-run --Werror'
 ```
 
 - Validate workflows with actionlint (podman `rhysd/actionlint:latest`, `-w`),
