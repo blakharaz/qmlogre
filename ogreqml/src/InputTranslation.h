@@ -13,7 +13,7 @@
 /// `OgreBites::BUTTON_WHEEL_UP`. Treating that as the middle button is the
 /// middle-click fix (issue #14): wheel *moves* arrive as MOUSEWHEEL events, so
 /// no real wheel button ever reaches this mapping as a button event.
-constexpr inline Qt::MouseButton ogreButtonToQt(int button)
+constexpr Qt::MouseButton ogreButtonToQt(int button)
 {
     switch (button)
     {
