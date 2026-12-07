@@ -6,6 +6,7 @@
 #include <OgreOverlayManager.h>
 
 #include <atomic>
+#include <format>
 #include <map>
 #include <memory>
 
@@ -111,7 +112,7 @@ void QmlPanelOverlayElement::_update()
             // material the embedding application already owns, and teardown
             // must only remove a material this element created.
             static std::atomic<int> nextId{0};
-            mAutoMaterialName = getName() + "_QmlPanelMat" + std::to_string(nextId.fetch_add(1));
+            mAutoMaterialName = std::format("{}_QmlPanelMat{}", getName(), nextId.fetch_add(1));
 
             // Clone the *assigned* material (getMaterial(), not a name lookup
             // that could find a different group's material). Rebinding the
