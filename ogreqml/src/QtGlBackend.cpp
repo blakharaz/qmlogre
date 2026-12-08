@@ -194,9 +194,10 @@ void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
     gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     // The desktop/ES split decides the FORM first: GL_BGRA with
     // GL_UNSIGNED_INT_8_8_8_8_REV is a desktop-GL pair, so every desktop shape
-    // of the read (tight or pitched) uses it, and ES never sees it.
-    const bool desktopGl = mCtx->format().renderableType() == QSurfaceFormat::OpenGL;
-    if (desktopGl && dstRowBytes == size_t(w) * 4)
+    // of the read (tight or pitched) uses it, and ES never sees it. (The
+    // init-statement stays in scope across the whole if/else chain.)
+    if (const bool desktopGl = mCtx->format().renderableType() == QSurfaceFormat::OpenGL;
+        desktopGl && dstRowBytes == size_t(w) * 4)
     {
         // The common case (destination rows are exactly the frame): the whole
         // rectangle in one call, bottom-up order kept.
