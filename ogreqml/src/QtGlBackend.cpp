@@ -17,6 +17,18 @@
 
 namespace
 {
+    /// Empties glGetError()'s queue and reports how many errors came out of it.
+    /// glGetError() is sticky and reports anything that failed on this context
+    /// since the last read - including Qt Quick's own rendering through it - so a
+    /// call that wants to ask "did *this* call fail?" has to drain first.
+    int drainGlErrors(QOpenGLFunctions* gl)
+    {
+        int drained = 0;
+        while (gl->glGetError() != GL_NO_ERROR)
+            ++drained;
+        return drained;
+    }
+
     /// In-place R/B swap turning RGBA rows (the ES guaranteed read format) into the
     /// B,G,R,A byte order the premultiplied A8R8G8B8 upload convention uses.
     void swapRbInPlace(uchar* dst, size_t dstRowBytes, int w, int h)
@@ -255,6 +267,7 @@ bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, 
     // desktop path every frame. A failed read leaves some rows written and some
     // not, so it is reported (warn once - the cause does not flip) and the
     // caller decides what to do with a half-written destination.
+    drainGlErrors(gl);
     const bool ok = gl->glGetError() == GL_NO_ERROR;
     if (!ok)
     {
@@ -282,10 +295,18 @@ bool QtGlBackend::readFormatUsable()
     // One 1x1 read with the exact form readFboRectEs() would use, then the
     // error check: cheap enough to afford once per backend, and it decides
     // before any destination is touched.
+    //
+    // The answer is cached, so it has to be about the read format and nothing
+    // else: glGetError() reports errors from earlier work on this same context
+    // too (Qt Quick renders through it), and without draining that queue a
+    // leftover error would blacklist the format for the whole session.
     QOpenGLFunctions* gl = mCtx->functions();
     const GLenum format = mCtx->hasExtension("GL_EXT_read_format_bgra") ? GL_BGRA : GL_RGBA;
     mFbo->bind();
     gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    if (const int leftover = drainGlErrors(gl); leftover > 0)
+        qWarning() << "QtGlBackend: ignored" << leftover
+                   << "GL error(s) left on the context before probing the overlay read format";
     uint probe = 0;
     gl->glReadPixels(0, 0, 1, 1, format, GL_UNSIGNED_BYTE, &probe);
     mReadFormatOk = gl->glGetError() == GL_NO_ERROR;
