@@ -233,7 +233,7 @@ bool QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
     return ok;
 }
 
-bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes)
+bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes) const
 {
     // ES contexts have no GL_PACK_ROW_LENGTH, and GL_BGRA with
     // GL_UNSIGNED_INT_8_8_8_8_REV is not a valid ES read pair either:
@@ -261,8 +261,7 @@ bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, 
         // Warn once: a permanently rejected form is already caught by
         // readFormatUsable() before any upload starts, so reaching this every
         // frame means one context-level failure repeating - no use flooding the log.
-        static bool warned = false;
-        if (!warned)
+        if (static bool warned = false; !warned)
         {
             qWarning() << "QtGlBackend: ES glReadPixels failed - overlay may show stale pixels";
             warned = true;
@@ -335,8 +334,7 @@ void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     const size_t dstElemBytes = Ogre::PixelUtil::getNumElemBytes(dst.format);
     if (dstElemBytes != 4)
     {
-        static bool warned = false;
-        if (!warned)
+        if (static bool warned = false; !warned)
         {
             qWarning() << "QtGlBackend: the overlay texture must use a 32-bit pixel format,"
                           " the fused readback needs 4 bytes per pixel";

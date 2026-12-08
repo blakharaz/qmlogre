@@ -84,7 +84,7 @@ private:
     /// guarantees (GL_EXT_read_format_bgra when reported, else GL_RGBA with an
     /// in-place R/B swap), then one glGetError() - the only tier where checking
     /// is affordable, and the reason readFboRect() can report a failed read.
-    bool readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes);
+    bool readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes) const;
 
     /// Does this context accept the pixel read form readFboRect() would use?
     /// Desktop GL: yes, the pair is core. ES: one 1x1 probe, cached for the
