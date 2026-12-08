@@ -179,6 +179,8 @@ qt_add_executable(${PROJECT_NAME}
     OgreApp.cpp
     SceneControls.h
     SceneControls.cpp
+    FpsCounters.h
+    FpsCounters.cpp
     overlay.qml
 )
 

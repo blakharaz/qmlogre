@@ -143,9 +143,12 @@ private:
     void deliverToQuick(QMouseEvent& evt) const;
 
     /// The two halves of a QML frame; only renderIfDirty() calls them, so the
-    /// readback can never run against an FBO that was not just redrawn.
-    void render();
-    void updateOgreTexture();
+    /// readback can never run against an FBO that was not just redrawn. Each
+    /// returns false when its half did not run at all (no resources, or the
+    /// context switch failed); a readback the backend itself rejects is reported
+    /// by the backend.
+    bool render();
+    bool updateOgreTexture();
 
     /// Set by QQuickRenderControl::renderRequested/sceneChanged.
     void markDirty()

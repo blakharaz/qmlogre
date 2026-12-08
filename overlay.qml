@@ -25,12 +25,20 @@ Rectangle {
         property real rotationY: 0
         property bool wireframe: false
         property bool animate: false
+        function resetView() {}
+    }
+    QtObject {
+        id: inertFps
         property int appFps: 0
         property int overlayFps: 0
-        function resetView() {}
     }
     readonly property var scene:
         typeof sceneControls === "object" && sceneControls !== null ? sceneControls : inertScene
+
+    // The measurement side (FpsCounters in C++): render-loop frames and actual
+    // overlay frames per measured second, independent of the pose bridge.
+    readonly property var fps:
+        typeof fpsControls === "object" && fpsControls !== null ? fpsControls : inertFps
 
     readonly property var config:
         (typeof overlayConfig === "object" && overlayConfig !== null) ? overlayConfig : ({})
@@ -100,7 +108,7 @@ Rectangle {
                 // frames (render + readback + upload) per second. The overlay
                 // number is the one the dirty flag gates, so it drops to ~0
                 // when the UI is idle.
-                text: "App " + root.scene.appFps + "  UI " + root.scene.overlayFps
+                text: "App " + root.fps.appFps + "  UI " + root.fps.overlayFps
                 color: "#8f8"
                 font.pixelSize: 14 * root.uiScale
                 Layout.alignment: Qt.AlignVCenter

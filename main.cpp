@@ -5,6 +5,7 @@
 #include <array>
 #include <memory>
 
+#include "FpsCounters.h"
 #include "OgreApp.h"
 #include "QmlOverlayApplication.h"
 #include "SceneControls.h"
@@ -54,6 +55,12 @@ public:
         return mControls.get();
     }
 
+    /// The hud's counters, also a QML context property ("fpsControls").
+    FpsCounters* fpsCounters()
+    {
+        return mFps.get();
+    }
+
     /// The camera orbit, so the host can unhook it at the end.
     OrbitInput* orbit()
     {
@@ -72,6 +79,7 @@ public:
             mPumpToggle.reset();
         }
         mOrbit.reset();
+        mFps.reset();
         mControls.reset();
     }
 
@@ -90,6 +98,11 @@ protected:
         mControls = std::make_unique<SceneControls>();
         mControls->setTarget(mScene.headNode, mScene.headEntity);
         this->addContextObject(QStringLiteral("sceneControls"), mControls.get());
+
+        // The counters are a separate bridge from the pose one: they only read,
+        // and the hud is their only consumer (see FpsCounters).
+        mFps = std::make_unique<FpsCounters>();
+        this->addContextObject(QStringLiteral("fpsControls"), mFps.get());
 
         mOrbit = std::make_unique<OrbitInput>();
         // Drag and sliders drive the same angles, so the orbit writes through the
@@ -117,6 +130,7 @@ protected:
 private:
     Scene mScene;
     std::unique_ptr<SceneControls> mControls;
+    std::unique_ptr<FpsCounters> mFps;
     std::unique_ptr<OrbitInput> mOrbit;
     std::unique_ptr<PumpToggleInput> mPumpToggle;
 };
@@ -257,9 +271,9 @@ template <typename App> int runApp(const AppSettings& settings)
     // drag when an interactive QML control is under the cursor.
     context.orbit()->setUiHitTest([&context](float x, float y) { return context.wantsMouse(x, y); });
 
-    // The overlay's frame counter feeds the QML FPS readout next to the
-    // render-loop one the FrameListener counts.
-    context.controls()->setOverlayTarget(context.overlay());
+    // The overlay's frame counter feeds the hud's UI number; the render-loop
+    // number the same object counts through its FrameListener.
+    context.fpsCounters()->setOverlayTarget(context.overlay());
 
     context.startRenderLoop();
     QGuiApplication::exec();

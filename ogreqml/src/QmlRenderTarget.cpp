@@ -280,21 +280,24 @@ void QmlRenderTarget::renderIfDirty()
     // lost - and an idle UI costs neither a scene-graph render nor a readback.
     mDirty = false;
 
-    render();
-    updateOgreTexture();
-
-    ++mOverlayFrames;
+    // Only a frame that both drew and reached the texture counts: a failed
+    // context switch or a rejected readback leaves the previous frame on screen,
+    // and overlayFrames() is the rate the hud reports.
+    const bool drew = render();
+    const bool handedOver = updateOgreTexture();
+    if (drew && handedOver)
+        ++mOverlayFrames;
 }
 
-void QmlRenderTarget::render()
+bool QmlRenderTarget::render()
 {
     if (!mInitialized)
-        return;
+        return false;
 
     if (!mBackend->makeCurrent())
     {
         qWarning() << "QmlRenderTarget: failed to make QML context current for render";
-        return;
+        return false;
     }
 
     mRenderControl->beginFrame();
@@ -303,25 +306,28 @@ void QmlRenderTarget::render()
         qWarning() << "QmlRenderTarget: scene graph sync failed";
     mRenderControl->render();
     mRenderControl->endFrame();
+    return true;
 }
 
-void QmlRenderTarget::updateOgreTexture()
+bool QmlRenderTarget::updateOgreTexture()
 {
     if (!mInitialized || !mBackend || !mTexture)
-        return;
+        return false;
 
     if (!mBackend->makeCurrent())
     {
         qWarning() << "QmlRenderTarget: failed to make QML context current for readback";
-        return;
+        return false;
     }
 
     // Fused handover (PLAN.md §7c, issues #17-#19): the backend writes the frame
     // into the locked texture buffer itself and owns the context handover around
     // it. Backends without a fused path keep the portable baseline through the
     // default implementation (readback() + blitFromMemory), so nothing here has
-    // to know which form ran.
+    // to know which form ran. A rejected readback is reported by the backend
+    // itself; this says whether the handover ran at all.
     mBackend->readbackInto(*mTexture->getBuffer());
+    return true;
 }
 
 void QmlRenderTarget::resize(int w, int h)

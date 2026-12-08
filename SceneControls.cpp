@@ -1,7 +1,5 @@
 #include "SceneControls.h"
 
-#include "QmlRenderTarget.h"
-
 #include <QDebug>
 
 #include <cmath>
@@ -10,48 +8,6 @@ SceneControls::SceneControls(QObject* parent) : QObject(parent)
 {
     mAnimTimer.setInterval(50);
     connect(&mAnimTimer, &QTimer::timeout, this, &SceneControls::stepAnimation);
-
-    mFpsTimer.setInterval(1000);
-    connect(&mFpsTimer, &QTimer::timeout, this, &SceneControls::fpsTick);
-    mFpsTimer.start();
-
-    // The bridge is created inside createScene(), so Root exists here.
-    Ogre::Root::getSingleton().addFrameListener(this);
-}
-
-SceneControls::~SceneControls()
-{
-    // Skipped when Root is already gone (the QObject tree can go last); an
-    // alive Root removing the last listener is the normal shutdown order.
-    if (Ogre::Root* root = Ogre::Root::getSingletonPtr())
-        root->removeFrameListener(this);
-}
-
-void SceneControls::setOverlayTarget(QmlRenderTarget* target)
-{
-    mOverlay = target;
-    mLastOverlayFrames = target ? target->overlayFrames() : 0;
-}
-
-bool SceneControls::frameStarted(const Ogre::FrameEvent&)
-{
-    ++mAppFrames;
-    return true; // never veto a frame
-}
-
-void SceneControls::fpsTick()
-{
-    mAppFps = int(mAppFrames);
-    mAppFrames = 0;
-
-    if (mOverlay)
-    {
-        const unsigned long long total = mOverlay->overlayFrames();
-        mOverlayFps = int(total - mLastOverlayFrames);
-        mLastOverlayFrames = total;
-    }
-
-    emit fpsChanged();
 }
 
 void SceneControls::setTarget(Ogre::SceneNode* headNode, Ogre::Entity* headEntity)
