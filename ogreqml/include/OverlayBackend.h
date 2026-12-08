@@ -85,12 +85,16 @@ public:
     /// frame straight into the Ogre texture buffer, into its top-left `w x h`
     /// region (the texture may be a larger grow-only allocation). What lands is
     /// premultiplied A8R8G8B8 - the upload convention of the whole seam, matching
-    /// the panel material's ONE/ONE_MINUS_SRC_ALPHA blend. The backend owns the
-    /// Ogre-context handover around the write, since it alone knows where the
-    /// pixels may go without an intermediate copy. The default keeps the portable
-    /// baseline for backends without a fused path: `readback()` (converting to
-    /// premultiplied if the backend returned straight alpha) plus one
-    /// `blitFromMemory()` of its image.
+    /// the panel material's ONE/ONE_MINUS_SRC_ALPHA blend. **Precondition:** `buf`
+    /// has to be a 32-bits-per-pixel buffer (the component allocates
+    /// PF_A8R8G8B8); a fused backend writes four bytes per pixel and addresses
+    /// rows by the locked region's pitch, so it may reject a narrower format
+    /// outright rather than write past it. The backend owns the Ogre-context
+    /// handover around the write, since it alone knows where the pixels may go
+    /// without an intermediate copy. The default keeps the portable baseline for
+    /// backends without a fused path: `readback()` (converting to premultiplied
+    /// if the backend returned straight alpha) plus one `blitFromMemory()` of its
+    /// image.
     virtual void readbackInto(Ogre::HardwarePixelBuffer& buf);
 
     /// The row order readback()/readbackInto() leave in memory: true keeps GL's

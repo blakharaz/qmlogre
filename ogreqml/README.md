@@ -163,6 +163,12 @@ cmake --install build --prefix /your/prefix        # library, headers, OgreQmlCo
 archive (SONAME + SOVERSION set, no visibility macros, so both forms export the same symbols);
 the package config and the consumer code are unchanged.
 
+That SOVERSION only tracks the CMake package version, so treat a `libogreqml.so` swap as a
+relink, not a drop-in: an entry point that gains a defaulted argument (e.g. `flipV` on
+`QmlOverlayPanel::show()`/`resize()`) still compiles from source against the new header, but it
+is a different mangled symbol, so an already-linked binary has to be rebuilt against the
+library it runs with.
+
 ```cmake
 find_package(OgreQml REQUIRED)
 target_link_libraries(myapp PRIVATE OgreQml::ogreqml)
