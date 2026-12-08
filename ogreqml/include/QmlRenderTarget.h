@@ -44,6 +44,15 @@ public:
     /// for a new frame (see mDirty). Cheap to call every timer tick.
     void renderIfDirty();
 
+    /// Overlay frames actually produced (scene-graph render plus upload or
+    /// direct handover). Never resets; callers derive rates from deltas. Counted
+    /// per pumped frame, so a separate overlay pump interval (see
+    /// QmlOverlayHost::setOverlayPumpInterval) shows up here as its own rate.
+    unsigned long long overlayFrames() const
+    {
+        return mOverlayFrames;
+    }
+
     void resize(int w, int h);
 
     /// How the QML UI scales with the window: "none" (fixed pixel design),
@@ -191,6 +200,9 @@ private:
     /// renderIfDirty() clears it; without it we would render + read back +
     /// upload at the timer's rate even when the UI is completely idle.
     bool mDirty = true;
+
+    /// Produced overlay frames, see overlayFrames().
+    unsigned long long mOverlayFrames = 0;
 
     /// "none" | "area" | "width" | "height", see setUiScaleMode().
     QString mUiScaleMode = QStringLiteral("none");

@@ -282,6 +282,8 @@ void QmlRenderTarget::renderIfDirty()
 
     render();
     updateOgreTexture();
+
+    ++mOverlayFrames;
 }
 
 void QmlRenderTarget::render()

@@ -257,6 +257,10 @@ template <typename App> int runApp(const AppSettings& settings)
     // drag when an interactive QML control is under the cursor.
     context.orbit()->setUiHitTest([&context](float x, float y) { return context.wantsMouse(x, y); });
 
+    // The overlay's frame counter feeds the QML FPS readout next to the
+    // render-loop one the FrameListener counts.
+    context.controls()->setOverlayTarget(context.overlay());
+
     context.startRenderLoop();
     QGuiApplication::exec();
 

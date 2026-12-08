@@ -1,11 +1,57 @@
 #include "SceneControls.h"
 
+#include "QmlRenderTarget.h"
+
 #include <QDebug>
 
 #include <cmath>
 
 SceneControls::SceneControls(QObject* parent) : QObject(parent)
 {
+    mAnimTimer.setInterval(50);
+    connect(&mAnimTimer, &QTimer::timeout, this, &SceneControls::stepAnimation);
+
+    mFpsTimer.setInterval(1000);
+    connect(&mFpsTimer, &QTimer::timeout, this, &SceneControls::fpsTick);
+    mFpsTimer.start();
+
+    // The bridge is created inside createScene(), so Root exists here.
+    Ogre::Root::getSingleton().addFrameListener(this);
+}
+
+SceneControls::~SceneControls()
+{
+    // Skipped when Root is already gone (the QObject tree can go last); an
+    // alive Root removing the last listener is the normal shutdown order.
+    if (Ogre::Root* root = Ogre::Root::getSingletonPtr())
+        root->removeFrameListener(this);
+}
+
+void SceneControls::setOverlayTarget(QmlRenderTarget* target)
+{
+    mOverlay = target;
+    mLastOverlayFrames = target ? target->overlayFrames() : 0;
+}
+
+bool SceneControls::frameStarted(const Ogre::FrameEvent&)
+{
+    ++mAppFrames;
+    return true; // never veto a frame
+}
+
+void SceneControls::fpsTick()
+{
+    mAppFps = int(mAppFrames);
+    mAppFrames = 0;
+
+    if (mOverlay)
+    {
+        const unsigned long long total = mOverlay->overlayFrames();
+        mOverlayFps = int(total - mLastOverlayFrames);
+        mLastOverlayFrames = total;
+    }
+
+    emit fpsChanged();
 }
 
 void SceneControls::setTarget(Ogre::SceneNode* headNode, Ogre::Entity* headEntity)
@@ -63,6 +109,10 @@ void SceneControls::rotateBy(qreal pitchDegrees, qreal yawDegrees)
 
 void SceneControls::resetView()
 {
+    // "Reset" also stops the spin: an ongoing animation would immediately
+    // drive the pose away from the design pose again.
+    setAnimate(false);
+
     const bool hadRotation = !qFuzzyIsNull(mRotationX) || !qFuzzyIsNull(mRotationY);
     const bool hadWireframe = mWireframe;
 
@@ -90,6 +140,31 @@ void SceneControls::setWireframe(bool on)
     mWireframe = on;
     applyWireframe();
     emit wireframeChanged();
+}
+
+void SceneControls::setAnimate(bool on)
+{
+    if (on == mAnimate)
+        return;
+
+    mAnimate = on;
+
+    // The spin lives here rather than in a QML timer so the head keeps moving
+    // while the pointer is anywhere, and the QML sliders follow it through
+    // rotationChanged() like they follow a mouse orbit.
+    if (on)
+        mAnimTimer.start();
+    else
+        mAnimTimer.stop();
+
+    emit animateChanged();
+}
+
+void SceneControls::stepAnimation()
+{
+    // 50 ms tick, 1.5 degrees of yaw: a visible, slow spin. Wrapping is
+    // rotateBy()'s job, so the sliders keep a meaningful position throughout.
+    rotateBy(0.0, 1.5);
 }
 
 void SceneControls::applyOrientation()
