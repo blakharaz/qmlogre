@@ -236,6 +236,72 @@ uses EGL. Consequences observed:
       panel. A CheckBox has no `color` property, so `overlay.qml` now replaces its
       `contentItem` with an explicitly white `Text` and keeps the style's own indicator.
 
+### 7c. GL overlay path: fused readback and the split pump (re-landed on the component)
+This arc was worked before the §13 component extraction (history: candidates in `9da4e4f`,
+the two-timer result in `9fb0aa8`) and its PLAN section was lost when the tree was rewritten
+around the component. It is re-landed on the packaged component one slice per PR, and this is
+the log for that; where the old notes measured something wrong, the corrected number is here.
+
+Measured starting point (unchanged from before the extraction): heavy scene ~12 ms GPU of the
+16.6 ms budget at 1024x768, and the overlay path adds ~2-3 ms per animating frame on the same
+thread. Per dirty frame the old pipeline did: Qt-context render into the FBO → **one
+`glReadPixels` per row** (768 calls at 1024x768, purely to undo the bottom-up order) → QImage
+view → `blitFromMemory` (a second full-buffer copy into the texture's staging) → GL upload.
+
+1. **One read instead of per-row reads**, 2. **read straight into the locked Ogre buffer** -
+   done together in #51 (issues #17-#19), because the fused form subsumes both:
+   - Shape: `OverlayBackend::readbackInto(HardwarePixelBuffer&)` (the interface default keeps
+     the portable baseline: `readback()` + one `blitFromMemory`, so a backend without a fused
+     path still runs the old way) plus `readbackIsBottomUp()`. `QtGlBackend` overrides both:
+     `glReadPixels` lands directly in the locked buffer, `uploadToOgre()` is gone, and the
+     flip lives in the panel's inverted V (`qmlPanelUvRect`) instead of in the copy path.
+   - Contract, stated in `OverlayBackend.h`: the whole seam is **premultiplied A8R8G8B8**
+     (`QImage::Format_ARGB32_Premultiplied` at the `readback()` boundary, `PF_A8R8G8B8` on the
+     Ogre side, the panel blends `ONE`/`ONE_MINUS_SRC_ALPHA`); a destination narrower than
+     32 bpp is rejected rather than written past.
+   - Corrected measurement: the old note claimed a pitched destination is not honoured on
+     this Mesa. That experiment set **`GL_UNPACK_ROW_LENGTH`** - the wrong half of the state
+     for a read. Re-probed with a standalone Qt offscreen test: **`GL_PACK_ROW_LENGTH` is
+     honoured** (Mesa 4.6, one pitched read ≡ per-row reads byte for byte), so desktop GL now
+     does a single pitched read for the grow-only-texture case too.
+   - ES tier (reachable, never the local default): `GL_BGRA` +
+     `GL_UNSIGNED_INT_8_8_8_8_REV` is a desktop-only pair, so ES reads per row in a form the
+     spec guarantees (`GL_BGRA`+`GL_UNSIGNED_BYTE` only with `GL_EXT_read_format_bgra`, else
+     `GL_RGBA` with an in-place R/B swap). The `glGetError()` check is ES-only - on the tight
+     desktop path it would be a per-frame implicit sync. A one-time 1×1 probe of the exact
+     read form aborts the fused upload **before the texture is locked**, so a context that
+     rejects the form keeps its last good frame instead of a mixture of new and stale rows.
+   - Cost after this: the copy path is as cheap as synchronous GL readback gets (one read, no
+     intermediate buffer, no staging copy). The ~4 ms readback stall itself remains, which is
+     what candidates 3 and 4 address - and why the PBO idea stays rejected (it would hide the
+     stall at best, never remove it).
+3. **Split the loop timer** - done in #52 (issue #20): `QmlOverlayHost::setOverlayPumpInterval(ms)`
+   (0 = the old shared pump) puts the QML pump (`renderIfDirty()` + the Ogre-context texture
+   handover) on a second QTimer at its own rate, while `renderFrame()` draws the latest
+   texture. The demo drives it with `u` (shared → 33 ms → 16 ms). Deliberately **not** a thread
+   split: both timers fire on the host thread, so the two render systems are never driven
+   concurrently - only their rates are decoupled. Verified live with a temporary probe
+   (33 → 0 → 33 applied mid-loop, Qt and SDL hosts, 0 error lines).
+4. **QML render on a worker thread with a shared GL context** - parked (#33) until the Vulkan
+   `--direct` WIP settles: same design point (overlay cost leaves the scene thread, no
+   readback at all), and developing both blind to each other would waste the effort.
+5. **PBO ring** - rejected as before (§7): one extra frame of latency and fence fragility for
+   a stall the fused path already reduced to a single synchronous read.
+
+Not available: damage-region readback - Qt 6's `QQuickRenderControl` exposes no public
+dirty-region API, so partial-frame readback would need damage tracking in the app.
+
+Standing instrumentation for this arc (issue #30, part 1 in #54): the hud shows two real
+counters - **App** frames (an `Ogre::FrameListener` in the demo's bridge) and **UI** frames
+(`QmlRenderTarget::overlayFrames()`, counted per pumped frame, so a split pump reads as its
+own rate). The Spin toggle is the busy case: a scene-graph animation marks the overlay dirty
+every frame. Measured with a temporary probe: GL3+ idle `App 57-60 / UI 1-2` (the dirty-flag
+gating), spinning `App 60 / UI 60`; SDL idle `App 62 / UI 2`, spinning `App 60 / UI 56-58`.
+The old arc's heavier yardsticks (heavy scene, Tick 60/120, UI 30) are the remaining parts of
+#30, so the pre-extraction numbers (upload wall time 5.0-5.4 → 4.1-4.7 ms light /
+2.7-3.2 → 2.0-2.7 ms heavy, tight-pitch only) have **not** been re-measured on the packaged
+tree yet - re-measure them with those toggles rather than quoting them as current.
+
 ### 8. Portability seam: `OverlayBackend`  (done; no behaviour change)
 - [x] `OverlayBackend.h` — the driver-specific contract: `graphicsApi()`,
       `create(Ogre::RenderWindow*, w, h)`, `resize(w, h) -> QQuickRenderTarget`,
