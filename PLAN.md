@@ -255,10 +255,12 @@ view → `blitFromMemory` (a second full-buffer copy into the texture's staging)
      path still runs the old way) plus `readbackIsBottomUp()`. `QtGlBackend` overrides both:
      `glReadPixels` lands directly in the locked buffer, `uploadToOgre()` is gone, and the
      flip lives in the panel's inverted V (`qmlPanelUvRect`) instead of in the copy path.
-   - Contract, stated in `OverlayBackend.h`: the whole seam is **premultiplied A8R8G8B8**
+   - Contract, stated in `OverlayBackend.h` (#53): the whole seam is **premultiplied A8R8G8B8**
      (`QImage::Format_ARGB32_Premultiplied` at the `readback()` boundary, `PF_A8R8G8B8` on the
-     Ogre side, the panel blends `ONE`/`ONE_MINUS_SRC_ALPHA`); a destination narrower than
-     32 bpp is rejected rather than written past.
+     Ogre side, the panel blends `ONE`/`ONE_MINUS_SRC_ALPHA`). The destination is the caller's
+     precondition: a **32-bit format**, because both paths write four bytes per pixel - #53 makes
+     `readbackInto()` check that (`getNumElemBytes(dst.format) != 4` → warn once, unlock, skip)
+     instead of writing past a narrower buffer.
    - Corrected measurement: the old note claimed a pitched destination is not honoured on
      this Mesa. That experiment set **`GL_UNPACK_ROW_LENGTH`** - the wrong half of the state
      for a read. Re-probed with a standalone Qt offscreen test: **`GL_PACK_ROW_LENGTH` is
@@ -268,9 +270,13 @@ view → `blitFromMemory` (a second full-buffer copy into the texture's staging)
      `GL_UNSIGNED_INT_8_8_8_8_REV` is a desktop-only pair, so ES reads per row in a form the
      spec guarantees (`GL_BGRA`+`GL_UNSIGNED_BYTE` only with `GL_EXT_read_format_bgra`, else
      `GL_RGBA` with an in-place R/B swap). The `glGetError()` check is ES-only - on the tight
-     desktop path it would be a per-frame implicit sync. A one-time 1×1 probe of the exact
-     read form aborts the fused upload **before the texture is locked**, so a context that
-     rejects the form keeps its last good frame instead of a mixture of new and stale rows.
+     desktop path it would be a per-frame implicit sync. In `main` today a rejected ES read is
+     only visible as a warning after the rows were written; #53 adds a one-time 1×1 probe of
+     the exact read form that aborts the fused upload **before the texture is locked**, so a
+     context that rejects the form keeps its last good frame instead of a mixture of new and
+     stale rows. (Probe lesson: `glGetError()` is sticky and Qt Quick renders through the same
+     context, so the probe drains the error queue first - otherwise someone else's failure
+     permanently disables our upload path.)
    - Cost after this: the copy path is as cheap as synchronous GL readback gets (one read, no
      intermediate buffer, no staging copy). The ~4 ms readback stall itself remains, which is
      what candidates 3 and 4 address - and why the PBO idea stays rejected (it would hide the
@@ -291,11 +297,12 @@ view → `blitFromMemory` (a second full-buffer copy into the texture's staging)
 Not available: damage-region readback - Qt 6's `QQuickRenderControl` exposes no public
 dirty-region API, so partial-frame readback would need damage tracking in the app.
 
-Standing instrumentation for this arc (issue #30, part 1 in #54): the hud shows two real
-counters - **App** frames (an `Ogre::FrameListener` in the demo's bridge) and **UI** frames
+Standing instrumentation for this arc (issue #30, part 1, **pending in #54** - `main` still
+shows a hardcoded `FPS: 60`): the hud shows two real counters - **App** frames (an `Ogre::FrameListener` in the demo's bridge) and **UI** frames
 (`QmlRenderTarget::overlayFrames()`, counted per pumped frame, so a split pump reads as its
-own rate). The Spin toggle is the busy case: a scene-graph animation marks the overlay dirty
-every frame. Measured with a temporary probe: GL3+ idle `App 57-60 / UI 1-2` (the dirty-flag
+own rate). The Spin toggle that #54 adds is the busy case: a scene-graph animation marks the
+overlay dirty every frame. Measured in #54's tree with a temporary probe (driving
+`setAnimate(true)` and `resetView()` headlessly, then removed): GL3+ idle `App 57-60 / UI 1-2` (the dirty-flag
 gating), spinning `App 60 / UI 60`; SDL idle `App 62 / UI 2`, spinning `App 60 / UI 56-58`.
 The old arc's heavier yardsticks (heavy scene, Tick 60/120, UI 30) are the remaining parts of
 #30, so the pre-extraction numbers (upload wall time 5.0-5.4 → 4.1-4.7 ms light /
