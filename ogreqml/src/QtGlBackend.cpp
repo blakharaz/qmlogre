@@ -252,6 +252,12 @@ bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, 
     // GL_BGRA is accepted only with GL_UNSIGNED_BYTE and only when
     // GL_EXT_read_format_bgra is reported. A rejected read would leave the
     // destination untouched, so the ES tier reads what the spec guarantees.
+    //
+    // Drain first, then read: glGetError() is sticky and also reports failures
+    // from anything else that used this context (Qt Quick renders through it), so
+    // the check after the reads has to start from a clean queue. Draining after
+    // the reads instead would consume exactly the errors we want to see.
+    drainGlErrors(gl);
     const bool bgraExt = mCtx->hasExtension("GL_EXT_read_format_bgra");
     const GLenum format = bgraExt ? GL_BGRA : GL_RGBA;
     for (int row = 0; row < h; ++row)
@@ -267,7 +273,6 @@ bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, 
     // desktop path every frame. A failed read leaves some rows written and some
     // not, so it is reported (warn once - the cause does not flip) and the
     // caller decides what to do with a half-written destination.
-    drainGlErrors(gl);
     const bool ok = gl->glGetError() == GL_NO_ERROR;
     if (!ok)
     {
