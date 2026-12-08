@@ -2,11 +2,48 @@
 #include "GlBackend.h"
 #include "VulkanBackend.h"
 
+#include <OgreHardwarePixelBuffer.h>
 #include <OgreRenderSystem.h>
 
 #include <QDebug>
 #include <QStringList>
 #include <memory>
+
+void OverlayBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
+{
+    // The portable baseline kept as the fallback for backends without a fused
+    // path: the QImage from readback() (a view on the backend's own buffer) and
+    // one blitFromMemory into the top-left of a possibly larger texture.
+    QImage img = readback();
+    if (img.isNull())
+    {
+        qWarning() << "OverlayBackend: QML frame readback failed";
+        return;
+    }
+
+    // The upload convention is premultiplied (the panel material blends with
+    // ONE/ONE_MINUS_SRC_ALPHA). A backend that honors the ARGB32_Premultiplied
+    // contract passes through untouched; a straight-alpha one is converted here
+    // so the fallback can never darkening/halo the blend.
+    if (img.format() != QImage::Format_ARGB32_Premultiplied)
+        img = img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+
+    const int w = qMin(img.width(), int(buf.getWidth()));
+    const int h = qMin(img.height(), int(buf.getHeight()));
+    // PixelBox takes a writable uchar* by design (the same type serves blit
+    // destinations), and QImage::bits() hands one out without casting const away.
+    // On an image that views foreign memory (GL backends' readback) bits()
+    // detaches into a private copy - acceptable here precisely because this is
+    // the fallback: backends with a fused path override readbackInto().
+    const Ogre::PixelBox src(Ogre::Box(0, 0, w, h), Ogre::PF_A8R8G8B8, img.bits());
+
+    // blitFromMemory touches the Ogre texture's GPU side (a GL context on the GL
+    // render systems), which the caller can only get right by knowing the backend -
+    // so it lives here, same as the fused path activating before its unlock().
+    if (!activateOgreContext())
+        return;
+    buf.blitFromMemory(src, Ogre::Box(0, 0, w, h));
+}
 
 QStringList knownOverlayBackends()
 {

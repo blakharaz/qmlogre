@@ -156,7 +156,7 @@ void QmlPanelOverlayElement::_update()
             }
         }
         if (mTargetAvailable)
-            mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height());
+            mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height(), mTarget->textureIsBottomUp());
     }
 
     // Queueing is gated on mTargetAvailable rather than on setVisible(): an

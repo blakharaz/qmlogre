@@ -10,9 +10,14 @@
 /// `QmlRenderTarget.cpp` / `QmlPanelMaterial.cpp` applies the results.
 
 /// The fraction of the texW x texH allocation occupied by the winW x winH image -
-/// the image is blitted into the allocation's top-left, and the panel samples
+/// the image is written into the allocation's top-left, and the panel samples
 /// exactly that sub-region, so a smaller window samples a smaller texel rect
 /// instead of stretching (fixed-size text stays pixel-exact).
+///
+/// `flipV` says the stored frame's rows are bottom-up (GL's native readback
+/// order, see OverlayBackend::readbackIsBottomUp): the sub-region is then
+/// sampled with inverted V, which is where the row flip moves from the
+/// per-frame copy to free.
 ///
 /// Only meaningful with texW and texH non-zero - the caller keeps the panel's
 /// current UVs when the allocation has no measured size.
@@ -24,9 +29,11 @@ struct QmlPanelUvRect
     float bottom;
 };
 
-inline QmlPanelUvRect qmlPanelUvRect(int winW, int winH, int texW, int texH)
+inline QmlPanelUvRect qmlPanelUvRect(int winW, int winH, int texW, int texH, bool flipV = false)
 {
-    return {0.0f, 0.0f, float(winW) / float(texW), float(winH) / float(texH)};
+    const float right = float(winW) / float(texW);
+    const float bottom = float(winH) / float(texH);
+    return {0.0f, flipV ? bottom : 0.0f, right, flipV ? 0.0f : bottom};
 }
 
 /// The fixed/grow-only rule for the Ogre-side texture: an allocation that

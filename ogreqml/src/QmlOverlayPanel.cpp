@@ -15,7 +15,7 @@ QmlOverlayPanel::QmlOverlayPanel()
     mMaterialName = "QmlOverlayMaterial" + suffix;
 }
 
-void QmlOverlayPanel::show(const Ogre::TexturePtr& tex, int winW, int winH)
+void QmlOverlayPanel::show(const Ogre::TexturePtr& tex, int winW, int winH, bool flipV)
 {
     // A repeated show() replaces this instance's own resources, never another
     // panel's. Call hide() first so no dangling handles survive the replacement.
@@ -46,14 +46,14 @@ void QmlOverlayPanel::show(const Ogre::TexturePtr& tex, int winW, int winH)
     // the panel until some resize event fixes the UV. The Qt host happens to get
     // a resize event while its window is created; SDL does not, which is where
     // this showed up as "rendered at half size until the first resize".
-    resize(tex, winW, winH);
+    resize(tex, winW, winH, flipV);
 }
 
-void QmlOverlayPanel::resize(const Ogre::TexturePtr& tex, int winW, int winH)
+void QmlOverlayPanel::resize(const Ogre::TexturePtr& tex, int winW, int winH, bool flipV)
 {
     // The UV mapping and the sampler-rebinding rule live in mapQmlPanelTexture,
     // shared with QmlPanelOverlayElement so both paths map the region identically.
-    mapQmlPanelTexture(mPanel, tex, winW, winH);
+    mapQmlPanelTexture(mPanel, tex, winW, winH, flipV);
 }
 
 void QmlOverlayPanel::hide()

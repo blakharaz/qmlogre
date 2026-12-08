@@ -84,6 +84,14 @@ public:
         return mInitialized;
     }
 
+    /// True when the readback leaves the overlay texture's rows in GL's native
+    /// bottom-up order (no flip in the copy path at all), so the panel has to
+    /// sample the region with inverted V. False for top-down backends.
+    bool textureIsBottomUp() const
+    {
+        return mBackend && mBackend->readbackIsBottomUp();
+    }
+
     /// The overlay's current pixel size - the window size it renders and lays the
     /// QML out at. Valid after initialize(); follows resize().
     int width() const
@@ -146,7 +154,6 @@ private:
     /// available and the allocation had to be skipped.
     bool ensureOgreTexture(int w, int h);
     void destroyOgreTexture();
-    void uploadToOgre(const QImage& img) const;
 
     /// Validates mUiScaleMode, warning and falling back to "none" if unknown.
     QString normalizedScaleMode() const;

@@ -305,7 +305,7 @@ void QmlRenderTarget::render()
 
 void QmlRenderTarget::updateOgreTexture()
 {
-    if (!mInitialized || !mBackend)
+    if (!mInitialized || !mBackend || !mTexture)
         return;
 
     if (!mBackend->makeCurrent())
@@ -314,38 +314,12 @@ void QmlRenderTarget::updateOgreTexture()
         return;
     }
 
-    // Backends hand back ARGB32 by contract; the conversion below is a guard
-    // against a backend that does not.
-    QImage img = mBackend->readback();
-    if (img.isNull())
-    {
-        qWarning() << "QmlRenderTarget: QML frame readback failed";
-        return;
-    }
-
-    if (img.format() != QImage::Format_ARGB32)
-        img = img.convertToFormat(QImage::Format_ARGB32);
-
-    // blitFromMemory() touches Ogre's GL texture, so Ogre's context must be
-    // current. The QML context is not shared with it.
-    if (activateOgreContext())
-        uploadToOgre(img);
-}
-
-void QmlRenderTarget::uploadToOgre(const QImage& img) const
-{
-    if (!mTexture)
-        return;
-
-    Ogre::HardwarePixelBufferSharedPtr buf = mTexture->getBuffer();
-    // The texture may be larger than the readback (fixed-size allocation), so blit
-    // the image 1:1 into the top-left and never let blitFromMemory stretch it to
-    // fill the whole texture. The panel UV maps this sub-region to the viewport.
-    const int w = qMin(img.width(), int(buf->getWidth()));
-    const int h = qMin(img.height(), int(buf->getHeight()));
-    const Ogre::PixelBox srcBox(Ogre::Box(0, 0, w, h), Ogre::PF_A8R8G8B8, (void*)img.constBits());
-
-    buf->blitFromMemory(srcBox, Ogre::Box(0, 0, w, h));
+    // Fused handover (PLAN.md §7c, issues #17-#19): the backend writes the frame
+    // into the locked texture buffer itself and owns the context handover around
+    // it. Backends without a fused path keep the portable baseline through the
+    // default implementation (readback() + blitFromMemory), so nothing here has
+    // to know which form ran.
+    mBackend->readbackInto(*mTexture->getBuffer());
 }
 
 void QmlRenderTarget::resize(int w, int h)

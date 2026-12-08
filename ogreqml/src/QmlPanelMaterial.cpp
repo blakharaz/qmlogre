@@ -17,26 +17,32 @@ void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& te
     pass->setLightingEnabled(false);
     pass->setDepthCheckEnabled(false);
     pass->setDepthWriteEnabled(false);
-    pass->setSceneBlending(Ogre::SBT_TRANSPARENT_ALPHA);
+    // The QML readback hands over premultiplied pixels (the Qt scene graph's
+    // native format, and what glReadPixels returns unconverted), so composite with
+    // src * 1 + dst * (1 - srcAlpha) - Ogre's documented blend for premultiplied
+    // textures - instead of the straight-alpha SBT_TRANSPARENT_ALPHA default.
+    pass->setSceneBlending(Ogre::SBF_ONE, Ogre::SBF_ONE_MINUS_SOURCE_ALPHA);
 
     Ogre::TextureUnitState* tu = pass->createTextureUnitState();
     tu->setTexture(tex);
     tu->setTextureAddressingMode(Ogre::TextureUnitState::TAM_CLAMP);
 }
 
-void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH)
+void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH, bool flipV)
 {
     if (!panel || !tex)
         return;
 
     // The texture is a fixed allocation that only ever grows; the window-sized
-    // image is blitted into its top-left. Map exactly that sub-region onto the
+    // image is written into its top-left. Map exactly that sub-region onto the
     // full relative panel, so a smaller window samples a smaller texel rect and
-    // the blit never stretches the scene (fixed-size text stays pixel-exact).
+    // the copy never stretches the scene (fixed-size text stays pixel-exact).
     const Ogre::uint32 texW = tex->getWidth();
     if (const Ogre::uint32 texH = tex->getHeight(); texW && texH)
     {
-        const QmlPanelUvRect uv = qmlPanelUvRect(winW, winH, int(texW), int(texH));
+        // A bottom-up frame (flipV): the panel's top edge samples the last row
+        // of the region instead of the first - the flip the readback no longer does.
+        const QmlPanelUvRect uv = qmlPanelUvRect(winW, winH, int(texW), int(texH), flipV);
         panel->setUV(uv.left, uv.top, uv.right, uv.bottom);
     }
 

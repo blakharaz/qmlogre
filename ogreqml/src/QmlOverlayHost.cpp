@@ -85,7 +85,7 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
         return false;
     }
 
-    mPanel.show(mTarget->getOgreTexture(), mTarget->width(), mTarget->height());
+    mPanel.show(mTarget->getOgreTexture(), mTarget->width(), mTarget->height(), mTarget->textureIsBottomUp());
 
     mForwarder = std::make_unique<QmlInputForwarder>();
     mForwarder->setTarget(mTarget.get());
@@ -120,7 +120,7 @@ void QmlOverlayHost::resize(int w, int h)
     // Map the dimensions the target actually kept, not the requested ones: a
     // failed resize leaves the old FBO/texture in place and width()/height()
     // report that state.
-    mPanel.resize(mTarget->getOgreTexture(), mTarget->width(), mTarget->height());
+    mPanel.resize(mTarget->getOgreTexture(), mTarget->width(), mTarget->height(), mTarget->textureIsBottomUp());
 }
 
 void QmlOverlayHost::renderFrame(Ogre::Root* root)

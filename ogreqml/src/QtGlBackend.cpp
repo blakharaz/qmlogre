@@ -1,6 +1,34 @@
 #include "QtGlBackend.h"
 
 #include <QDebug>
+#include <QOpenGLFunctions>
+
+#include <OgreHardwarePixelBuffer.h>
+
+#include <utility>
+
+// Not every GL2 header Qt's function wrappers pull in defines these.
+#ifndef GL_BGRA
+#define GL_BGRA 0x80E0
+#endif
+#ifndef GL_PACK_ROW_LENGTH
+#define GL_PACK_ROW_LENGTH 0x0D02
+#endif
+
+namespace
+{
+    /// In-place R/B swap turning RGBA rows (the ES guaranteed read format) into the
+    /// B,G,R,A byte order the premultiplied A8R8G8B8 upload convention uses.
+    void swapRbInPlace(uchar* dst, size_t dstRowBytes, int w, int h)
+    {
+        for (int row = 0; row < h; ++row)
+        {
+            uchar* p = dst + size_t(row) * dstRowBytes;
+            for (int col = 0; col < w; ++col, p += 4)
+                std::swap(p[0], p[2]);
+        }
+    }
+} // namespace
 
 QtGlBackend::~QtGlBackend()
 {
@@ -136,15 +164,127 @@ QImage QtGlBackend::readback()
     if (!mFbo)
         return QImage();
 
-    QImage img = mFbo->toImage();
-    if (img.isNull())
+    // One glReadPixels for the whole rectangle into a reused buffer (PLAN.md §7c
+    // candidates 1+2, issues #17-#18): toImage() allocated a fresh QImage per
+    // frame and a per-row read loop existed only to undo the bottom-up order -
+    // 768 driver calls at 1024x768. The order is now kept (readbackIsBottomUp())
+    // and the flip moves to where it is free: the panel samples the region with
+    // an inverted V. The pixels stay premultiplied, exactly as the scene graph
+    // drew them (QmlPanelMaterial composites with ONE/ONE_MINUS_SRC_ALPHA).
+    const int stride = mWidth * 4;
+    if (const qsizetype bytes = qsizetype(stride) * mHeight; mPixelBuf.size() != bytes)
+        mPixelBuf.resize(bytes);
+
+    readFboRect(reinterpret_cast<uchar*>(mPixelBuf.data()), mWidth, mHeight, size_t(stride));
+
+    // The QImage is a view on our buffer (owned, alive until the next readback -
+    // the caller uploads immediately, which is the contract around readback()).
+    // It is bottom-up: QImage's first row is the bottom of the frame. The
+    // ARGB32_Premultiplied tag matters: these are the scene graph's native
+    // premultiplied bytes, NOT straight-alpha ARGB32 - the panel composites them
+    // with ONE/ONE_MINUS_SRC_ALPHA and the fallback upload converts from here.
+    return QImage(reinterpret_cast<const uchar*>(mPixelBuf.constData()), mWidth, mHeight, stride,
+                  QImage::Format_ARGB32_Premultiplied);
+}
+
+void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
+{
+    QOpenGLFunctions* gl = mCtx->functions();
+    mFbo->bind(); // binds GL_FRAMEBUFFER (read too)
+    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    // The desktop/ES split decides the FORM first: GL_BGRA with
+    // GL_UNSIGNED_INT_8_8_8_8_REV is a desktop-GL pair, so every desktop shape
+    // of the read (tight or pitched) uses it, and ES never sees it. (The
+    // init-statement stays in scope across the whole if/else chain.)
+    if (const bool desktopGl = mCtx->format().renderableType() == QSurfaceFormat::OpenGL;
+        desktopGl && dstRowBytes == size_t(w) * 4)
     {
-        qWarning() << "QtGlBackend: FBO readback failed";
-        return img;
+        // The common case (destination rows are exactly the frame): the whole
+        // rectangle in one call, bottom-up order kept.
+        gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst);
+    }
+    else if (desktopGl)
+    {
+        // Wider destination rows (the grow-only texture is screen-sized while
+        // the window is smaller). glReadPixels is governed by the PACK pixel
+        // store (an earlier experiment that set GL_UNPACK_ROW_LENGTH measured
+        // the wrong half of the state): desktop GL has GL_PACK_ROW_LENGTH since
+        // 1.1, and a local probe measured it honoured on this Mesa 4.6 - one
+        // pitched read equals per-row reads byte for byte.
+        gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        gl->glPixelStorei(GL_PACK_ROW_LENGTH, int(dstRowBytes / 4)); // in pixels
+        gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst);
+        // Back to GL defaults (no query in QOpenGLFunctions; nothing else in
+        // this context sets PACK state - QRhi only uses it for debug captures).
+        gl->glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+        gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    }
+    else
+    {
+        // ES contexts have no GL_PACK_ROW_LENGTH, and GL_BGRA with
+        // GL_UNSIGNED_INT_8_8_8_8_REV is not a valid ES read pair either:
+        // GL_BGRA is accepted only with GL_UNSIGNED_BYTE and only when
+        // GL_EXT_read_format_bgra is reported. A rejected read would leave the
+        // destination untouched, so the ES tier reads what the spec guarantees.
+        const bool bgraExt = mCtx->hasExtension("GL_EXT_read_format_bgra");
+        const GLenum format = bgraExt ? GL_BGRA : GL_RGBA;
+        for (int row = 0; row < h; ++row)
+            gl->glReadPixels(0, row, w, 1, format, GL_UNSIGNED_BYTE, dst + size_t(row) * dstRowBytes);
+        if (!bgraExt)
+            // RGBA lands as R,G,B,A bytes; everything downstream (the premultiplied
+            // A8R8G8B8 upload convention) wants B,G,R,A. ES is the fallback tier in
+            // this project, so the in-place swap is acceptable there.
+            swapRbInPlace(dst, dstRowBytes, w, h);
+        // Only the ES tier checks: the desktop form/type pair is core-guaranteed,
+        // and glGetError() is an implicit sync point that would stall the tight
+        // desktop path every frame. A failed ES read leaves stale pixels, which
+        // the warning below makes visible (warn once, the cause does not flip).
+        if (gl->glGetError() != GL_NO_ERROR)
+        {
+            static bool warned = false;
+            if (!warned)
+                qWarning() << "QtGlBackend: ES glReadPixels failed - overlay may show stale pixels";
+            warned = true;
+        }
+    }
+    mFbo->release();
+    // Restore the default: this is the same context QRhi renders with
+    // (graphicsDevice()), so the pixel-store state must not leak into its transfers.
+    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+}
+
+void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
+{
+    if (!mFbo)
+        return;
+
+    // Fused single copy (PLAN.md §7c candidate 2, issue #19): glReadPixels writes
+    // directly into the locked texture buffer, so neither mPixelBuf nor
+    // blitFromMemory's staging copy ever sees the frame. lock(WRITE_ONLY) is
+    // CPU-side memory for both render systems here (GL: the default buffer
+    // uploaded on unlock, Vulkan: its staging buffer); the GPU-side handover is
+    // unlock() itself, which needs Ogre's side active - GL3Plus runs texSubImage
+    // in its context, Vulkan records on its device.
+    const int w = qMin(mWidth, int(buf.getWidth()));
+    const int h = qMin(mHeight, int(buf.getHeight()));
+
+    // Lock only the frame-sized top-left region - not the whole grow-only texture.
+    const Ogre::PixelBox& dst = buf.lock(Ogre::Box(0, 0, w, h), Ogre::HardwareBuffer::HBL_WRITE_ONLY);
+    if (!dst.data)
+    {
+        qWarning() << "QtGlBackend: could not lock the overlay texture buffer";
+        buf.unlock();
+        return;
     }
 
-    if (img.format() != QImage::Format_ARGB32)
-        img = img.convertToFormat(QImage::Format_ARGB32);
+    // PixelBox::rowPitch counts PIXELS in Ogre 14 (measured: a 1920-wide locked
+    // region reports 1920, not 7680), so byte addressing needs the format size.
+    const size_t dstRowBytes = dst.rowPitch * Ogre::PixelUtil::getNumElemBytes(dst.format);
+    readFboRect(dst.data, w, h, dstRowBytes);
 
-    return img;
+    // unlock() pushes the pixels through Ogre's side (GL texture upload or
+    // Vulkan staging): the context handover belongs to the fused entry point.
+    if (!activateOgreContext())
+        qWarning() << "QtGlBackend: no usable Ogre context for the texture unlock";
+    buf.unlock();
 }
