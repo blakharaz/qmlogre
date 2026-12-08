@@ -15,6 +15,21 @@
 #define GL_PACK_ROW_LENGTH 0x0D02
 #endif
 
+namespace
+{
+    /// In-place R/B swap turning RGBA rows (the ES guaranteed read format) into the
+    /// B,G,R,A byte order the premultiplied A8R8G8B8 upload convention uses.
+    void swapRbInPlace(uchar* dst, size_t dstRowBytes, int w, int h)
+    {
+        for (int row = 0; row < h; ++row)
+        {
+            uchar* p = dst + size_t(row) * dstRowBytes;
+            for (int col = 0; col < w; ++col, p += 4)
+                std::swap(p[0], p[2]);
+        }
+    }
+} // namespace
+
 QtGlBackend::~QtGlBackend()
 {
     // The FBO holds GL handles of our context, so destroy it while that context
@@ -177,13 +192,17 @@ void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
     QOpenGLFunctions* gl = mCtx->functions();
     mFbo->bind(); // binds GL_FRAMEBUFFER (read too)
     gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    if (dstRowBytes == size_t(w) * 4)
+    // The desktop/ES split decides the FORM first: GL_BGRA with
+    // GL_UNSIGNED_INT_8_8_8_8_REV is a desktop-GL pair, so every desktop shape
+    // of the read (tight or pitched) uses it, and ES never sees it.
+    const bool desktopGl = mCtx->format().renderableType() == QSurfaceFormat::OpenGL;
+    if (desktopGl && dstRowBytes == size_t(w) * 4)
     {
         // The common case (destination rows are exactly the frame): the whole
         // rectangle in one call, bottom-up order kept.
         gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst);
     }
-    else if (mCtx->format().renderableType() == QSurfaceFormat::OpenGL)
+    else if (desktopGl)
     {
         // Wider destination rows (the grow-only texture is screen-sized while
         // the window is smaller). glReadPixels is governed by the PACK pixel
@@ -211,17 +230,10 @@ void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
         for (int row = 0; row < h; ++row)
             gl->glReadPixels(0, row, w, 1, format, GL_UNSIGNED_BYTE, dst + size_t(row) * dstRowBytes);
         if (!bgraExt)
-        {
             // RGBA lands as R,G,B,A bytes; everything downstream (the premultiplied
             // A8R8G8B8 upload convention) wants B,G,R,A. ES is the fallback tier in
             // this project, so the in-place swap is acceptable there.
-            for (int row = 0; row < h; ++row)
-            {
-                uchar* p = dst + size_t(row) * dstRowBytes;
-                for (int col = 0; col < w; ++col, p += 4)
-                    std::swap(p[0], p[2]);
-            }
-        }
+            swapRbInPlace(dst, dstRowBytes, w, h);
         // Only the ES tier checks: the desktop form/type pair is core-guaranteed,
         // and glGetError() is an implicit sync point that would stall the tight
         // desktop path every frame. A failed ES read leaves stale pixels, which
