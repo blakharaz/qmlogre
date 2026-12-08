@@ -2,11 +2,43 @@
 #include <QGuiApplication>
 #include <QString>
 
+#include <array>
 #include <memory>
 
 #include "OgreApp.h"
 #include "QmlOverlayApplication.h"
 #include "SceneControls.h"
+
+/// Demo toggle for the split frame loop (issue #20): 'u' cycles the overlay pump
+/// between the shared loop and its own timer, so the QML UI renders at its own
+/// rate while the scene keeps the frame-loop rate.
+class PumpToggleInput : public OgreBites::InputListener
+{
+public:
+    explicit PumpToggleInput(QmlOverlayHost* host) : mHost(host)
+    {
+    }
+
+    bool keyPressed(const OgreBites::KeyboardEvent& evt) override
+    {
+        // SDL-style keycode: printable keys carry their ASCII value (the same
+        // convention OgreInput.h's SDLK_SPACE uses).
+        if (evt.keysym.sym != int('u'))
+            return false;
+        static constexpr std::array<int, 3> intervals = {0, 33, 16};
+        mStep = (mStep + 1) % int(intervals.size());
+        const int ms = intervals[mStep];
+        mHost->setOverlayPumpInterval(ms);
+        qInfo() << "Overlay pump:"
+                << (ms == 0 ? QStringLiteral("shared frame loop") : QStringLiteral("%1 ms own timer").arg(ms));
+        return true;
+    }
+
+private:
+    /// The application's host, kept by value - it lives as long as the app.
+    QmlOverlayHost* mHost;
+    int mStep = 0;
+};
 
 /// The prototype's application: the ogreqml component plus a demo scene. What is
 /// left here is exactly what the component cannot know: the scene itself, the media
@@ -32,6 +64,13 @@ public:
     /// Bites and the QML engine went down, before the context itself unwinds.
     void dropSceneObjects()
     {
+        // The orbit's listener is unhooked by the caller (it is referenced from
+        // main); the pump toggle is purely internal, so it unhooks itself.
+        if (mPumpToggle)
+        {
+            this->removeWindowInputListener(mPumpToggle.get());
+            mPumpToggle.reset();
+        }
         mOrbit.reset();
         mControls.reset();
     }
@@ -57,6 +96,11 @@ protected:
         // same bridge QML uses.
         mOrbit->setRotateHandler([this](float pitch, float yaw) { mControls->rotateBy(pitch, yaw); });
         this->addInputListener(mOrbit.get());
+
+        // 'u' cycles the overlay pump rate (issue #20) - the demo's way to drive
+        // the split the component only exposes as an API.
+        mPumpToggle = std::make_unique<PumpToggleInput>(&this->host());
+        this->addInputListener(mPumpToggle.get());
     }
 
     /// Media scoping: only what setupScene() uses, not the whole installed media
@@ -74,6 +118,7 @@ private:
     Scene mScene;
     std::unique_ptr<SceneControls> mControls;
     std::unique_ptr<OrbitInput> mOrbit;
+    std::unique_ptr<PumpToggleInput> mPumpToggle;
 };
 
 using QmlProtoApp = QmlProtoAppT<QmlOverlayApplication>;
