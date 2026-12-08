@@ -107,6 +107,9 @@ public:
 
     /// One frame: the QML scene when it asked for one, then Ogre. Ends the
     /// application when the render system goes away (renderOneFrame() -> false).
+    /// With a separate overlay pump interval (> 0) the QML half is not done
+    /// here - the pump timer did it on its own rate and this only draws the
+    /// latest texture (see setOverlayPumpInterval).
     void renderFrame(Ogre::Root* root);
 
     /// renderFrame() every `intervalMs`, after `pollHostEvents` (SDL has no Qt
@@ -114,6 +117,17 @@ public:
     /// Warns when no scene manager was attached, because that is otherwise silent.
     void startRenderLoop(Ogre::Root* root, std::function<void()> pollHostEvents, int intervalMs = 16);
     void stopRenderLoop();
+
+    /// Decouples the overlay's render rate (the QQuickRenderControl pump and the
+    /// texture upload) from the scene loop's. 0 (the default) pumps inside every
+    /// renderFrame() - the single shared loop. > 0 pumps on a second timer at
+    /// `ms`, so the UI can run at 30 Hz while the scene runs at 120, or the
+    /// reverse. This does NOT remove the same-thread serialization: both timers
+    /// fire on this object's thread, so the two render systems are never driven
+    /// concurrently - only their rates are decoupled. Callable at any time:
+    /// before startRenderLoop() it only stores the rate, during the loop it
+    /// starts/stops the pump timer immediately.
+    void setOverlayPumpInterval(int ms);
 
     /// True when an interactive QML control is under this window position - what a
     /// scene camera controller checks so dragging the UI does not orbit the scene.
@@ -144,7 +158,14 @@ private:
     QmlOverlayPanel mPanel;
     QTimer mTimer;
     QMetaObject::Connection mFrameConnection;
+    QTimer mPumpTimer;
+    QMetaObject::Connection mPumpConnection;
+    int mOverlayPumpInterval = 0;
     std::function<void()> mPollHostEvents;
+
+    /// Starts or stops mPumpTimer to match setOverlayPumpInterval() and whether
+    /// the frame loop is running (the pump only ever runs with the loop).
+    void applyPumpTimer();
     std::vector<SceneManagerLink> mSceneManagers;
 
     QString mQmlSource;

@@ -140,8 +140,11 @@ void QmlOverlayHost::renderFrame(Ogre::Root* root)
         return;
     }
 
-    if (mTarget)
+    if (mTarget && mOverlayPumpInterval == 0)
     {
+        // Shared loop: the QML frame goes into this same frame. With a separate
+        // pump rate the pump timer did it on its own tick instead, and this
+        // renderOneFrame() just draws the latest texture.
         mTarget->renderIfDirty();
         // The Ogre context is not shared with the Qt-side one, so the texture the
         // frame was just written into has to be touched with Ogre's current.
@@ -179,14 +182,50 @@ void QmlOverlayHost::startRenderLoop(Ogre::Root* root, std::function<void()> pol
                                             renderFrame(root);
                                         });
     mTimer.start(intervalMs);
+    applyPumpTimer();
 }
 
 void QmlOverlayHost::stopRenderLoop()
 {
     mTimer.stop();
+    applyPumpTimer();
     QObject::disconnect(mFrameConnection);
     mFrameConnection = {};
     mPollHostEvents = nullptr;
+}
+
+void QmlOverlayHost::setOverlayPumpInterval(int ms)
+{
+    mOverlayPumpInterval = ms > 0 ? ms : 0;
+    applyPumpTimer();
+}
+
+void QmlOverlayHost::applyPumpTimer()
+{
+    // The pump only runs while the frame loop runs (quit handling and the host
+    // event poll stay on the frame timer) and only for a non-zero interval.
+    if (mOverlayPumpInterval <= 0 || !mTimer.isActive())
+    {
+        mPumpTimer.stop();
+        QObject::disconnect(mPumpConnection);
+        mPumpConnection = {};
+        return;
+    }
+
+    if (!mPumpConnection)
+    {
+        mPumpConnection = QObject::connect(&mPumpTimer, &QTimer::timeout, &mPumpTimer,
+                                           [this]
+                                           {
+                                               if (!mTarget)
+                                                   return;
+                                               mTarget->renderIfDirty();
+                                               // Same-thread handover as the shared loop: the pump
+                                               // decouples rates, never the serialization.
+                                               mTarget->activateOgreContext();
+                                           });
+    }
+    mPumpTimer.start(mOverlayPumpInterval);
 }
 
 bool QmlOverlayHost::wantsMouse(float x, float y) const
