@@ -30,9 +30,12 @@ namespace
     /// returns false and the copy keeps its vertex program.
     void dropShaderGeneratedTechniques(Ogre::Material& mat)
     {
-        for (unsigned short i = mat.getNumTechniques(); i-- > 0;)
+        // size_t for the counter (getNumTechniques/getTechnique are size_t in 14.5,
+        // S5276 forbids narrowing it); removeTechnique is the odd one out and takes an
+        // unsigned short index - a material never approaches 2^16 techniques.
+        for (size_t i = mat.getNumTechniques(); i-- > 0;)
             if (mat.getTechnique(i)->getSchemeName() != Ogre::MaterialManager::DEFAULT_SCHEME_NAME)
-                mat.removeTechnique(i);
+                mat.removeTechnique(static_cast<unsigned short>(i));
     }
 
     /// Fresh clone of `current` under an unused name, sampling `tex` through its first
