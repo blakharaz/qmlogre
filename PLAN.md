@@ -288,6 +288,13 @@ view → `blitFromMemory` (a second full-buffer copy into the texture's staging)
    split: both timers fire on the host thread, so the two render systems are never driven
    concurrently - only their rates are decoupled. Verified live with a temporary probe
    (33 → 0 → 33 applied mid-loop, Qt and SDL hosts, 0 error lines).
+     VSync cap (issue #21): `Tick 120` on Vulkan still sits at 60 - the Vulkan RS honors
+     VSync only at window creation (`RenderWindow::setVSyncEnabled` is the OgreMain no-op).
+     `setVSyncEnabled(bool)` on the application context now passes the `vsync` miscParam at
+     creation (demo flag `--no-vsync` / `OGREQML_VSYNC=0`); the startup log line shows
+     `miscParams: ... vsync=false`. Whether App FPS lifts above 60 is a HUD check for the
+     user: `./run.sh --renderer=vulkan` with and without `--no-vsync`, pressing `t`
+     (Tick 120), comparing the **App** counter.
 4. **QML render on a worker thread with a shared GL context** - parked (#33) until the Vulkan
    `--direct` WIP settles: same design point (overlay cost leaves the scene thread, no
    readback at all), and developing both blind to each other would waste the effort.
