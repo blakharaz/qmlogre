@@ -125,7 +125,11 @@ endif()
 if(OGREQML_SHARED)
     set_target_properties(ogreqml PROPERTIES
         VERSION ${PROJECT_VERSION}
-        SOVERSION ${PROJECT_VERSION_MAJOR}
+        # The installed ABI changed after SOVERSION 0 (readbackInto()'s result,
+        # plus data-layout changes in the public headers). Bump it so the loader
+        # refuses a stale consumer or an old override instead of pairing it with
+        # this library; source still has to be rebuilt for mangled-name changes.
+        SOVERSION 1
     )
 endif()
 
