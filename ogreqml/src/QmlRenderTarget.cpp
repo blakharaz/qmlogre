@@ -324,10 +324,10 @@ bool QmlRenderTarget::updateOgreTexture()
     // into the locked texture buffer itself and owns the context handover around
     // it. Backends without a fused path keep the portable baseline through the
     // default implementation (readback() + blitFromMemory), so nothing here has
-    // to know which form ran. A rejected readback is reported by the backend
-    // itself; this says whether the handover ran at all.
-    mBackend->readbackInto(*mTexture->getBuffer());
-    return true;
+    // to know which form ran. The result says whether a complete frame reached
+    // the texture: a refusal or failed read is reported by the backend and must
+    // not be counted as a produced frame by renderIfDirty().
+    return mBackend->readbackInto(*mTexture->getBuffer());
 }
 
 void QmlRenderTarget::resize(int w, int h)

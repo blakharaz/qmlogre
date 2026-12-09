@@ -324,15 +324,15 @@ bool QtGlBackend::readFormatUsable()
     return mReadFormatOk;
 }
 
-void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
+bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
 {
     if (!mFbo)
-        return;
+        return false;
 
     // A read form this context rejects would leave the destination half-written,
     // and unlock() publishes whatever is there - so decide before locking.
     if (!readFormatUsable())
-        return;
+        return false;
 
     // Reject an incompatible destination BEFORE locking. On Vulkan a write-only
     // lock does not copy the existing texture into the staging area, and unlock()
@@ -349,7 +349,7 @@ void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
                           " the fused readback writes exactly that layout";
             warned = true;
         }
-        return;
+        return false;
     }
 
     // Fused single copy (PLAN.md §7c candidate 2, issue #19): glReadPixels writes
@@ -368,7 +368,7 @@ void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     {
         qWarning() << "QtGlBackend: could not lock the overlay texture buffer";
         buf.unlock();
-        return;
+        return false;
     }
 
     // PixelBox::rowPitch counts PIXELS in Ogre 14 (measured: a 1920-wide locked
@@ -378,11 +378,15 @@ void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     // some old. HardwarePixelBuffer offers no way to cancel the publish, so this
     // frame goes out mixed - which is exactly what readFboRectEs()'s warn-once
     // makes visible in the log.
-    readFboRect(dst.data, w, h, dstRowBytes);
+    const bool read = readFboRect(dst.data, w, h, dstRowBytes);
 
     // unlock() pushes the pixels through Ogre's side (GL texture upload or
     // Vulkan staging): the context handover belongs to the fused entry point.
-    if (!activateOgreContext())
+    const bool activated = activateOgreContext();
+    if (!activated)
         qWarning() << "QtGlBackend: no usable Ogre context for the texture unlock";
     buf.unlock();
+    // A rejected ES read leaves a mixed frame that unlock() still publishes;
+    // reporting false keeps that frame out of overlayFrames().
+    return read && activated;
 }

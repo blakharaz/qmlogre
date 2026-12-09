@@ -97,8 +97,11 @@ public:
     /// without an intermediate copy. The default keeps the portable baseline for
     /// backends without a fused path: `readback()` (converting to premultiplied
     /// if the backend returned straight alpha) plus one `blitFromMemory()` of its
-    /// image.
-    virtual void readbackInto(Ogre::HardwarePixelBuffer& buf);
+    /// image. Returns whether a complete frame actually reached the buffer:
+    /// false on any refusal or failed read (the reason is logged by the
+    /// backend), so a caller counting produced frames does not count one the
+    /// panel never received - the count and the backend's state then agree.
+    virtual bool readbackInto(Ogre::HardwarePixelBuffer& buf);
 
     /// The row order readback()/readbackInto() leave in memory: true keeps GL's
     /// native bottom-up order (no flip in the copy path at all - whoever samples

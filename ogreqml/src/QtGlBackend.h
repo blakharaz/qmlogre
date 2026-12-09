@@ -51,7 +51,7 @@ public:
     /// The fused path: glReadPixels straight into the locked Ogre buffer, skipping
     /// both the intermediate mPixelBuf and blitFromMemory's staging copy. Keeps
     /// GL's bottom-up row order (readbackIsBottomUp()).
-    void readbackInto(Ogre::HardwarePixelBuffer& buf) override;
+    bool readbackInto(Ogre::HardwarePixelBuffer& buf) override;
 
     /// readback()/readbackInto() keep the FBO's native bottom-up rows - the only
     /// flip is the panel's inverted V (see mapQmlPanelTexture).
