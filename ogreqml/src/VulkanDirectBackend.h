@@ -107,6 +107,12 @@ private:
     /// Finds Ogre's Vulkan render system and its device/queue handles.
     bool resolveOgreDevice();
 
+    /// The forward half of the handover (sampled -> drawable). Separate from
+    /// submitLayoutBarrier because its source layout, access and stage depend on whether
+    /// this image has been handed over before - a fresh image's real layout is not
+    /// knowable here (see prepareDirectFrame).
+    bool submitPrepareBarrier();
+
     /// Records and submits one layout-transition barrier on Ogre's graphics queue,
     /// reusing the single command buffer. Waits the previous barrier's fence first -
     /// that is what makes re-recording safe and keeps the fence unsignaled for the

@@ -267,8 +267,7 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     // in COLOR_ATTACHMENT_OPTIMAL; resetting the record to Ogre's sampled layout there
     // would make the next barrier name a layout the image is not in, and no queue wait
     // repairs that - only a transition does.
-    const bool freshImage = (img != mImage);
-    if (freshImage)
+    if (img != mImage)
     {
         // A fresh image is where Ogre keeps a sampled texture - measured with
         // VulkanTextureGpu::getCurrentLayout() right here: SHADER_READ_ONLY_OPTIMAL, both
@@ -316,16 +315,7 @@ bool VulkanDirectBackend::prepareDirectFrame()
     // Ogre's initialization does land after the first frame here, that frame's contents
     // can be discarded (one frame, the next one redraws) - but the layout state this side
     // tracks stays right, and so do the barriers built from it.
-    const VkImageLayout from = mHandoverIsFirst ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    // Nothing of ours ran before a fresh image's first barrier, so there is no prior
-    // access to make visible; afterwards the previous frame's sampled read is.
-    const VkAccessFlags srcAccess = mHandoverIsFirst ? VK_ACCESS_NONE : VK_ACCESS_SHADER_READ_BIT;
-    const VkPipelineStageFlags srcStage =
-        mHandoverIsFirst ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-
-    if (!submitLayoutBarrier(from, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, srcAccess,
-                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, srcStage,
-                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
+    if (!submitPrepareBarrier())
         return false;
 
     mImageLayout = ImageLayout::ColorAttachment;
@@ -352,6 +342,24 @@ bool VulkanDirectBackend::finalizeDirectFrame()
     if (handedOver)
         mImageLayout = ImageLayout::ShaderReadOnly;
     return handedOver;
+}
+
+bool VulkanDirectBackend::submitPrepareBarrier()
+{
+    // The ordinary half of the pair: sampled -> drawable, ordered after the previous
+    // frame's sampled read so the writes below cannot overtake it.
+    if (!mHandoverIsFirst)
+        return submitLayoutBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                   VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+
+    // A fresh image (see prepareDirectFrame for why the old layout is not knowable):
+    // nothing of ours ran before this barrier, so there is no prior access to make
+    // visible and no prior stage to order against.
+    return submitLayoutBarrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_NONE,
+                               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 }
 
 bool VulkanDirectBackend::submitLayoutBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess,
