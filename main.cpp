@@ -17,7 +17,7 @@
 class PumpToggleInput : public OgreBites::InputListener
 {
 public:
-    explicit PumpToggleInput(QmlOverlayHost* host) : mHost(host)
+    explicit PumpToggleInput(LoopControls* controls) : mControls(controls)
     {
     }
 
@@ -27,19 +27,18 @@ public:
         // convention OgreInput.h's SDLK_SPACE uses).
         if (evt.keysym.sym != int('u'))
             return false;
-        static constexpr std::array<int, 3> intervals = {0, 33, 16};
-        mStep = (mStep + 1) % int(intervals.size());
-        const int ms = intervals[mStep];
-        mHost->setOverlayPumpInterval(ms);
+        // Share one state with the UI 30 button: both go through LoopControls,
+        // so the HUD always reflects the interval the host was actually given.
+        mControls->cyclePumpInterval();
+        const int ms = mControls->pumpIntervalMs();
         qInfo() << "Overlay pump:"
                 << (ms == 0 ? QStringLiteral("shared frame loop") : QStringLiteral("%1 ms own timer").arg(ms));
         return true;
     }
 
 private:
-    /// The application's host, kept by value - it lives as long as the app.
-    QmlOverlayHost* mHost;
-    int mStep = 0;
+    /// The shared loop-rate bridge; the app owns it for the whole run.
+    LoopControls* mControls;
 };
 
 /// The prototype's application: the ogreqml component plus a demo scene. What is
@@ -124,7 +123,7 @@ protected:
 
         // 'u' cycles the overlay pump rate (issue #20) - the demo's way to drive
         // the split the component only exposes as an API.
-        mPumpToggle = std::make_unique<PumpToggleInput>(&this->host());
+        mPumpToggle = std::make_unique<PumpToggleInput>(mLoop.get());
         this->addInputListener(mPumpToggle.get());
     }
 

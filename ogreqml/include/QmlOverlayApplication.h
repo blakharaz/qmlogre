@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QWindow>
 
+#include <optional>
 #include <type_traits>
 
 namespace Ogre
@@ -154,7 +155,7 @@ public:
 
     /// Renders QML (when dirty) + Ogre every `intervalMs`, pumping the host's
     /// events first.
-    void startRenderLoop(int intervalMs = 16)
+    void startRenderLoop(std::optional<int> intervalMs = std::nullopt)
     {
         // SDL has no Qt event loop feeding it, so its input, resize and close
         // events have to be pumped here; Qt pumps its own on the loop the frame

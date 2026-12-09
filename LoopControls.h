@@ -12,12 +12,17 @@
 /// also drops VSync for that rate, since a 60 Hz display would cap it anyway.
 /// "UI 30" puts the overlay pump on its own 33 ms timer; 0 returns it to the
 /// scene tick. Both rates are visible in the two FPS counters.
+///
+/// The pump interval is the single source of truth for the UI 30 button *and*
+/// the keyboard 'u' shortcut, so neither can leave the other showing a state
+/// the host is not actually running.
 class LoopControls : public QObject
 {
     Q_OBJECT
 
     Q_PROPERTY(bool fastTick READ fastTick WRITE setFastTick NOTIFY fastTickChanged)
     Q_PROPERTY(bool slowUi READ slowUi WRITE setSlowUi NOTIFY slowUiChanged)
+    Q_PROPERTY(int pumpIntervalMs READ pumpIntervalMs NOTIFY pumpIntervalChanged)
 
 public:
     using RateSetter = std::function<void(int ms)>;
@@ -35,18 +40,29 @@ public:
     }
     bool slowUi() const
     {
-        return mSlowUi;
+        return mPumpIntervalMs == 33;
     }
+    int pumpIntervalMs() const
+    {
+        return mPumpIntervalMs;
+    }
+
     void setFastTick(bool on);
     void setSlowUi(bool on);
+
+    /// Shared by the button and the 'u' shortcut: apply one interval, publish
+    /// the resulting button state, and keep the keyboard's 16 ms option.
+    void setPumpInterval(int ms);
+    void cyclePumpInterval();
 
 signals:
     void fastTickChanged();
     void slowUiChanged();
+    void pumpIntervalChanged();
 
 private:
     RateSetter mSetTickMs;
     RateSetter mSetPumpMs;
     bool mFastTick = false;
-    bool mSlowUi = false;
+    int mPumpIntervalMs = 0; ///< 0 = shared loop, 33 = UI 30, 16 = keyboard option
 };

@@ -13,6 +13,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace Ogre
@@ -115,12 +116,16 @@ public:
     /// renderFrame() every `intervalMs`, after `pollHostEvents` (SDL has no Qt
     /// event loop feeding it, so its input, resize and close events need pumping).
     /// Warns when no scene manager was attached, because that is otherwise silent.
-    void startRenderLoop(Ogre::Root* root, std::function<void()> pollHostEvents, int intervalMs = 16);
+    /// `intervalMs` is optional: when supplied it is explicit and wins; when
+    /// omitted the rate pinned by setRenderLoopInterval() is used, else 16 ms.
+    void startRenderLoop(Ogre::Root* root, std::function<void()> pollHostEvents,
+                         std::optional<int> intervalMs = std::nullopt);
     void stopRenderLoop();
 
     /// Re-rate the running loop (8 ms targets 120 fps instead of the 16 ms/60).
-    /// Setting it before startRenderLoop() pins that interval over its default,
-    /// so a toggle can be prepared before the loop exists as well.
+    /// Before startRenderLoop() this pins the rate used when no explicit
+    /// interval is supplied. 0 clears the pin; a running timer is left alone
+    /// rather than re-armed with a zero delay, and takes effect on restart.
     void setRenderLoopInterval(int intervalMs);
 
     /// Decouples the overlay's render rate (the QQuickRenderControl pump and the
@@ -166,9 +171,9 @@ private:
     QTimer mPumpTimer;
     QMetaObject::Connection mPumpConnection;
     int mOverlayPumpInterval = 0;
-    /// 0 = not pinned; setRenderLoopInterval() stores the requested rate so it
-    /// survives a later startRenderLoop() with its own default.
-    int mIntervalMs = 0;
+    /// nullopt = not pinned; setRenderLoopInterval() stores the requested rate
+    /// so it survives a later startRenderLoop() that supplies no explicit rate.
+    std::optional<int> mPinnedIntervalMs;
     std::function<void()> mPollHostEvents;
 
     /// Starts or stops mPumpTimer to match setOverlayPumpInterval() and whether
