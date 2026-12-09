@@ -201,7 +201,14 @@ build recipe changes. Manual dispatch accepts `ogre_version`, `qt_version` and
 CI consume an alternate artifact, set the matching repo variables
 `OGRE_VERSION` / `QT_VERSION` / `TOOLCHAIN_REVISION` (unset = defaults).
 `ci.yml`'s `deps` job derives the same tag and downloads those
-assets (TLS-only `curl`) with the original source build as fallback. Bumping a
+assets (TLS-only `curl`) with the original source build as fallback. The `sonar`
+job derives the same tag and downloads the *same* assets as a consumer
+(`actions/cache/restore` first, else the release tarball) with **no source-build
+fallback** — if neither the cache nor the package exists it fails fast pointing at
+`toolchain.yml` rather than racing `deps` into a duplicate Ogre build. Because
+sonar self-provisions it no longer `needs: deps`: it runs concurrently with the
+build legs, and a docs-only PR skips `deps` entirely (its gate is now
+`needs_ogre_qt && changes.build`). Bumping a
 version or a build flag means a new tag, published by this workflow.
 The original GHCR-image idea from §1 option A remains the longer-term upgrade;
 versioned tarballs are the simpler binary distribution for one toolchain.
@@ -212,9 +219,11 @@ Ubuntu 26.04 ships ICU 78 and no current distro release carries 73, so
 and `deps`' aqt fallback extract the pinned Debian-sid `libicu73` deb
 (snapshot.debian.org, sha256-pinned) into Qt's own `lib/` directory — the
 RUNPATH (`$ORIGIN/../lib`) Qt binaries already use — so the published tarball
-is self-contained. `deps` is also the sole *producer* of the Qt/Ogre
-`actions/cache` entries that `build`/`sonar` restore; the keys include
-`TOOLCHAIN_REVISION` so a recipe change can never restore a stale tree.
+is self-contained. `deps` is the sole *producer* of the Qt/Ogre
+`actions/cache` entries; `build` restores them and `sonar` restores them
+consumer-side (`actions/cache/restore`, never a save, so it cannot race `deps`'
+upload). The keys include `TOOLCHAIN_REVISION` so a recipe change can never
+restore a stale tree.
 
 ## 3. Caching and cost
 
