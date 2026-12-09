@@ -65,7 +65,7 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
         return false;
     }
 
-    mTarget = std::make_unique<QmlRenderTarget>(win, mBackendFallback);
+    mTarget = std::make_unique<QmlRenderTarget>(win, mBackendFallback, mRenderPath);
 
     // The Qt Quick scene graph has to speak the same graphics API as the render
     // system Ogre ended up with, because that is the context the overlay's backend
@@ -86,6 +86,10 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
     }
 
     mPanel.show(mTarget->getOgreTexture(), mTarget->width(), mTarget->height(), mTarget->textureIsBottomUp());
+
+    qInfo().noquote() << "Overlay path:"
+                      << (mTarget->isDirect() ? "direct (Qt Quick draws into the Ogre texture)"
+                                              : "readback (frame copied through memory)");
 
     mForwarder = std::make_unique<QmlInputForwarder>();
     mForwarder->setTarget(mTarget.get());

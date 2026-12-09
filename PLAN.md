@@ -192,8 +192,24 @@ uses EGL. Consequences observed:
       on `renderRequested`/`sceneChanged` did not freeze any UI feedback.
       The "stalled animation" risk noted below did not materialize, so the
       forwarder-side `markDirty()` fallback was not needed.
-- [ ] (Stretch, ask first) replace readback with direct texture sharing / rendering into an
-      Ogre-owned texture. Not part of the first pass because it is an architectural change.
+- [x] Direct texture sharing (issue #31): the Vulkan path renders QML into the Ogre
+      texture's own VkImage - `VulkanDirectBackend` adopts Ogre's VkInstance/VkDevice
+      (QVulkanInstance::setVkInstance + QQuickGraphicsDevice::fromDeviceObjects) and
+      hands the image to the scene graph via QQuickRenderTarget::fromVulkanImage; the
+      layout handover (COLOR_ATTACHMENT -> SHADER_READ_ONLY) is a pipeline barrier
+      submitted on Ogre's own graphics queue, so queue order alone orders it (a fence
+      must not be waited on before its first submit - first-frame deadlock). Gated
+      behind `--direct` / `OGREQML_DIRECT=1` + the `OGREQML_VULKAN_DIRECT` build option;
+      readback stays the default and the fallback for every other render system. The
+      component reads Ogre's handles through the plugin's *headers* only - Ogre ships
+      them without volk/VMA, so `ogreqml/src/vulkan-shim/` supplies the two names its
+      headers include; nothing links the plugin. Measured (temporary probe, spin on):
+      direct pumps 421 overlay frames per 10 s, identical to the Vulkan readback path;
+      startup shares `VkDevice` queue family 0; Qt's one-line `Failed to find
+      vkGetPhysicalDeviceXcbPresentationSupportKHR` is benign (offscreen target, no
+      presentation on Ogre's instance). Visual acceptance is the user's: `--renderer=vulkan
+      --direct`, panel visible and interactive, resize swaps the texture (the #32 material
+      rule takes), and the Spin/Heavy yardsticks compare against the readback path.
 - [x] Sampler rule when the texture object changes (issue #32, groundwork for the direct
       path, which recreates the texture per size): rebinding via `setTexture` + `mat->reload()`
       on the *unchanged* material keeps sampling the old object on Vulkan (measured), and

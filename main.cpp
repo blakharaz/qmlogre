@@ -180,6 +180,9 @@ struct AppSettings
     /// window creation, so Tick 120 on Vulkan needs this switch to lift the 60 Hz
     /// present cap.
     bool vsync = true;
+    /// Zero-copy overlay (--direct / OGREQML_DIRECT): Qt Quick draws into the Ogre
+    /// texture itself. Only Ogre's Vulkan render system can do it.
+    bool direct = false;
     /// False when the arguments were rejected (or --help was asked for).
     bool ok = true;
 };
@@ -196,6 +199,9 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
     const QString vsyncEnv = qEnvironmentVariable("OGREQML_VSYNC").toLower();
     settings.vsync =
         !(vsyncEnv == QLatin1String("0") || vsyncEnv == QLatin1String("false") || vsyncEnv == QLatin1String("no"));
+    const QString directEnv = qEnvironmentVariable("OGREQML_DIRECT").toLower();
+    settings.direct =
+        directEnv == QLatin1String("1") || directEnv == QLatin1String("true") || directEnv == QLatin1String("yes");
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
@@ -219,6 +225,10 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
                                                   "render system supports it). On Vulkan, VSync is a creation-only "
                                                   "setting, so this is what lets Tick 120 exceed the 60 Hz cap. "
                                                   "Can also be set with OGREQML_VSYNC=0."});
+    parser.addOption({QStringLiteral("direct"), "Zero-copy overlay: Qt Quick renders into the Ogre texture itself "
+                                                "instead of copying each frame through memory. Needs the Vulkan "
+                                                "render system; other render systems stay on the readback path. "
+                                                "Can also be set with OGREQML_DIRECT=1."});
 
     parser.process(arguments);
 
@@ -232,6 +242,8 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
         settings.windowing = parser.value(QStringLiteral("windowing"));
     if (parser.isSet(QStringLiteral("no-vsync")))
         settings.vsync = false;
+    if (parser.isSet(QStringLiteral("direct")))
+        settings.direct = true;
 
     if (settings.windowing != QStringLiteral("qt") && settings.windowing != QStringLiteral("sdl"))
     {
@@ -291,6 +303,7 @@ template <typename App> int runApp(const AppSettings& settings)
     context.setUiScaleMode(settings.uiScaleMode);
     context.setRenderer(settings.renderer);
     context.setVSyncEnabled(settings.vsync);
+    context.setRenderPath(settings.direct ? OverlayRenderPath::Direct : OverlayRenderPath::Readback);
 
     context.initApp();
     if (context.configFailed())

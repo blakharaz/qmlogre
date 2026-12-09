@@ -29,7 +29,13 @@ public:
     /// `fallback` decides what an unknown render system does: by default the overlay
     /// stays off with a clear message; BackendFallback::Gl assumes the OpenGL backend
     /// (the only way to try the component on a renderer it has no backend for).
-    explicit QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback = BackendFallback::None);
+    ///
+    /// `path` asks for the zero-copy path (the scene graph draws into the Ogre texture
+    /// itself). It is a request, not a promise: only Ogre's Vulkan render system can
+    /// share one device with Qt, and the overlay follows whatever the backend actually
+    /// is (`OverlayBackend::isDirect()`).
+    explicit QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback = BackendFallback::None,
+                             OverlayRenderPath path = OverlayRenderPath::Readback);
     ~QmlRenderTarget() override;
 
     /// Graphics API the chosen backend needs, for the global
@@ -101,6 +107,13 @@ public:
         return mBackend && mBackend->readbackIsBottomUp();
     }
 
+    /// True when the scene graph draws into the Ogre texture itself (zero-copy), so
+    /// there is no readback, no upload and the texture is exactly the window.
+    bool isDirect() const
+    {
+        return mBackend && mBackend->isDirect();
+    }
+
     /// The overlay's current pixel size - the window size it renders and lays the
     /// QML out at. Valid after initialize(); follows resize().
     int width() const
@@ -158,13 +171,20 @@ private:
 
     /// Backend create + QQuickRenderControl/QQuickWindow setup around it.
     bool createQuickResources();
+    /// Allocates the Ogre texture at exactly w x h. The caller has to release any
+    /// texture it still holds (destroyOgreTexture()); in direct mode it deliberately
+    /// keeps the old one alive until the scene graph let go of it.
     bool createOgreTexture(int w, int h);
     /// Grows the Ogre texture only when the window exceeds the current allocation.
     /// Normal resizes never touch the texture, so the panel's sampler is never
     /// rebound - which is what kept the GPU sampling a stale, original-size object.
     /// Grows the persistent texture when needed. False when no Ogre context is
     /// available and the allocation had to be skipped.
+    /// Readback path only: direct mode has no UV sub-region, its texture is the window.
     bool ensureOgreTexture(int w, int h);
+    /// Direct mode's resize: new texture, new render target, and the old texture only
+    /// freed once the scene graph is done with it.
+    void resizeDirect(int w, int h);
     void destroyOgreTexture();
 
     /// Validates mUiScaleMode, warning and falling back to "none" if unknown.
