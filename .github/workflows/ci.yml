@@ -140,9 +140,12 @@ jobs:
   # Build Qt + Ogre once, so the four matrix legs only compile this repo.
   deps:
     needs: [validate, changes]
-    # Runs whenever the project declares Ogre/Qt, regardless of the changed-path
-    # filter - the Sonar job needs the toolchain even on docs-only PRs.
-    if: needs.validate.outputs.needs_ogre_qt == 'true'
+    # Only the build legs consume this job's caches now; the Sonar job provisions
+    # the toolchain itself (cache/restore, else the release package), so a
+    # docs-only PR skips deps entirely.
+    if: >-
+      needs.validate.outputs.needs_ogre_qt == 'true' &&
+      needs.changes.outputs.build == 'true'
     runs-on: ubuntu-26.04
     steps:
       # System packages: the build toolchain, plus every package the repo's and
@@ -396,12 +399,18 @@ jobs:
   # It builds one configuration (gcc/Release/static) to get a compilation
   # database; a scanner outage cannot block the four matrix legs. This leg is
   # also the coverage producer (gcov-instrumented ctest run -> coverage.xml).
+  #
+  # It provisions the toolchain itself (cache/restore, else the release package)
+  # rather than sitting behind `deps`: that lets it run concurrently with the
+  # build legs and lets a docs-only PR skip `deps` entirely. It is a cache
+  # CONSUMER only (actions/cache/restore, never a save), so `deps` stays the
+  # single producer. There is no source-build fallback here on purpose: if the
+  # pinned package is neither cached nor published, fail fast pointing at
+  # toolchain.yml instead of racing `deps` into a duplicate Ogre build.
   sonar:
     runs-on: ubuntu-26.04
-    needs: [validate, deps]
-    if: >-
-      always() && (needs.deps.result == 'success' || needs.deps.result == 'skipped') &&
-      needs.validate.outputs.has_sources == 'true'
+    needs: [validate]
+    if: needs.validate.outputs.has_sources == 'true'
     steps:
       - uses: actions/checkout@v5
         with:
@@ -428,19 +437,79 @@ jobs:
           sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
           sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
 
-      - name: Cache Qt
+      # Same release tag deps builds against, derived from the same variables.
+      - name: Derive toolchain tag
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v5
+        run: echo "TOOLCHAIN_TAG=toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}" >> "$GITHUB_ENV"
+
+      # Consumer only: actions/cache/restore never saves, so deps stays the sole
+      # producer. On a source PR deps already warmed this key -> fast restore.
+      - name: Restore cached Qt
+        id: cache-qt
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        uses: actions/cache/restore@v5
         with:
           path: ${{ env.QT_DIR }}
           key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
 
-      - name: Cache Ogre
+      - name: Download Qt ${{ env.QT_VERSION }} (release package)
+        if: needs.validate.outputs.needs_ogre_qt == 'true' && steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          # No source fallback here on purpose: a missing package is a
+          # "publish it first" signal, not a reason to rebuild Ogre in a 2nd job.
+          if ! curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/${{ github.repository }}/releases/download/$TOOLCHAIN_TAG/qt-${{ env.QT_VERSION }}-gcc_64.tar.gz" \
+            -o "$RUNNER_TEMP/qt.tgz"; then
+            echo "::error::No cached Qt and toolchain package '$TOOLCHAIN_TAG' is not published. Run the Toolchain workflow (toolchain.yml) for these versions, or clear the QT_VERSION/OGRE_VERSION/TOOLCHAIN_REVISION repo variables."
+            exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/qt.tgz" -C /opt
+
+      # v3 packages already carry ICU 73 and deps' cached trees vendor it before
+      # saving; this idempotent guard only fires for an older restored tree.
+      - name: Vendor ICU 73 runtime into the Qt tree
+        if: needs.validate.outputs.needs_ogre_qt == 'true' && steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          qtlib="$QT_DIR/$QT_VERSION/gcc_64/lib"
+          if [ -f "$qtlib/libicui18n.so.73" ]; then
+            echo "already vendored"
+            exit 0
+          fi
+          curl --proto '=https' --tlsv1.2 -fsSL "$ICU73_DEB_URL" -o "$RUNNER_TEMP/libicu73.deb"
+          echo "$ICU73_DEB_SHA256  $RUNNER_TEMP/libicu73.deb" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/icu" && (cd "$RUNNER_TEMP/icu" && ar x ../libicu73.deb)
+          tar -xf "$RUNNER_TEMP/icu/data.tar.xz" -C "$RUNNER_TEMP/icu"
+          cp -a "$RUNNER_TEMP/icu"/usr/lib/*/libicu{data,i18n,uc}.so.73* "$qtlib/"
+
+      - name: Restore cached Ogre
+        id: cache-ogre
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
           key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Download Ogre ${{ env.OGRE_VERSION }} (release package)
+        if: needs.validate.outputs.needs_ogre_qt == 'true' && steps.cache-ogre.outputs.cache-hit != 'true'
+        run: |
+          if ! curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/${{ github.repository }}/releases/download/$TOOLCHAIN_TAG/ogre-${{ env.OGRE_VERSION }}.tar.gz" \
+            -o "$RUNNER_TEMP/ogre.tgz"; then
+            echo "::error::No cached Ogre and toolchain package '$TOOLCHAIN_TAG' is not published. Run the Toolchain workflow (toolchain.yml) for these versions, or clear the QT_VERSION/OGRE_VERSION/TOOLCHAIN_REVISION repo variables."
+            exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/ogre.tgz" -C /usr/local
+
+      # Same early surface deps uses: a broken/incomplete fetch fails here, not
+      # deep inside the scanner. (Vulkan header check omitted: this leg never
+      # asserts the Vulkan direct path - only the build matrix does.)
+      - name: Verify the dependency trees
+        if: needs.validate.outputs.needs_ogre_qt == 'true'
+        run: |
+          export PKG_CONFIG_PATH="$OGRE_PREFIX/lib/pkgconfig"
+          pkg-config --modversion OGRE OGRE-Bites OGRE-BitesQt \
+            OGRE-RTShaderSystem OGRE-Overlay
+          test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/libicui18n.so.73"
 
       # No ccache in this leg: it is the coverage leg (below) and ccache cache
       # hits with --coverage are a known source of missing .gcno pairs.
