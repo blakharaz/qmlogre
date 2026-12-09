@@ -89,7 +89,7 @@ VulkanDirectBackend::~VulkanDirectBackend()
 bool VulkanDirectBackend::resolveOgreDevice()
 {
     Ogre::Root* root = Ogre::Root::getSingletonPtr();
-    Ogre::RenderSystem* rs = root ? root->getRenderSystem() : nullptr;
+    const Ogre::RenderSystem* rs = root ? root->getRenderSystem() : nullptr;
     if (!rs || rs->getName() != "Vulkan Rendering Subsystem")
     {
         qCritical() << "VulkanDirectBackend: the render system is not Ogre's Vulkan one";
