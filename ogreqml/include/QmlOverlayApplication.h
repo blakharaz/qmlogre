@@ -124,6 +124,15 @@ public:
         mRenderer = name;
     }
 
+    /// Window VSync as a *creation* parameter (the "vsync" miscParam every supported
+    /// render system honors). Ogre's Vulkan RS has no working runtime toggle - its
+    /// RenderWindow::setVSyncEnabled is the base no-op - so this is the only way to
+    /// lift the 60 Hz present cap there (the demo's Tick 120 needs --no-vsync on it).
+    void setVSyncEnabled(bool on)
+    {
+        mVSyncOn = on;
+    }
+
     /// True when startup was rejected (bad renderer name, or an unsupported render
     /// system); the caller should then exit without touching the window.
     bool configFailed() const
@@ -226,6 +235,7 @@ public:
             w = uint32_t(mHost.designWidth());
             h = uint32_t(mHost.designHeight());
         }
+        miscParams["vsync"] = mVSyncOn ? "true" : "false";
         return Base::createWindow(name, w, h, std::move(miscParams));
     }
 
@@ -345,6 +355,7 @@ private:
     QmlOverlayHost mHost;
 
     QString mRenderer;
+    bool mVSyncOn = true;
     QStringList mMatches;
     bool mConfigFailed = false;
 };
