@@ -235,11 +235,18 @@ public:
             w = uint32_t(mHost.designWidth());
             h = uint32_t(mHost.designHeight());
         }
-        // The context's VSync setting is a default: an explicit per-window
-        // "vsync" miscParam from the caller keeps priority.
-        if (!miscParams.contains("vsync"))
-            miscParams["vsync"] = mVSyncOn ? "true" : "false";
+        applyVSyncDefault(miscParams);
         return Base::createWindow(name, w, h, std::move(miscParams));
+    }
+
+    /// The Qt host's pre-created-window overload (not virtual, so this shadows rather
+    /// than overrides): without it, a window passed in through `using Base::createWindow`
+    /// would bypass the context VSync default entirely.
+    OgreBites::NativeWindowPair createWindow(QWindow* window,
+                                             Ogre::NameValuePairList miscParams = Ogre::NameValuePairList())
+    {
+        applyVSyncDefault(miscParams);
+        return Base::createWindow(window, std::move(miscParams));
     }
 
     void windowResized(Ogre::RenderWindow* win) override
@@ -339,6 +346,14 @@ protected:
     }
 
 private:
+    /// The context's VSync setting is a default: an explicit per-window "vsync"
+    /// miscParam from the caller keeps priority.
+    void applyVSyncDefault(Ogre::NameValuePairList& miscParams) const
+    {
+        if (!miscParams.contains("vsync"))
+            miscParams["vsync"] = mVSyncOn ? "true" : "false";
+    }
+
     /// Reports a --renderer= request that findRenderSystem() could not resolve:
     /// the partial matches it collected, or - when nothing matched at all - every
     /// available system, so the log answers "what could I have typed?".
