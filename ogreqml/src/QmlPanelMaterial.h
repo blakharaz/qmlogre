@@ -19,15 +19,19 @@ void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& te
 /// material in use is *cloned* under a fresh, unclaimed name - recipe preserved, so
 /// an XML-supplied material keeps its blending and units, but the RTSS-generated
 /// techniques (still bound to the old texture) are dropped so the shader scheme
-/// regenerates from the updated recipe - and only its first texture unit is rebound;
-/// the panel is switched to the clone and the superseded material is removed.
+/// regenerates from the updated recipe - and only its first texture unit is rebound.
 /// (Rebuilding in place would drop the RTSS program - shader-only render
 /// systems abort - and `mat->reload()` on the unchanged material was measured to keep
 /// sampling the old texture.)
-/// Returns the name of the material the panel samples now - callers that remove
-/// their material at teardown must update their stored name when a swap changed it.
+///
+/// `ownedName` is the material this plumbing created for the panel - the one
+/// `createQmlPanelMaterial` made, or the clone a previous swap moved it to. The return
+/// value is that handle for the next call and for teardown: it moves to the new clone
+/// on a swap and never names a material the plumbing did not create. A panel switched
+/// to an application material (`setMaterialName`) is therefore reborn as a clone of it
+/// - the application's own material is never removed, renamed or adopted.
 /// `flipV` says the texture's rows are bottom-up (GL's native readback order, see
 /// OverlayBackend::readbackIsBottomUp): the panel then samples the region with an
 /// inverted V, which is where the flip moves from the per-frame copy to free.
 Ogre::String mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH,
-                                bool flipV = false);
+                                bool flipV = false, const Ogre::String& ownedName = Ogre::String());

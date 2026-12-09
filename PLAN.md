@@ -215,6 +215,19 @@ uses EGL. Consequences observed:
       temporary probe growing the overlay twice (Vulkan and GL3+): swap 1 strips 2 -> 1
       technique, swap 2 finds 2 again on the *first replacement* (proof it was rebuilt),
       the clone's first unit samples `QmlOverlay_2` then `QmlOverlay_3`, no criticals.
+      Refinement (review, same PR): the discriminator is scheme != `Default` **and** a
+      pass carrying a GPU program, because RTSS program names are content hashes
+      (measured: `d4c742fc..._VS`, no relation to the material name, so nothing else
+      separates them from an application's own custom-scheme programs); a material whose
+      techniques are all generated keeps them, otherwise the clone would be empty,
+      unbindable, and the swap would fail 32 times per frame.
+      Ownership rule (review, same PR): `mapQmlPanelTexture` takes the name the plumbing
+      created and returns it as the handle - a swap moves it to the clone, and only that
+      name is ever removed. An application material assigned with `setMaterialName()` is
+      cloned instead of adopted: never removed, never renamed. Measured with a probe
+      (Vulkan and GL3+): after the application puts `AppOwnedMat` on the panel, the next
+      grow switches the panel to `AppOwnedMat_QmlOverlay_3` while `AppOwnedMat` stays
+      registered (`alive: true`) and the plumbing's previous clone is removed.
 
 ### 7b. QML controls are functional (done, ahead of 6/7 at the user's request)
 - [x] New `SceneControls.{h,cpp}`: a `QObject` that owns the head pose
