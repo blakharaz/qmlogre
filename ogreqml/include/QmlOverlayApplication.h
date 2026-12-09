@@ -237,7 +237,7 @@ public:
         }
         // The context's VSync setting is a default: an explicit per-window
         // "vsync" miscParam from the caller keeps priority.
-        if (miscParams.find("vsync") == miscParams.end())
+        if (!miscParams.contains("vsync"))
             miscParams["vsync"] = mVSyncOn ? "true" : "false";
         return Base::createWindow(name, w, h, std::move(miscParams));
     }
