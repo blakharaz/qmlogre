@@ -110,6 +110,12 @@ public:
         mHost.setBackendFallback(fallback);
     }
 
+    /// Asks for the zero-copy overlay path (see QmlOverlayHost::setRenderPath).
+    void setRenderPath(OverlayRenderPath path)
+    {
+        mHost.setRenderPath(path);
+    }
+
     /// Exposes a QObject to the QML file under `name`.
     void addContextObject(const QString& name, QObject* object)
     {

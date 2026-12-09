@@ -44,6 +44,34 @@ find_package(Qt6 REQUIRED COMPONENTS Gui Core Quick QuickControls2 Qml OpenGL)
 qt_standard_project_setup(REQUIRES 6.8)
 
 # ---------------------------------------------------------------------------
+# Zero-copy QML -> Ogre texture sharing (PLAN.md §7 stretch, Vulkan only, issue #31).
+#
+# It needs Ogre's Vulkan plugin headers: they are the only way to reach the
+# VkInstance/VkDevice/VkImage Ogre owns (the engine has no import API). Those
+# headers include <volk.h> and "vk_mem_alloc.h", which an Ogre install does not
+# ship, so ogreqml/src/vulkan-shim provides the handful of names they need - no
+# Ogre source tree, and no linking of a plugin Ogre dlopens itself. The Vulkan
+# calls go through Qt's QVulkanDeviceFunctions table (Qt's headers define
+# VK_NO_PROTOTYPES anyway), so libvulkan is needed for its headers only.
+# ---------------------------------------------------------------------------
+option(OGREQML_VULKAN_DIRECT "Build the zero-copy overlay path (Vulkan render system only)" ON)
+set(OGREQML_VULKAN_DIRECT_ENABLED OFF)
+if(OGREQML_VULKAN_DIRECT)
+    pkg_check_modules(VULKAN IMPORTED_TARGET vulkan)
+    find_path(OGRE_VULKAN_PLUGIN_INCLUDE_DIR
+        NAMES OgreVulkanRenderSystem.h
+        HINTS ${OGRE_INCLUDE_DIRS}
+        PATHS /usr/local/ogre/include/OGRE /usr/include/OGRE
+        PATH_SUFFIXES RenderSystems/Vulkan OGRE/RenderSystems/Vulkan)
+    if(VULKAN_FOUND AND OGRE_VULKAN_PLUGIN_INCLUDE_DIR)
+        set(OGREQML_VULKAN_DIRECT_ENABLED ON)
+    else()
+        message(STATUS "ogreqml: Ogre's Vulkan plugin headers or the Vulkan loader were not "
+                       "found - building without the direct (zero-copy) overlay path")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # ogreqml: the reusable part (PLAN.md §13) - QML overlay render target, the
 # OverlayBackend seam (the public extension point) and the Bites host that wires
 # them into a render loop. The demo application below is its consumer.
@@ -115,6 +143,25 @@ target_compile_features(ogreqml PUBLIC cxx_std_20)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(ogreqml PRIVATE -Wall -Wextra)
+endif()
+
+# The direct backend is the one translation unit that knows Ogre's Vulkan plugin
+# exists, so the plugin's include dir (and the two shims it needs) stay PRIVATE.
+if(OGREQML_VULKAN_DIRECT_ENABLED)
+    target_sources(ogreqml PRIVATE
+        ogreqml/src/VulkanDirectBackend.h
+        ogreqml/src/VulkanDirectBackend.cpp
+        ogreqml/src/vulkan-shim/volk.h
+        ogreqml/src/vulkan-shim/vk_mem_alloc.h
+    )
+    target_include_directories(ogreqml SYSTEM PRIVATE
+        ${OGRE_VULKAN_PLUGIN_INCLUDE_DIR}
+        ${VULKAN_INCLUDE_DIRS}
+    )
+    target_include_directories(ogreqml PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/src/vulkan-shim
+    )
+    target_compile_definitions(ogreqml PRIVATE OGREQML_HAS_VULKAN_DIRECT=1)
 endif()
 
 # ---------------------------------------------------------------------------

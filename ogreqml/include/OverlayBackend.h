@@ -5,13 +5,19 @@
 #include <QQuickRenderTarget>
 #include <QSGRendererInterface>
 #include <QString>
+#include <QtGlobal>
 
 #include <memory>
+
+QT_BEGIN_NAMESPACE
+class QVulkanInstance;
+QT_END_NAMESPACE
 
 namespace Ogre
 {
     class RenderWindow;
     class RenderSystem;
+    class Texture;
     class HardwarePixelBuffer;
 } // namespace Ogre
 
@@ -27,9 +33,10 @@ namespace Ogre
 /// The current implementation is CPU-readback based: `readbackInto()` fuses the
 /// readback and the texture upload (GL backends read straight into the locked Ogre
 /// buffer; the default keeps the portable `readback()` + `blitFromMemory` pair).
-/// Direct texture sharing (PLAN.md §7 stretch) would add a "give Ogre a handle to
-/// the render target" entry point here, which is exactly why the seam lives at
-/// this boundary.
+/// Direct texture sharing (PLAN.md §7 stretch) is the second implementation of this
+/// seam: the scene graph is pointed at the Ogre texture itself
+/// (`renderTargetForOgreTexture()`) and no readback ever happens, which is exactly
+/// why the seam lives at this boundary.
 class OverlayBackend
 {
 public:
@@ -66,7 +73,8 @@ public:
     /// Copies the rendered frame out of the render target, always
     /// ARGB32_Premultiplied (the upload convention the panel material's
     /// ONE/ONE_MINUS_SRC_ALPHA blend expects), size of the last create()/resize().
-    /// Null image on failure. GL backends return a VIEW on the backend's own
+    /// Null image on failure. Never called on a backend that reports isDirect().
+    /// GL backends return a VIEW on the backend's own
     /// buffer - it is valid only until the next readback() or resize(), so callers
     /// upload immediately. The row order is described by readbackIsBottomUp();
     /// readbackInto() is the intended fused entry point.
@@ -118,6 +126,74 @@ public:
     {
         return false;
     }
+
+    // --- direct (zero-copy) path: PLAN.md §7 stretch ----------------------
+    //
+    // A direct backend points the scene graph at the Ogre texture's own storage, so
+    // no frame ever travels through memory. Everything here has a default that says
+    // "not on this backend": readback stays the portable baseline, and the only
+    // option on OpenGL (see the §7 findings in PLAN.md).
+
+    /// True when the scene graph draws into the Ogre texture itself. The caller then
+    /// never reads back or uploads, and keeps texture and window the same size.
+    virtual bool isDirect() const
+    {
+        return false;
+    }
+
+    /// The QVulkanInstance the scene graph has to use when the backend shares
+    /// Ogre's device with Qt, and therefore also Ogre's VkInstance. Nullptr = none.
+    virtual QVulkanInstance* vulkanInstance() const
+    {
+        return nullptr;
+    }
+
+    /// Describes `tex`'s storage as a `w` x `h` render target for the scene graph.
+    /// Called instead of resize() whenever the Ogre texture is (re)created; null
+    /// when this backend cannot describe an Ogre texture at all.
+    virtual QQuickRenderTarget renderTargetForOgreTexture(Ogre::Texture*, int, int)
+    {
+        return {};
+    }
+
+    /// Before the scene graph draws a frame, with the shared image back in the layout
+    /// the render target was handed over as. Neither side can be asked to give up its
+    /// expectation - the scene graph emits a layout transition of its own assuming the
+    /// layout it was told about, so the image has to be in it before Qt submits, not
+    /// just after. Queue order does the rest: this submit lands after Ogre's sampled
+    /// reads of the previous frame and before Qt's draws.
+    /// Returns false when the image could not be put there: the caller must not let the
+    /// scene graph draw into it, because from here on both sides' layout assumptions
+    /// are wrong.
+    virtual bool prepareDirectFrame()
+    {
+        // Readback path: nothing shared to bring back into a drawable layout.
+        return true;
+    }
+
+    /// After the scene graph submitted its frame, before Ogre samples the texture:
+    /// puts the image back into the layout Ogre's sampler expects. Together with
+    /// prepareDirectFrame() that is one pair of transitions per frame, one in each
+    /// direction, which is also what makes the pair self-consistent: the image is in
+    /// the drawable layout for the whole time the scene graph may use it, whatever Qt
+    /// decides to submit in between.
+    /// Returns false when the image is not in Ogre's sampled layout: the caller must
+    /// not count that frame, and this backend keeps its state so the next frame retries
+    /// from where it failed.
+    virtual bool finalizeDirectFrame()
+    {
+        // Readback path: the frame already left the GPU through memory, there is
+        // no shared image to transition.
+        return true;
+    }
+
+    /// Blocks until nothing is in flight on the shared device. Needed before
+    /// destroying a texture the scene graph was still drawing into.
+    virtual void waitForPendingFrames()
+    {
+        // Readback path: the scene graph never touches an Ogre resource, so
+        // nothing can be in flight that the texture destructor would race with.
+    }
 };
 
 /// What to do with a render system the component has no backend for.
@@ -132,10 +208,25 @@ enum class BackendFallback
     Gl,   ///< assume the OpenGL backend and warn
 };
 
+/// How a QML frame reaches the texture Ogre samples (PLAN.md §7 and its stretch).
+enum class OverlayRenderPath
+{
+    /// The portable baseline: the scene graph draws into a target of the backend's
+    /// own, the frame is read into memory and uploaded to an Ogre texture.
+    Readback,
+    /// Zero-copy: the scene graph draws into the Ogre texture itself. Only the
+    /// Vulkan render system can do it (both sides have to share one device); a
+    /// backend that cannot is reported and falls back to Readback.
+    Direct,
+};
+
 /// Chooses the backend for the render system Ogre actually ended up using
-/// (`RenderSystem::getName()`, i.e. after config restore / dialog).
+/// (`RenderSystem::getName()`, i.e. after config restore / dialog). `path` asks for
+/// the zero-copy path; a render system whose backend cannot share its device with
+/// Qt logs the reason and stays on the readback path.
 std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem,
-                                                     BackendFallback fallback = BackendFallback::None);
+                                                     BackendFallback fallback = BackendFallback::None,
+                                                     OverlayRenderPath path = OverlayRenderPath::Readback);
 
 /// Checks early whether Qt's OpenGL and the Ogre window's GL context can be paired
 /// on this platform — the failure PLAN.md measured without it: Qt's default xcb GL

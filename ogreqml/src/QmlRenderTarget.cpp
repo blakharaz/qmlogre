@@ -9,6 +9,7 @@
 #include <QGuiApplication>
 #include <QMouseEvent>
 #include <QQmlContext>
+#include <QQuickGraphicsConfiguration>
 #include <QQuickGraphicsDevice>
 #include <QQuickItem>
 #include <QScreen>
@@ -16,7 +17,8 @@
 #include <algorithm>
 #include <format>
 
-QmlRenderTarget::QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback) : mWindow(win)
+QmlRenderTarget::QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback, OverlayRenderPath path)
+    : mWindow(win)
 {
     // The render system is already chosen when the overlay is constructed (after
     // ApplicationContext::initApp), so everything driver-specific is picked here.
@@ -24,7 +26,7 @@ QmlRenderTarget::QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallba
     // the overlay exists.
     if (Ogre::Root* root = Ogre::Root::getSingletonPtr())
         if (const Ogre::RenderSystem* rs = root->getRenderSystem())
-            mBackend = createOverlayBackend(*rs, fallback);
+            mBackend = createOverlayBackend(*rs, fallback, path);
 }
 
 QSGRendererInterface::GraphicsApi QmlRenderTarget::graphicsApi() const
@@ -89,6 +91,21 @@ bool QmlRenderTarget::createQuickResources()
     // Hand the scene graph our device instead of letting QRhi create a private one.
     mQuickWindow->setGraphicsDevice(mBackend->graphicsDevice());
 
+    // Sharing Ogre's device also means sharing Ogre's VkInstance: device and image
+    // only have meaning inside the instance they came from. QQuickRenderControl never
+    // creates an instance by itself, so the backend's wrapper has to be given here.
+    if (QVulkanInstance* inst = mBackend->vulkanInstance())
+        mQuickWindow->setVulkanInstance(inst);
+
+    if (mBackend->isDirect())
+    {
+        // Same depth/stencil the GL path's FBO asks for; Qt allocates it itself, on
+        // Ogre's device.
+        QQuickGraphicsConfiguration config;
+        config.setDepthBufferFor2D(true);
+        mQuickWindow->setGraphicsConfiguration(config);
+    }
+
     if (!mRenderControl->initialize())
     {
         qCritical() << "Failed to initialize QQuickRenderControl";
@@ -96,7 +113,20 @@ bool QmlRenderTarget::createQuickResources()
         return false;
     }
 
-    mQuickWindow->setRenderTarget(mBackend->renderTarget());
+    // Direct mode: the target is the Ogre texture's own storage, which the caller has
+    // to have created before this (see initialize()). Readback: a target of the
+    // backend's own, whose pixels are copied out afterwards.
+    const QQuickRenderTarget target = mBackend->isDirect()
+                                          ? mBackend->renderTargetForOgreTexture(mTexture.get(), mWidth, mHeight)
+                                          : mBackend->renderTarget();
+    if (target.isNull())
+    {
+        qCritical() << "QmlRenderTarget: the backend produced no render target";
+        mBackend->doneCurrent();
+        return false;
+    }
+
+    mQuickWindow->setRenderTarget(target);
 
     mBackend->doneCurrent();
     return true;
@@ -104,24 +134,29 @@ bool QmlRenderTarget::createQuickResources()
 
 bool QmlRenderTarget::createOgreTexture(int w, int h)
 {
-    destroyOgreTexture();
-
     mTexW = w;
     mTexH = h;
     mTexName = Ogre::String(std::format("QmlOverlay_{}", ++mTexCounter));
+
+    // Direct mode shares this texture's storage with the scene graph, so the image has
+    // to be drawable: TU_RENDERTARGET is what gives a Vulkan image COLOR_ATTACHMENT
+    // usage. It also has to be exactly the window - there is no readback into a corner
+    // of a larger texture, so no UV sub-region either.
+    const Ogre::uint32 usage = isDirect() ? Ogre::TU_RENDERTARGET : Ogre::TU_DYNAMIC_WRITE_ONLY;
     mTexture = Ogre::TextureManager::getSingleton().createManual(mTexName, "General", Ogre::TEX_TYPE_2D, mTexW, mTexH,
-                                                                 1, 0, Ogre::PF_A8R8G8B8, Ogre::TU_DYNAMIC_WRITE_ONLY);
+                                                                 1, 0, Ogre::PF_A8R8G8B8, usage);
 
     if (!mTexture)
     {
         qCritical() << "Failed to create Ogre texture for QML overlay";
         return false;
     }
-    // Force the GPU texture to exist now, so a later material rebind samples this
-    // object instead of a stale, not-yet-allocated one. The destination box has to
-    // match the 1x1 source: Vulkan's blitFromMemory rejects a scaling blit, which
-    // the single-argument overload would ask for (GL silently stretched it).
+    if (!isDirect())
     {
+        // Force the GPU texture to exist now, so a later material rebind samples this
+        // object instead of a stale, not-yet-allocated one. The destination box has to
+        // match the 1x1 source: Vulkan's blitFromMemory rejects a scaling blit, which
+        // the single-argument overload would ask for (GL silently stretched it).
         static Ogre::uint32 blank = 0;
         Ogre::PixelBox box(1, 1, 1, Ogre::PF_A8R8G8B8, &blank);
         mTexture->getBuffer()->blitFromMemory(box, Ogre::Box(0, 0, 1, 1));
@@ -132,6 +167,11 @@ bool QmlRenderTarget::createOgreTexture(int w, int h)
 
 bool QmlRenderTarget::ensureOgreTexture(int w, int h)
 {
+    // Direct mode has no grow-only texture: the Ogre texture *is* the render target,
+    // so a new size is a new texture (see resizeDirect()).
+    if (isDirect())
+        return true;
+
     // Fixed/grow-only texture (planTextureGrow, unit tested in tests/): a
     // smaller or equal window needs no new texture, so the panel keeps
     // sampling the same GPU object. Only grow when needed.
@@ -141,6 +181,10 @@ bool QmlRenderTarget::ensureOgreTexture(int w, int h)
 
     if (!activateOgreContext())
         return false; // no Ogre context: allocating here would write through no context
+    // createOgreTexture deliberately does not release the old texture itself -
+    // direct mode needs the old one alive until the scene graph let go of it -
+    // so the readback path releases it here, exactly as before.
+    destroyOgreTexture();
     return createOgreTexture(plan.width, plan.height);
 }
 
@@ -188,6 +232,21 @@ bool QmlRenderTarget::initialize(const QString& qmlFile)
 
     mWidth = mWindow->getWidth();
     mHeight = mWindow->getHeight();
+
+    if (isDirect())
+    {
+        // The scene graph is pointed at this texture's own storage, so it has to exist
+        // before createQuickResources() describes it as the render target. Direct mode
+        // has no grow-only allocation either: the texture is exactly the window.
+        if (!activateOgreContext())
+        {
+            qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
+                           "the render system does not match the backend";
+            return false;
+        }
+        if (!createOgreTexture(mWidth, mHeight))
+            return false;
+    }
 
     if (!createQuickResources())
         return false;
@@ -245,26 +304,30 @@ bool QmlRenderTarget::initialize(const QString& qmlFile)
 
     mBackend->doneCurrent();
 
-    // createManual() allocates the GL texture immediately, so Ogre's context
-    // must be current here. An untested renderer accepted through the GL fallback
-    // may have no GLCONTEXT at all: fail loudly instead of allocating through it.
-    if (!activateOgreContext())
+    if (!isDirect())
     {
-        qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
-                       "the render system does not match the backend";
-        mBackend->doneCurrent();
-        return false;
-    }
+        // createManual() allocates the GL texture immediately, so Ogre's context
+        // must be current here. An untested renderer accepted through the GL fallback
+        // may have no GLCONTEXT at all: fail loudly instead of allocating through it.
+        if (!activateOgreContext())
+        {
+            qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
+                           "the render system does not match the backend";
+            mBackend->doneCurrent();
+            return false;
+        }
 
-    // Allocate the blit target once, big enough for any window on this screen.
-    // The panel's sampler only ever binds this one texture; a runtime rebind to a
-    // recreated manual texture does not take on this GL/RTSS path, so we must not
-    // change the texture object. Resizes then only update its UV sub-region and
-    // its pixels, never the texture identity.
-    if (const QSize screenSize = mWindow && QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->size()
-                                                                             : QSize(mWidth, mHeight);
-        !createOgreTexture(qMax(mWidth, screenSize.width()), qMax(mHeight, screenSize.height())))
-        return false;
+        // Allocate the blit target once, big enough for any window on this screen.
+        // The panel's sampler only ever binds this one texture; a runtime rebind to a
+        // recreated manual texture does not take on this GL/RTSS path, so we must not
+        // change the texture object. Resizes then only update its UV sub-region and
+        // its pixels, never the texture identity.
+        if (const QSize screenSize = mWindow && QGuiApplication::primaryScreen()
+                                         ? QGuiApplication::primaryScreen()->size()
+                                         : QSize(mWidth, mHeight);
+            !createOgreTexture(qMax(mWidth, screenSize.width()), qMax(mHeight, screenSize.height())))
+            return false;
+    }
 
     mInitialized = true;
     return true;
@@ -286,7 +349,10 @@ void QmlRenderTarget::renderIfDirty()
     // (see OverlayBackend::readbackInto()); a device-level failure on desktop
     // GL ends the render loop instead of reaching this counter.
     const bool drew = render();
-    const bool handedOver = updateOgreTexture();
+
+    // Direct mode: the scene graph drew into the Ogre texture and render() already
+    // handed the image over to the layout Ogre samples it in - no readback, no upload.
+    const bool handedOver = isDirect() ? drew : updateOgreTexture();
     if (drew && handedOver)
         ++mOverlayFrames;
 }
@@ -302,12 +368,41 @@ bool QmlRenderTarget::render()
         return false;
     }
 
+    // Both halves of the layout handover bracket the scene graph's frame: the image is
+    // in the render target's layout while Qt may use it and in Ogre's sampled layout
+    // while Ogre may read it (see OverlayBackend::prepareDirectFrame).
+    const bool direct = mBackend->isDirect();
+    if (direct && !mBackend->prepareDirectFrame())
+    {
+        // The shared image is not in the layout the render target was described as, so
+        // letting the scene graph draw into it would make this side's and Qt's layout
+        // barriers both start from a wrong assumption. Drop the frame instead.
+        qWarning() << "QmlRenderTarget: the shared image could not be made drawable;"
+                      " overlay frame skipped";
+        mBackend->doneCurrent();
+        return false;
+    }
+
     mRenderControl->beginFrame();
     mRenderControl->polishItems();
     if (!mRenderControl->sync())
         qWarning() << "QmlRenderTarget: scene graph sync failed";
     mRenderControl->render();
     mRenderControl->endFrame();
+
+    // The scene graph's render pass leaves the shared image in a drawable layout;
+    // Ogre's sampler binds it as a shader read-only texture. The handover is a barrier
+    // on the queue both sides submit to, so it cannot run before Qt's draws nor after
+    // Ogre's. A failed handover means Ogre would sample the frame in the wrong layout,
+    // so it is reported instead of counted.
+    if (!direct)
+        return true;
+
+    if (!mBackend->finalizeDirectFrame())
+    {
+        qWarning() << "QmlRenderTarget: the shared image was not handed to Ogre's sampler";
+        return false;
+    }
     return true;
 }
 
@@ -348,6 +443,12 @@ void QmlRenderTarget::resize(int w, int h)
         // Nothing to resize yet: these are the dimensions initialize() will use.
         mWidth = w;
         mHeight = h;
+        return;
+    }
+
+    if (isDirect())
+    {
+        resizeDirect(w, h);
         return;
     }
 
@@ -396,6 +497,85 @@ void QmlRenderTarget::resize(int w, int h)
     // Only now, after both resources are in place, report the new size.
     mWidth = w;
     mHeight = h;
+}
+
+/// The direct mode counterpart of resize().
+///
+/// Here the render target *is* an Ogre texture, so a new size is a new VkImage - and
+/// the old one may not be freed while the scene graph still has a render target built
+/// on it. Hence: allocate the new one next to the old one, retarget, run one frame so
+/// the scene graph lets go of the old target, wait for the queue, and only then free
+/// it. The caller rebinds the panel's sampler through `mapQmlPanelTexture()`.
+void QmlRenderTarget::resizeDirect(int w, int h)
+{
+    const Ogre::String oldName = mTexName;
+    const Ogre::TexturePtr oldTex = mTexture;
+    const int oldTexW = mTexW;
+    const int oldTexH = mTexH;
+
+    mBackend->waitForPendingFrames();
+
+    if (!activateOgreContext())
+    {
+        qWarning() << "QmlRenderTarget: resize skipped, no usable Ogre context";
+        return;
+    }
+    if (!createOgreTexture(w, h))
+    {
+        qCritical() << "QmlRenderTarget: could not allocate the" << w << "x" << h
+                    << "overlay texture; keeping the previous one";
+        mTexName = oldName;
+        mTexture = oldTex;
+        mTexW = oldTexW;
+        mTexH = oldTexH;
+        return;
+    }
+
+    const QQuickRenderTarget target = mBackend->renderTargetForOgreTexture(mTexture.get(), w, h);
+    if (target.isNull())
+    {
+        qWarning() << "QmlRenderTarget: the new overlay texture cannot be shared with the scene"
+                   << "graph; staying at" << oldTexW << "x" << oldTexH;
+        destroyOgreTexture(); // drop the unshared new texture
+        mTexName = oldName;
+        mTexture = oldTex;
+        mTexW = oldTexW;
+        mTexH = oldTexH;
+        // Put the scene graph's target back on the old image.
+        mBackend->renderTargetForOgreTexture(oldTex.get(), oldTexW, oldTexH);
+        return;
+    }
+
+    mQuickWindow->setRenderTarget(target);
+    mQuickWindow->setWidth(w);
+    mQuickWindow->setHeight(h);
+
+    if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject.get()))
+        item->setSize(QSizeF(w, h));
+
+    // Only now, after both sides hold the new texture, report the new size.
+    mWidth = w;
+    mHeight = h;
+
+    // One frame through the new target so the scene graph releases its reference to
+    // the old one, then drain the queue: the old image may not be freed while the
+    // scene graph is still drawing into it.
+    //
+    // That frame is the first one into a fresh image, and it is the one place the two
+    // sides cannot be ordered: Ogre records the new texture's initialization transition
+    // without submitting it (OgreVulkanTextureGpu.cpp:260-272 on 14.5.2) and this
+    // component cannot submit Ogre's command buffer - it reads the plugin's headers only,
+    // and driving the scene from here would invert the layering. The backend's first
+    // handover of an image therefore starts from VK_IMAGE_LAYOUT_UNDEFINED, which is legal
+    // whatever Ogre has recorded, and a later initialization transition can only discard
+    // this frame's contents - not corrupt the layout. The next frame (~one pump tick later,
+    // after a scene frame) redraws them.
+    if (!render())
+        qWarning() << "QmlRenderTarget: the first frame on the resized overlay texture was not handed over";
+    mBackend->waitForPendingFrames();
+
+    if (Ogre::TextureManager::getSingletonPtr() && !oldName.empty())
+        Ogre::TextureManager::getSingleton().remove(oldName);
 }
 
 bool QmlRenderTarget::activateOgreContext()

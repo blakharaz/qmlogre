@@ -2,6 +2,12 @@
 #include "GlBackend.h"
 #include "VulkanBackend.h"
 
+// The direct (zero-copy) path exists only when the build could see Ogre's Vulkan
+// plugin headers; see OGREQML_VULKAN_DIRECT in CMakeLists.txt.
+#if OGREQML_HAS_VULKAN_DIRECT
+#include "VulkanDirectBackend.h"
+#endif
+
 #include <OgreHardwarePixelBuffer.h>
 #include <OgreRenderSystem.h>
 
@@ -66,14 +72,31 @@ QStringList knownOverlayBackends()
             QStringLiteral("Vulkan Rendering Subsystem")};
 }
 
-std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem, BackendFallback fallback)
+std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& renderSystem, BackendFallback fallback,
+                                                     OverlayRenderPath path)
 {
     const Ogre::String name = renderSystem.getName();
 
     // The render system name is the factory key: a new renderer means a new backend
     // class here, never a branch inside an existing one (PLAN.md §8/§13).
     if (name == "Vulkan Rendering Subsystem")
+    {
+        if (path == OverlayRenderPath::Direct)
+        {
+#if OGREQML_HAS_VULKAN_DIRECT
+            return std::make_unique<VulkanDirectBackend>();
+#else
+            qWarning() << "QmlRenderTarget: this build has no direct overlay path (it needs"
+                       << "Ogre's Vulkan plugin headers) - using the readback path";
+#endif
+        }
         return std::make_unique<VulkanBackend>();
+    }
+
+    if (path == OverlayRenderPath::Direct)
+        qWarning() << "QmlRenderTarget: the direct overlay path needs a render system that can"
+                   << "share one device with Qt; here the frame still goes through memory"
+                   << "(PLAN.md §7)";
 
     // Both OpenGL subsystems give us an OpenGL context to activate before writing to
     // an Ogre texture; whether the fixed pipeline is in play (legacy GL) only concerns

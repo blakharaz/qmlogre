@@ -192,8 +192,71 @@ uses EGL. Consequences observed:
       on `renderRequested`/`sceneChanged` did not freeze any UI feedback.
       The "stalled animation" risk noted below did not materialize, so the
       forwarder-side `markDirty()` fallback was not needed.
-- [ ] (Stretch, ask first) replace readback with direct texture sharing / rendering into an
-      Ogre-owned texture. Not part of the first pass because it is an architectural change.
+- [x] Direct texture sharing (issue #31): the Vulkan path renders QML into the Ogre
+      texture's own VkImage - `VulkanDirectBackend` adopts Ogre's VkInstance/VkDevice
+      (QVulkanInstance::setVkInstance + QQuickGraphicsDevice::fromDeviceObjects) and
+      hands the image to the scene graph via QQuickRenderTarget::fromVulkanImage; the
+      layout handover (COLOR_ATTACHMENT -> SHADER_READ_ONLY) is a pipeline barrier
+      submitted on Ogre's own graphics queue, so queue order alone orders it (a fence
+      must not be waited on before its first submit - first-frame deadlock). Gated
+      Review follow-up (CodeRabbit, PR #72): one barrier per frame is only half the
+      handover. Neither side can be told to change its expectation - Qt keeps one tracked
+      layout per external image and emits a layout transition of its own with that as
+      `oldLayout` (`QRhiVulkanTexture::layout` + `setNativeLayout`, Qt 6.12 private
+      header), and Ogre's record of the shared texture never moves: measured with
+      `VulkanTextureGpu::getCurrentLayout()`, it is `SHADER_READ_ONLY_OPTIMAL` (5) at
+      `renderTargetForOgreTexture()` and on every frame after, so Ogre inserts no
+      transition of its own. Leaving the image in `SHADER_READ_ONLY` after `finalize`
+      therefore makes Qt's next frame name a layout the image is not in. Rule: the image
+      ping-pongs, `prepareDirectFrame()` (SHADER_READ_ONLY -> COLOR_ATTACHMENT, before the
+      scene graph renders) and `finalizeDirectFrame()` (the reverse, before Ogre samples),
+      both through one `submitLayoutBarrier()` on Ogre's queue, and a member records which
+      half is due so a skipped frame cannot emit a barrier with a stale `oldLayout`. Measured
+      with a temporary probe (--direct, --renderer=vulkan): the barriers alternate
+      `5 -> 2` / `2 -> 5`, exactly one pair per produced overlay frame (6 frames in 4 s of
+      hud-driven dirtying), no criticals, and the pump keeps running. A side effect worth
+      knowing: the pair is self-consistent whatever Qt submits in between, because *we* put
+      the image in the drawable layout for the whole time Qt may use it. (No validation
+      layer on this box, so the wrong-layout diagnosis is reasoning from both sides'
+      documented layout tracking plus the measured Ogre record, not a validation report.)
+      Review follow-up 2 (CodeRabbit, PR #72, two Major + two Minor): the handover became
+      a status, and a fresh image's first transition starts from `UNDEFINED`.
+      - Status: `prepareDirectFrame()`/`finalizeDirectFrame()` return bool. A failed
+      prepare means the frame is not started at all (the image is not where the render
+      target says it is); a failed finalize means the frame is not counted, and the
+      record stays where the image really is - COLOR_ATTACHMENT - so the next frame
+      retries the reverse transition instead of the forward one. A dropped frame is not
+      re-marked dirty: like a failed readback, it is picked up when the UI changes next.
+      Measured with environment-injected barrier failures (`--renderer=vulkan --direct`):
+      one failure at the 3rd barrier -> warning, retry `5 -> 2`, frames resume (4 by 2 s);
+      failures at the 3rd and 4th -> no frame counted while they last (1 / 1 / 1 at 2/4/6
+      s), no crash, exit 124.
+      - Fresh images: Ogre records a new texture's initialization transition and updates
+      its own layout record at *record* time (`OgreVulkanTextureGpu.cpp:260-272`, 14.5.2,
+      per review), so it may still be unsubmitted when the first overlay frame runs - and
+      this component cannot submit Ogre's command buffer (it reads the plugin's headers
+      only; driving the scene from inside the component would invert the layering). Since
+      the ordering is therefore not establishable, the first handover of an image starts
+      from `VK_IMAGE_LAYOUT_UNDEFINED` instead of assuming the sampled layout: legal in
+      every case, and the contents it discards are those of a texture nobody drew into
+      yet. What that does **not** buy: if Ogre's initialization lands after the first
+      Qt frame, that frame's contents can be discarded - one frame, layout unaffected,
+      the next frame redraws. Measured sequence at startup and after a grow: `0 -> 2`,
+      `2 -> 5`, then `5 -> 2` / `2 -> 5` alternating.
+      - Rollback (the Minor finding): re-describing an image this backend already tracks
+      keeps the recorded layout - resetting it to the sampled layout would make the next
+      barrier name a layout the image is not in, and no queue wait repairs that.
+      behind `--direct` / `OGREQML_DIRECT=1` + the `OGREQML_VULKAN_DIRECT` build option;
+      readback stays the default and the fallback for every other render system. The
+      component reads Ogre's handles through the plugin's *headers* only - Ogre ships
+      them without volk/VMA, so `ogreqml/src/vulkan-shim/` supplies the two names its
+      headers include; nothing links the plugin. Measured (temporary probe, spin on):
+      direct pumps 421 overlay frames per 10 s, identical to the Vulkan readback path;
+      startup shares `VkDevice` queue family 0; Qt's one-line `Failed to find
+      vkGetPhysicalDeviceXcbPresentationSupportKHR` is benign (offscreen target, no
+      presentation on Ogre's instance). Visual acceptance is the user's: `--renderer=vulkan
+      --direct`, panel visible and interactive, resize swaps the texture (the #32 material
+      rule takes), and the Spin/Heavy yardsticks compare against the readback path.
 - [x] Sampler rule when the texture object changes (issue #32, groundwork for the direct
       path, which recreates the texture per size): rebinding via `setTexture` + `mat->reload()`
       on the *unchanged* material keeps sampling the old object on Vulkan (measured), and

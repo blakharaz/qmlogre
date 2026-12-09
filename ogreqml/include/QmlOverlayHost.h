@@ -80,6 +80,14 @@ public:
         mBackendFallback = fallback;
     }
 
+    /// Asks for the zero-copy path (the scene graph draws into the Ogre texture
+    /// itself). A request, not a promise: only Ogre's Vulkan render system can share
+    /// one device with Qt, and every step back to the readback path is logged.
+    void setRenderPath(OverlayRenderPath path)
+    {
+        mRenderPath = path;
+    }
+
     /// Exposes a QObject to the QML file under `name` (the control bridge).
     void addContextObject(const QString& name, QObject* object)
     {
@@ -187,4 +195,5 @@ private:
     int mDesignW = 1024;
     int mDesignH = 768;
     BackendFallback mBackendFallback = BackendFallback::None;
+    OverlayRenderPath mRenderPath = OverlayRenderPath::Readback;
 };
