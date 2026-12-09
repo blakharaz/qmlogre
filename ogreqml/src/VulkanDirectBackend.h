@@ -2,6 +2,16 @@
 
 #include "OverlayBackend.h"
 
+// The handles below are the real Vulkan handle types. VK_NO_PROTOTYPES is set the way
+// Qt's own Vulkan headers set it: nothing in this component calls the loader directly
+// (the calls go through QVulkanDeviceFunctions), so no prototype is even declared.
+// Ogre's plugin headers - the ones that pull in volk/VMA, see vulkan-shim/ - stay
+// confined to VulkanDirectBackend.cpp.
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <vulkan/vulkan.h>
+
 #include <cstdint>
 #include <memory>
 
@@ -19,9 +29,6 @@ class QVulkanInstance;
 /// render target (QQuickRenderTarget::fromVulkanImage). Both sides then draw on one
 /// device and, because Qt is handed Ogre's graphics queue family, on one queue - which
 /// is what makes the layout handover below order-safe without any semaphore.
-///
-/// The Vk* handles are stored as void* so that no other file in the component needs
-/// Vulkan headers or Ogre's plugin headers (those pull in volk/VMA, see vulkan-shim/).
 class VulkanDirectBackend final : public OverlayBackend
 {
 public:
@@ -59,6 +66,7 @@ public:
     }
     void doneCurrent() override
     {
+        // Vulkan has no thread-current state to release - nothing to do here.
     }
 
     QImage readback() override;
@@ -97,22 +105,22 @@ private:
     /// second copy of libvulkan has to be loaded. Owned by mInst.
     QVulkanDeviceFunctions* mFns = nullptr;
 
-    void* mVkInstance = nullptr; // VkInstance
-    void* mPhysDevice = nullptr; // VkPhysicalDevice
-    void* mDevice = nullptr;     // VkDevice
-    void* mQueue = nullptr;      // VkQueue, Ogre's graphics queue
+    VkInstance mVkInstance = VK_NULL_HANDLE;
+    VkPhysicalDevice mPhysDevice = VK_NULL_HANDLE;
+    VkDevice mDevice = VK_NULL_HANDLE;
+    VkQueue mQueue = VK_NULL_HANDLE; // Ogre's graphics queue
     uint32_t mQueueFamily = 0;
     uint32_t mQueueIndex = 0;
 
     /// Our own one-shot command buffer + fence, used only for the layout transition.
-    void* mCmdPool = nullptr;     // VkCommandPool
-    void* mCmdBuffer = nullptr;   // VkCommandBuffer
-    void* mFence = nullptr;       // VkFence
+    VkCommandPool mCmdPool = VK_NULL_HANDLE;
+    VkCommandBuffer mCmdBuffer = VK_NULL_HANDLE;
+    VkFence mFence = VK_NULL_HANDLE;
     bool mBarrierPending = false; // a barrier submit is waiting in the queue
 
-    /// The image the scene graph is currently drawing into (nullptr before the first
+    /// The image the scene graph is currently drawing into (null before the first
     /// renderTargetForOgreTexture() and after a failed one).
-    void* mImage = nullptr; // VkImage
+    VkImage mImage = VK_NULL_HANDLE;
     int mWidth = 0;
     int mHeight = 0;
 

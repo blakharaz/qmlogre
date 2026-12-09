@@ -76,9 +76,9 @@ VulkanDirectBackend::~VulkanDirectBackend()
     if (mFns)
     {
         if (mFence)
-            mFns->vkDestroyFence(VkDevice(mDevice), VkFence(mFence), nullptr);
+            mFns->vkDestroyFence(mDevice, mFence, nullptr);
         if (mCmdPool)
-            mFns->vkDestroyCommandPool(VkDevice(mDevice), VkCommandPool(mCmdPool), nullptr);
+            mFns->vkDestroyCommandPool(mDevice, mCmdPool, nullptr);
     }
 
     // Does not destroy Ogre's VkInstance: QVulkanInstance only owns instances it
@@ -98,7 +98,7 @@ bool VulkanDirectBackend::resolveOgreDevice()
 
     // The name above is the check: createOverlayBackend() only builds this class for
     // that render system, and VulkanRenderSystem is the only implementation of it.
-    auto* vkRs = static_cast<Ogre::VulkanRenderSystem*>(rs);
+    const auto* vkRs = static_cast<const Ogre::VulkanRenderSystem*>(rs);
 
     Ogre::VulkanDevice* dev = vkRs->getVulkanDevice();
     if (!dev || !dev->mDevice || !dev->mPhysicalDevice)
@@ -107,9 +107,9 @@ bool VulkanDirectBackend::resolveOgreDevice()
         return false;
     }
 
-    mVkInstance = reinterpret_cast<void*>(vkRs->getVkInstance());
-    mPhysDevice = reinterpret_cast<void*>(dev->mPhysicalDevice);
-    mDevice = reinterpret_cast<void*>(dev->mDevice);
+    mVkInstance = vkRs->getVkInstance();
+    mPhysDevice = dev->mPhysicalDevice;
+    mDevice = dev->mDevice;
     mQueueFamily = dev->mGraphicsQueue.getFamilyIdx();
     mQueueIndex = dev->mGraphicsQueue.mQueueIdx;
     return true;
@@ -127,7 +127,7 @@ bool VulkanDirectBackend::create(Ogre::RenderWindow* win, int w, int h)
     mInst = std::make_unique<QVulkanInstance>();
     // Hand over Ogre's instance instead of letting Qt create a second one: a device and
     // an image only have meaning inside the instance they were created in.
-    mInst->setVkInstance(VkInstance(mVkInstance));
+    mInst->setVkInstance(mVkInstance);
     if (!mInst->create())
     {
         qCritical() << "VulkanDirectBackend: QVulkanInstance::create() failed on Ogre's"
@@ -136,14 +136,14 @@ bool VulkanDirectBackend::create(Ogre::RenderWindow* win, int w, int h)
         return false;
     }
 
-    mFns = mInst->deviceFunctions(VkDevice(mDevice));
+    mFns = mInst->deviceFunctions(mDevice);
     if (!mFns)
     {
         qCritical() << "VulkanDirectBackend: no Vulkan entry points for Ogre's device";
         return false;
     }
 
-    mFns->vkGetDeviceQueue(VkDevice(mDevice), mQueueFamily, mQueueIndex, reinterpret_cast<VkQueue*>(&mQueue));
+    mFns->vkGetDeviceQueue(mDevice, mQueueFamily, mQueueIndex, &mQueue);
     if (!mQueue)
     {
         qCritical() << "VulkanDirectBackend: no Vulkan graphics queue";
@@ -156,8 +156,7 @@ bool VulkanDirectBackend::create(Ogre::RenderWindow* win, int w, int h)
     poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
     poolInfo.queueFamilyIndex = mQueueFamily;
-    VkResult res =
-        mFns->vkCreateCommandPool(VkDevice(mDevice), &poolInfo, nullptr, reinterpret_cast<VkCommandPool*>(&mCmdPool));
+    VkResult res = mFns->vkCreateCommandPool(mDevice, &poolInfo, nullptr, &mCmdPool);
     if (res != VK_SUCCESS)
     {
         qCritical() << "VulkanDirectBackend: vkCreateCommandPool:" << vkResultName(res);
@@ -166,7 +165,7 @@ bool VulkanDirectBackend::create(Ogre::RenderWindow* win, int w, int h)
 
     VkFenceCreateInfo fenceInfo{};
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    res = mFns->vkCreateFence(VkDevice(mDevice), &fenceInfo, nullptr, reinterpret_cast<VkFence*>(&mFence));
+    res = mFns->vkCreateFence(mDevice, &fenceInfo, nullptr, &mFence);
     if (res != VK_SUCCESS)
     {
         qCritical() << "VulkanDirectBackend: vkCreateFence:" << vkResultName(res);
@@ -195,8 +194,7 @@ QQuickGraphicsDevice VulkanDirectBackend::graphicsDevice() const
     // The scene graph uses Ogre's device and Ogre's graphics queue instead of making a
     // new one; QRhiVulkan then treats the device as imported and leaves its features and
     // extensions as Ogre configured them.
-    return QQuickGraphicsDevice::fromDeviceObjects(VkPhysicalDevice(mPhysDevice), VkDevice(mDevice), int(mQueueFamily),
-                                                   int(mQueueIndex));
+    return QQuickGraphicsDevice::fromDeviceObjects(mPhysDevice, mDevice, int(mQueueFamily), int(mQueueIndex));
 }
 
 QQuickRenderTarget VulkanDirectBackend::renderTarget() const
@@ -207,7 +205,7 @@ QQuickRenderTarget VulkanDirectBackend::renderTarget() const
 QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture* tex, int w, int h)
 {
     mTarget = QQuickRenderTarget();
-    mImage = nullptr;
+    mImage = VK_NULL_HANDLE;
 
     if (!mDevice)
     {
@@ -223,7 +221,7 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     // Safe because the render system was checked in resolveOgreDevice(): a manual 2D
     // texture of that texture manager is always a VulkanTextureGpu. dynamic_cast is not
     // an option - it would need the plugin's typeinfo, and the plugin is not linked.
-    auto* vkTex = static_cast<Ogre::VulkanTextureGpu*>(tex);
+    const auto* vkTex = static_cast<const Ogre::VulkanTextureGpu*>(tex);
 
     const VkImage img = vkTex->getFinalTextureName();
     if (!img)
@@ -249,7 +247,7 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
         return mTarget;
     }
 
-    mImage = reinterpret_cast<void*>(img);
+    mImage = img;
     mWidth = w;
     mHeight = h;
 
@@ -268,8 +266,6 @@ void VulkanDirectBackend::finalizeDirectFrame()
     if (!mFns || !mImage)
         return;
 
-    const VkDevice dev = VkDevice(mDevice);
-
     // The command buffer of the previous frame has to be finished before it is recorded
     // again. Waiting here costs nothing: the barrier runs at the head of the queue, right
     // behind the frame the scene graph just submitted.
@@ -277,24 +273,23 @@ void VulkanDirectBackend::finalizeDirectFrame()
     // first frame has nothing to wait for - waiting unconditionally deadlocks there.
     if (mFence && mBarrierPending)
     {
-        const VkFence fence = VkFence(mFence);
-        if (mFns->vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+        if (mFns->vkWaitForFences(mDevice, 1, &mFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
         {
             qWarning() << "VulkanDirectBackend: waiting for the layout barrier failed";
             return;
         }
-        mFns->vkResetFences(dev, 1, &fence);
+        mFns->vkResetFences(mDevice, 1, &mFence);
     }
 
-    mFns->vkResetCommandPool(dev, VkCommandPool(mCmdPool), 0);
+    mFns->vkResetCommandPool(mDevice, mCmdPool, 0);
 
     VkCommandBufferAllocateInfo cmdInfo{};
     cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    cmdInfo.commandPool = VkCommandPool(mCmdPool);
+    cmdInfo.commandPool = mCmdPool;
     cmdInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cmdInfo.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    if (mFns->vkAllocateCommandBuffers(dev, &cmdInfo, &cmd) != VK_SUCCESS)
+    if (mFns->vkAllocateCommandBuffers(mDevice, &cmdInfo, &cmd) != VK_SUCCESS)
     {
         qWarning() << "VulkanDirectBackend: vkAllocateCommandBuffers failed";
         return;
@@ -318,7 +313,7 @@ void VulkanDirectBackend::finalizeDirectFrame()
     barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = VkImage(mImage);
+    barrier.image = mImage;
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
     mFns->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -337,7 +332,7 @@ void VulkanDirectBackend::finalizeDirectFrame()
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &cmd;
-    if (mFns->vkQueueSubmit(VkQueue(mQueue), 1, &submit, VkFence(mFence)) != VK_SUCCESS)
+    if (mFns->vkQueueSubmit(mQueue, 1, &submit, mFence) != VK_SUCCESS)
         qWarning() << "VulkanDirectBackend: vkQueueSubmit of the layout barrier failed";
     else
         mBarrierPending = true;
@@ -346,7 +341,7 @@ void VulkanDirectBackend::finalizeDirectFrame()
 void VulkanDirectBackend::waitForPendingFrames()
 {
     if (mFns && mQueue)
-        mFns->vkQueueWaitIdle(VkQueue(mQueue));
+        mFns->vkQueueWaitIdle(mQueue);
     mBarrierPending = false;
 }
 

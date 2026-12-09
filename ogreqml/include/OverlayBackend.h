@@ -151,11 +151,8 @@ public:
     /// Describes `tex`'s storage as a `w` x `h` render target for the scene graph.
     /// Called instead of resize() whenever the Ogre texture is (re)created; null
     /// when this backend cannot describe an Ogre texture at all.
-    virtual QQuickRenderTarget renderTargetForOgreTexture(Ogre::Texture* tex, int w, int h)
+    virtual QQuickRenderTarget renderTargetForOgreTexture(Ogre::Texture*, int, int)
     {
-        Q_UNUSED(tex);
-        Q_UNUSED(w);
-        Q_UNUSED(h);
         return {};
     }
 
@@ -163,12 +160,16 @@ public:
     /// puts the image back into the layout Ogre's sampler expects.
     virtual void finalizeDirectFrame()
     {
+        // Readback path: the frame already left the GPU through memory, there is
+        // no shared image to transition.
     }
 
     /// Blocks until nothing is in flight on the shared device. Needed before
     /// destroying a texture the scene graph was still drawing into.
     virtual void waitForPendingFrames()
     {
+        // Readback path: the scene graph never touches an Ogre resource, so
+        // nothing can be in flight that the texture destructor would race with.
     }
 };
 
