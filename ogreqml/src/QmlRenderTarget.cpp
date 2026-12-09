@@ -280,9 +280,11 @@ void QmlRenderTarget::renderIfDirty()
     // lost - and an idle UI costs neither a scene-graph render nor a readback.
     mDirty = false;
 
-    // Only a frame that both drew and reached the texture counts: a failed
-    // context switch or a rejected readback leaves the previous frame on screen,
-    // and overlayFrames() is the rate the hud reports.
+    // Only a frame that both drew and was handed over counts: a failed context
+    // switch or a refused readback leaves the previous frame on screen, and
+    // overlayFrames() is the rate the hud reports. Detection is per backend
+    // (see OverlayBackend::readbackInto()); a device-level failure on desktop
+    // GL ends the render loop instead of reaching this counter.
     const bool drew = render();
     const bool handedOver = updateOgreTexture();
     if (drew && handedOver)

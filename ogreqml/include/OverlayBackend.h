@@ -97,10 +97,15 @@ public:
     /// without an intermediate copy. The default keeps the portable baseline for
     /// backends without a fused path: `readback()` (converting to premultiplied
     /// if the backend returned straight alpha) plus one `blitFromMemory()` of its
-    /// image. Returns whether a complete frame actually reached the buffer:
-    /// false on any refusal or failed read (the reason is logged by the
-    /// backend), so a caller counting produced frames does not count one the
-    /// panel never received - the count and the backend's state then agree.
+    /// image. Returns whether the handover was completed with a usable
+    /// destination: false on any refusal or *detected* failure (the reason is
+    /// logged by the backend), so a caller counting produced frames does not
+    /// count one the panel never received. What a backend can detect differs:
+    /// the ES tier checks every read here, while desktop GL relies on the
+    /// core-guaranteed format/type pair and deliberately does not call
+    /// glGetError() per frame - that implicit sync is what the fused path was
+    /// built to remove. A device-level desktop failure surfaces through
+    /// renderOneFrame() ending the loop, not through this result.
     /// A destination smaller than the frame is refused, not clipped and
     /// reported as a success.
     virtual bool readbackInto(Ogre::HardwarePixelBuffer& buf);
