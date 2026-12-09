@@ -7,6 +7,7 @@
 #include <cmath>
 #include <exception>
 #include <format>
+#include <new>
 #include <string>
 
 #include <QDebug>
@@ -44,6 +45,7 @@ namespace
         }
         return tris;
     }
+
 } // namespace
 
 HeavyScene::HeavyScene(Ogre::SceneManager* smgr, QObject* parent) : QObject(parent), mSmgr(smgr)
@@ -76,6 +78,10 @@ void HeavyScene::applyEnabled(bool on)
 {
     if (on && !build())
     {
+        // setShadowTechnique() stores the new mode before it allocates its
+        // shadow buffers; if that allocation threw, reset it first so a
+        // further failure in the rollback still leaves light mode active.
+        mSmgr->setShadowTechnique(Ogre::SHADOWTYPE_NONE);
         // The mesh prerequisite failed: clear the flag and tell QML so the
         // button returns to its real state, allowing a retry after fixing it.
         mEnabled = false;
@@ -109,16 +115,13 @@ bool HeavyScene::frameStarted(const Ogre::FrameEvent& evt)
         {
             applyEnabled(mEnabled);
         }
-        catch (const std::exception& e)
+        catch (const Ogre::Exception& e)
         {
-            // Nothing in Ogre's frame boundary catches C++ exceptions, so this
-            // is the last line of defence: roll back and let a later toggle
-            // retry instead of leaving a half-built, flagged-on scene.
-            qWarning() << "Heavy scene: toggle failed -" << e.what();
-            discardBuild(mRoot);
-            mRoot = nullptr;
-            mEnabled = false;
-            emit enabledChanged();
+            rollbackFailure(e);
+        }
+        catch (const std::bad_alloc& e)
+        {
+            rollbackFailure(e);
         }
     }
 
@@ -155,7 +158,7 @@ bool HeavyScene::build()
     {
         Ogre::MeshManager::getSingleton().load("sphere.mesh", Ogre::RGN_DEFAULT);
     }
-    catch (const std::exception&)
+    catch (const Ogre::Exception&)
     {
         // A failed load leaves a registered mesh resource behind, and a file
         // restored after startup is not in that resource's state. Drop the
@@ -167,7 +170,12 @@ bool HeavyScene::build()
             Ogre::MeshManager::getSingleton().remove("sphere.mesh");
             Ogre::MeshManager::getSingleton().load("sphere.mesh", Ogre::RGN_DEFAULT);
         }
-        catch (const std::exception& e)
+        catch (const Ogre::Exception& e)
+        {
+            qWarning() << "Heavy scene: cannot load sphere.mesh -" << e.what();
+            return false;
+        }
+        catch (const std::bad_alloc& e)
         {
             qWarning() << "Heavy scene: cannot load sphere.mesh -" << e.what();
             return false;
@@ -178,20 +186,27 @@ bool HeavyScene::build()
     // exception while allocating the floor buffers must not leave visible
     // objects in the live scene with mRoot claiming a complete build.
     Ogre::SceneNode* root = nullptr;
+    AttachGuard guard;
     try
     {
         root = mSmgr->getRootSceneNode()->createChildSceneNode("stressRoot");
         root->setPosition(Ogre::Vector3(0.0f, 0.0f, -kDepth));
 
-        buildGrid(root);
-        buildFloor(root);
-        buildLights(root);
+        buildGrid(root, guard);
+        buildFloor(root, guard);
+        buildLights(root, guard);
 
         Ogre::LogManager::getSingleton().logMessage(std::format(
             "Heavy scene: {} entities, {} triangles (plus floor)", kGrid * kGrid,
             static_cast<long long>(kGrid) * kGrid * trianglesOf(mSmgr->getEntity("stressEnt0")->getMesh())));
     }
-    catch (const std::exception& e)
+    catch (const Ogre::Exception& e)
+    {
+        qWarning() << "Heavy scene: build failed -" << e.what();
+        discardBuild(root);
+        return false;
+    }
+    catch (const std::bad_alloc& e)
     {
         qWarning() << "Heavy scene: build failed -" << e.what();
         discardBuild(root);
@@ -216,7 +231,22 @@ void HeavyScene::discardBuild(Ogre::SceneNode* root)
     Ogre::MeshManager::getSingleton().remove("OgreQmlStressGround");
 }
 
-void HeavyScene::buildGrid(Ogre::SceneNode* root)
+void HeavyScene::rollbackFailure(const std::exception& e)
+{
+    // Nothing in Ogre's frame boundary catches C++ exceptions: this is the last
+    // line of defence. Restore light mode first, so the scene is safe even if
+    // the rest of the rollback were to throw, then remove the partial build
+    // and clear the pending enabled state for a clean retry.
+    mSmgr->setShadowTechnique(Ogre::SHADOWTYPE_NONE);
+    qWarning() << "Heavy scene: toggle failed -" << e.what();
+    discardBuild(mRoot);
+    mRoot = nullptr;
+    mWarmup = 0;
+    mEnabled = false;
+    emit enabledChanged();
+}
+
+void HeavyScene::buildGrid(Ogre::SceneNode* root, AttachGuard& guard)
 {
     // Materials are generated in code: the app parses exactly one media script,
     // and this scene must not depend on sample media. sphere.mesh itself uses
@@ -251,12 +281,12 @@ void HeavyScene::buildGrid(Ogre::SceneNode* root)
             Ogre::Entity* e = mSmgr->createEntity(std::format("stressEnt{}", index), "sphere.mesh");
             for (Ogre::SubEntity* sub : e->getSubEntities())
                 sub->setMaterial(variant[index % kVariants]);
-            node->attachObject(e);
+            guard.attach(mSmgr, node, e);
         }
     }
 }
 
-void HeavyScene::buildFloor(Ogre::SceneNode* root)
+void HeavyScene::buildFloor(Ogre::SceneNode* root, AttachGuard& guard)
 {
     // A floor to sit the grid on, part of the same stress root.
     const Ogre::MeshPtr ground = Ogre::MeshManager::getSingleton().createPlane(
@@ -269,10 +299,10 @@ void HeavyScene::buildFloor(Ogre::SceneNode* root)
     // Never a shadow caster: an open-edged plane makes a degenerate shadow volume
     // (it crashed GL3Plus' stencil pass while generating the volume index buffer).
     e->setCastShadows(false);
-    node->attachObject(e);
+    guard.attach(mSmgr, node, e);
 }
 
-void HeavyScene::buildLights(Ogre::SceneNode* root)
+void HeavyScene::buildLights(Ogre::SceneNode* root, AttachGuard& guard)
 {
     // Extra point lights scale the fragment cost in both the fixed pipeline
     // (legacy GL) and generated RTSS programs (GL3+/Vulkan). They are children
@@ -292,6 +322,6 @@ void HeavyScene::buildLights(Ogre::SceneNode* root)
         light->setDiffuseColour(Ogre::ColourValue(0.5f, 0.5f, 0.5f));
         light->setAttenuation(450.0f, 1.0f, 0.002f, 0.0f);
         light->setCastShadows(false); // keep the stencil passes bounded
-        node->attachObject(light);
+        guard.attach(mSmgr, node, light);
     }
 }

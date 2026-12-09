@@ -2,6 +2,10 @@
 
 #include <QObject>
 
+#include <exception>
+#include <functional>
+#include <vector>
+
 #include <Ogre.h>
 
 /// The demo's heavy-scene toggle for frame-budget measurements (issue #30, part 2).
@@ -12,6 +16,45 @@
 /// ~2k entities per click would put the hitch into the frame-rate measurement.
 /// It is its own FrameListener (not part of SceneControls or FpsCounters): it
 /// owns scene state *and* a per-frame turn, while those two bridges stay pure
+/// pose and pure measurement.
+/// An entity/light is registered with the scene manager at creation time.
+/// If attaching it throws, node-based cleanup cannot reach it and a retry
+/// would fail on the duplicate name. Keep a cleanup for every object until
+/// attachment succeeds, then drop it (the subtree owns it from then on).
+class AttachGuard
+{
+public:
+    void attach(Ogre::SceneManager* smgr, Ogre::SceneNode* node, Ogre::MovableObject* object)
+    {
+        const Ogre::String type = object->getMovableType();
+        mPending.emplace_back(
+            [smgr, object, type]
+            {
+                if (type == "Light")
+                    smgr->destroyLight(static_cast<Ogre::Light*>(object));
+                else
+                    smgr->destroyEntity(object);
+            });
+        node->attachObject(object);
+        mPending.pop_back();
+    }
+
+    ~AttachGuard()
+    {
+        for (auto& cleanup : mPending)
+            cleanup();
+    }
+
+    AttachGuard() = default;
+    AttachGuard(const AttachGuard&) = delete;
+    AttachGuard& operator=(const AttachGuard&) = delete;
+    AttachGuard(AttachGuard&&) = delete;
+    AttachGuard& operator=(AttachGuard&&) = delete;
+
+private:
+    std::vector<std::function<void()>> mPending;
+};
+
 /// pose and pure measurement.
 class HeavyScene : public QObject, public Ogre::FrameListener
 {
@@ -46,12 +89,15 @@ private:
     /// Builds the stress scene on first use; idempotent. Returns false (without
     /// creating anything) when the mesh prerequisite cannot be met.
     bool build();
-    void buildGrid(Ogre::SceneNode* root);
-    void buildFloor(Ogre::SceneNode* root);
-    void buildLights(Ogre::SceneNode* root);
+    void buildGrid(Ogre::SceneNode* root, AttachGuard& guard);
+    void buildFloor(Ogre::SceneNode* root, AttachGuard& guard);
+    void buildLights(Ogre::SceneNode* root, AttachGuard& guard);
     /// Removes a build that threw before it was published, so a later enable
     /// starts clean instead of treating half a scene as complete.
     void discardBuild(Ogre::SceneNode* root);
+    /// Last line of defence for a failed toggle: restore light mode first, then
+    /// remove the partial build and clear the pending enabled state.
+    void rollbackFailure(const std::exception& e);
     /// Applies a pending toggle inside frameStarted(), never from the HUD input
     /// handler: a resize can leave the Qt context current until the render loop
     /// restores Ogre's, so building GPU resources in keyPressed() is unsafe.
