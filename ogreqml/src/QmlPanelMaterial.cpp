@@ -48,17 +48,24 @@ namespace
         // swap would fail (32 name attempts plus a warning) instead of carrying the
         // smaller problem of a stale sampler.
         bool anyAuthored = false;
-        for (size_t i = 0; i < mat.getNumTechniques() && !anyAuthored; ++i)
-            anyAuthored = !isShaderGenerated(mat.getTechnique(i));
+        for (size_t i = 0; i < mat.getNumTechniques(); ++i)
+        {
+            if (!isShaderGenerated(mat.getTechnique(i)))
+            {
+                anyAuthored = true;
+                break;
+            }
+        }
         if (!anyAuthored)
             return;
 
-        // size_t for the counter (getNumTechniques/getTechnique are size_t in 14.5,
-        // S5276 forbids narrowing it); removeTechnique is the odd one out and takes an
-        // unsigned short index - a material never approaches 2^16 techniques.
-        for (size_t i = mat.getNumTechniques(); i-- > 0;)
-            if (isShaderGenerated(mat.getTechnique(i)))
-                mat.removeTechnique(static_cast<unsigned short>(i));
+        // Backwards, so removing one does not move the ones still to visit; size_t for
+        // the counter (getNumTechniques/getTechnique are size_t in 14.5, S5276 forbids
+        // narrowing it) while removeTechnique is the odd one out and takes an unsigned
+        // short index - a material never approaches 2^16 techniques.
+        for (size_t i = mat.getNumTechniques(); i > 0; --i)
+            if (isShaderGenerated(mat.getTechnique(i - 1)))
+                mat.removeTechnique(static_cast<unsigned short>(i - 1));
     }
 
     /// Fresh clone of `current` under an unused name, sampling `tex` through its first
@@ -126,12 +133,8 @@ namespace
             return ownedName;
 
         const bool owned = (mat->getName() == ownedName);
-        const bool samplerCurrent = [&]
-        {
-            const Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
-            return tu && tu->_getTexturePtr().get() == tex.get();
-        }();
-        if (owned && samplerCurrent)
+        if (const Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
+            owned && tu && tu->_getTexturePtr().get() == tex.get())
             return ownedName; // the hot path: same texture, same material we created
 
         const Ogre::MaterialPtr replacement = clonePanelMaterialWithTexture(mat, tex);
