@@ -227,7 +227,12 @@ public:
     /// the render system's "Video Mode", which differs per system (legacy GL
     /// defaults to 320x200, GL3+ to 1024x768), so the window would change size with
     /// --renderer.
-    OgreBites::NativeWindowPair createWindow(const Ogre::String& name, uint32_t w = 0, uint32_t h = 0,
+    /// NOSONAR on the declaration: S1242 says a base function is hidden, but this is
+    /// the Bites virtual (the `override` keyword is compile-enforced proof). The rule
+    /// fires because ApplicationContextQt also declares a non-virtual
+    /// createWindow(QWindow*) overload, which the analyzer then treats as the whole
+    /// name being hidden - see the deliberate shadow below.
+    OgreBites::NativeWindowPair createWindow(const Ogre::String& name, uint32_t w = 0, uint32_t h = 0, // NOSONAR
                                              Ogre::NameValuePairList miscParams = Ogre::NameValuePairList()) override
     {
         if (w == 0 && h == 0)
@@ -240,9 +245,13 @@ public:
     }
 
     /// The Qt host's pre-created-window overload (not virtual, so this shadows rather
-    /// than overrides): without it, a window passed in through `using Base::createWindow`
-    /// would bypass the context VSync default entirely.
-    OgreBites::NativeWindowPair createWindow(QWindow* window,
+    /// than overrides): Bites' own createWindow(QWindow*) merges the caller's
+    /// miscParams into the render window description, so a window created through it
+    /// - an extra window, or a caller that reaches it via `using Base::createWindow` -
+    /// would otherwise never see the context VSync default. Shadowing *is* the point
+    /// here (hence the NOSONAR for S1242); the base's other overloads stay visible
+    /// through the `using` declaration above.
+    OgreBites::NativeWindowPair createWindow(QWindow* window, // NOSONAR
                                              Ogre::NameValuePairList miscParams = Ogre::NameValuePairList())
     {
         applyVSyncDefault(miscParams);
