@@ -41,7 +41,7 @@ public:
 
     ~AttachGuard()
     {
-        for (auto& cleanup : mPending)
+        for (const auto& cleanup : mPending)
             cleanup();
     }
 
