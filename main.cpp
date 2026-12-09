@@ -7,6 +7,7 @@
 
 #include "FpsCounters.h"
 #include "LoopControls.h"
+#include "HeavyScene.h"
 #include "OgreApp.h"
 #include "QmlOverlayApplication.h"
 #include "SceneControls.h"
@@ -65,6 +66,10 @@ public:
     LoopControls* loopControls()
     {
         return mLoop.get();
+    /// The stress-scene toggle, also a QML context property ("heavyScene").
+    HeavyScene* heavyScene()
+    {
+        return mHeavy.get();
     }
 
     /// The camera orbit, so the host can unhook it at the end.
@@ -86,6 +91,7 @@ public:
         }
         mOrbit.reset();
         mFps.reset();
+        mHeavy.reset();
         mControls.reset();
     }
 
@@ -114,6 +120,10 @@ protected:
         // timers, this only forwards the two user-facing rates.
         mLoop = std::make_unique<LoopControls>();
         this->addContextObject(QStringLiteral("loopControls"), mLoop.get());
+        // The stress scene is measurement infrastructure too: its own bridge and
+        // FrameListener, so SceneControls stays pose-only and the counters read-only.
+        mHeavy = std::make_unique<HeavyScene>(mScene.smgr);
+        this->addContextObject(QStringLiteral("heavyScene"), mHeavy.get());
 
         mOrbit = std::make_unique<OrbitInput>();
         // Drag and sliders drive the same angles, so the orbit writes through the
@@ -143,6 +153,7 @@ private:
     std::unique_ptr<SceneControls> mControls;
     std::unique_ptr<FpsCounters> mFps;
     std::unique_ptr<LoopControls> mLoop;
+    std::unique_ptr<HeavyScene> mHeavy;
     std::unique_ptr<OrbitInput> mOrbit;
     std::unique_ptr<PumpToggleInput> mPumpToggle;
 };

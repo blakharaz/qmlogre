@@ -1,0 +1,201 @@
+#include "HeavyScene.h"
+
+#include <OgreHardwareIndexBuffer.h>
+#include <OgreSubMesh.h>
+
+#include <array>
+#include <cmath>
+#include <string>
+
+namespace
+{
+    /// Grid side: kGrid^2 sphere entities plus a floor. Calibration on Iris Xe at
+    /// 1024x768 showed 16^2..32^2 spheres still ran at 60 fps even with stencil
+    /// shadows, so the stress case needs a 44x44 grid to actually use the budget.
+    constexpr int kGrid = 44;
+    /// Cell size / entity scale in world units. sphere.mesh is 200 units across,
+    /// so scale 0.35 makes a 70-unit ball in an 18-unit cell: strongly overlapping,
+    /// multiplying depth and shadow-volume overdraw.
+    constexpr Ogre::Real kSpacing = 18.0f;
+    constexpr Ogre::Real kScale = 0.35f;
+    /// The grid's pivot sits in front of the head; with the extent above, no ball
+    /// reaches the camera-attached light at z=100 (a light inside a caster makes a
+    /// degenerate shadow volume and crashed GL3Plus' stencil pass).
+    constexpr Ogre::Real kDepth = 520.0f;
+    constexpr float kTurnRate = 0.12f; ///< whole-grid turn, rad/s
+    constexpr int kWarmupFrames = 30;
+    /// Shared material variants: per-entity materials would turn a geometry load
+    /// into a state-change storm instead.
+    constexpr int kVariants = 8;
+
+    /// Triangle total over a mesh's submeshes (the stress meshes are triangle lists).
+    long long trianglesOf(const Ogre::MeshPtr& mesh)
+    {
+        long long tris = 0;
+        for (size_t i = 0; i < mesh->getNumSubMeshes(); ++i)
+        {
+            const Ogre::SubMesh* sub = mesh->getSubMesh(i);
+            if (sub->indexData)
+                tris += sub->indexData->indexCount / 3;
+        }
+        return tris;
+    }
+} // namespace
+
+HeavyScene::HeavyScene(Ogre::SceneManager* smgr, QObject* parent) : QObject(parent), mSmgr(smgr)
+{
+    // Created from createScene(), so Root exists here.
+    Ogre::Root::getSingleton().addFrameListener(this);
+}
+
+HeavyScene::~HeavyScene()
+{
+    // The QObject tree can outlive Root on some shutdown paths.
+    if (Ogre::Root* root = Ogre::Root::getSingletonPtr())
+        root->removeFrameListener(this);
+}
+
+void HeavyScene::setEnabled(bool on)
+{
+    if (on == mEnabled)
+        return;
+
+    mEnabled = on;
+    if (on)
+        build();
+
+    if (mRoot)
+    {
+        // Built once, then hidden: a rebuild hitch per toggle would pollute the
+        // very FPS counters this toggle exists to feed.
+        mRoot->setVisible(on);
+
+        // The grid casts real stencil shadows while on: six extruded faces per
+        // light means the geometry is reprocessed several times per frame. That
+        // (not just triangle count) is what uses up the 16.6 ms budget.
+        mSmgr->setShadowTechnique(on ? Ogre::SHADOWTYPE_STENCIL_MODULATIVE : Ogre::SHADOWTYPE_NONE);
+        if (on)
+            mWarmup = kWarmupFrames;
+    }
+
+    emit enabledChanged();
+}
+
+bool HeavyScene::frameStarted(const Ogre::FrameEvent& evt)
+{
+    if (!mEnabled || !mRoot)
+        return true;
+
+    if (mWarmup > 0)
+        --mWarmup;
+    else
+    {
+        // One node transform turns the whole grid, but Ogre still recomposes
+        // every child's world transform and re-culls them all. The pivot is the
+        // grid centre, never the world origin, so no ball swings into the light.
+        mPhase += evt.timeSinceLastFrame * kTurnRate;
+        if (mPhase > Ogre::Math::TWO_PI)
+            mPhase -= Ogre::Math::TWO_PI;
+        mRoot->resetOrientation();
+        mRoot->yaw(Ogre::Radian(mPhase));
+    }
+    return true; // never veto a frame
+}
+
+void HeavyScene::build()
+{
+    if (mRoot || !mSmgr)
+        return;
+
+    mRoot = mSmgr->getRootSceneNode()->createChildSceneNode("stressRoot");
+    mRoot->setPosition(Ogre::Vector3(0.0f, 0.0f, -kDepth));
+
+    buildGrid();
+    buildFloor();
+    buildLights();
+
+    Ogre::LogManager::getSingleton().logMessage(
+        Ogre::String("Heavy scene: ") + std::to_string(kGrid * kGrid) + " entities, " +
+        std::to_string(static_cast<long long>(kGrid) * kGrid * trianglesOf(mSmgr->getEntity("stressEnt0")->getMesh())) +
+        " triangles (plus floor)");
+}
+
+void HeavyScene::buildGrid()
+{
+    // Materials are generated in code: the app parses exactly one media script,
+    // and this scene must not depend on sample media. sphere.mesh itself uses
+    // BaseWhite, which Ogre hardwires.
+    const std::array<Ogre::ColourValue, kVariants> palette = {
+        Ogre::ColourValue(0.85f, 0.30f, 0.30f), Ogre::ColourValue(0.30f, 0.70f, 0.35f),
+        Ogre::ColourValue(0.30f, 0.45f, 0.85f), Ogre::ColourValue(0.85f, 0.75f, 0.25f),
+        Ogre::ColourValue(0.70f, 0.35f, 0.75f), Ogre::ColourValue(0.30f, 0.70f, 0.70f),
+        Ogre::ColourValue(0.60f, 0.60f, 0.65f), Ogre::ColourValue(0.90f, 0.55f, 0.20f),
+    };
+    std::array<Ogre::MaterialPtr, kVariants> variant;
+    for (int i = 0; i < kVariants; ++i)
+    {
+        variant[i] = Ogre::MaterialManager::getSingleton().create(Ogre::String("OgreQmlStress") + std::to_string(i),
+                                                                  Ogre::RGN_DEFAULT);
+        Ogre::Pass* pass = variant[i]->getTechnique(0)->getPass(0);
+        pass->setDiffuse(palette[i]);
+        pass->setSpecular(Ogre::ColourValue(0.2f, 0.2f, 0.2f, 1.0f));
+        pass->setShininess(48.0f);
+    }
+
+    const int half = (kGrid - 1) / 2;
+    for (int gx = 0; gx < kGrid; ++gx)
+    {
+        for (int gz = 0; gz < kGrid; ++gz)
+        {
+            const int index = gx * kGrid + gz;
+            Ogre::SceneNode* node = mRoot->createChildSceneNode("stressNode" + std::to_string(index));
+            node->setPosition(Ogre::Vector3((gx - half) * kSpacing, -60.0f, (gz - half) * kSpacing));
+            node->scale(Ogre::Vector3(kScale, kScale, kScale));
+
+            Ogre::Entity* e = mSmgr->createEntity("stressEnt" + std::to_string(index), "sphere.mesh");
+            for (Ogre::SubEntity* sub : e->getSubEntities())
+                sub->setMaterial(variant[index % kVariants]);
+            node->attachObject(e);
+        }
+    }
+}
+
+void HeavyScene::buildFloor()
+{
+    // A floor to sit the grid on, part of the same stress root.
+    const Ogre::MeshPtr ground = Ogre::MeshManager::getSingleton().createPlane(
+        "OgreQmlStressGround", Ogre::RGN_DEFAULT, Ogre::Plane(Ogre::Vector3::UNIT_Y, -60.0f), 1600.0f, 1600.0f, 48, 48,
+        true, 1, 8.0f, 8.0f, Ogre::Vector3::UNIT_Z);
+    Ogre::SceneNode* node = mRoot->createChildSceneNode("stressGroundNode");
+    Ogre::Entity* e = mSmgr->createEntity("stressGround", ground);
+    for (Ogre::SubEntity* sub : e->getSubEntities())
+        sub->setMaterialName("OgreQmlStress" + std::to_string(kVariants - 1));
+    // Never a shadow caster: an open-edged plane makes a degenerate shadow volume
+    // (it crashed GL3Plus' stencil pass while generating the volume index buffer).
+    e->setCastShadows(false);
+    node->attachObject(e);
+}
+
+void HeavyScene::buildLights()
+{
+    // Extra point lights scale the fragment cost in both the fixed pipeline
+    // (legacy GL) and generated RTSS programs (GL3+/Vulkan). They are children
+    // of the grid root, so the four lights travel with the turning grid.
+    const std::array<Ogre::Vector3, 4> offsets = {
+        Ogre::Vector3(-180.0f, 60.0f, -140.0f),
+        Ogre::Vector3(180.0f, 60.0f, -140.0f),
+        Ogre::Vector3(-180.0f, 60.0f, 140.0f),
+        Ogre::Vector3(180.0f, 60.0f, 140.0f),
+    };
+    for (int i = 0; i < 4; ++i)
+    {
+        Ogre::SceneNode* node = mRoot->createChildSceneNode("stressLightNode" + std::to_string(i));
+        node->setPosition(offsets[i]);
+        Ogre::Light* light = mSmgr->createLight("stressLight" + std::to_string(i));
+        light->setType(Ogre::Light::LT_POINT);
+        light->setDiffuseColour(Ogre::ColourValue(0.5f, 0.5f, 0.5f));
+        light->setAttenuation(450.0f, 1.0f, 0.002f, 0.0f);
+        light->setCastShadows(false); // keep the stencil passes bounded
+        node->attachObject(light);
+    }
+}
