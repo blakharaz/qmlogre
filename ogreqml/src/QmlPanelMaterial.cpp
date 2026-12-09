@@ -2,6 +2,8 @@
 
 #include "OverlayScaling.h"
 
+#include <format>
+
 void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& tex)
 {
     Ogre::MaterialManager& mm = Ogre::MaterialManager::getSingleton();
@@ -28,10 +30,11 @@ void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& te
     tu->setTextureAddressingMode(Ogre::TextureUnitState::TAM_CLAMP);
 }
 
-void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH, bool flipV)
+Ogre::String mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH,
+                                bool flipV)
 {
     if (!panel || !tex)
-        return;
+        return {};
 
     // The texture is a fixed allocation that only ever grows; the window-sized
     // image is written into its top-left. Map exactly that sub-region onto the
@@ -46,9 +49,14 @@ void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr
         panel->setUV(uv.left, uv.top, uv.right, uv.bottom);
     }
 
-    // Rebind the material's sampler only when the texture object actually changed
-    // (i.e. the allocation grew). Ordinary resizes keep the same GPU texture, so
-    // the sampler stays valid and cannot latch onto a stale, original-size object.
+    // Rebind when the texture object actually changed. Rebuilding the material in
+    // place is not an option (measured): removeAllTechniques drops the RTSS program
+    // attached to the old Technique, and a shader-only render system aborts with
+    // "no Vertex Shader" on the next frame. A fresh material under a fresh name
+    // goes through exactly the show() path - RTSS generates the program, and the
+    // render system resolves the new texture with nothing cached - then the
+    // superseded material is removed. (mat->reload() alone was measured to keep
+    // sampling the previous texture after the texture object was swapped.)
     Ogre::MaterialPtr mat = panel->getMaterial();
     if (mat && mat->getNumTechniques() > 0)
     {
@@ -58,9 +66,19 @@ void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr
             Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
             if (tu->_getTexturePtr().get() != tex.get())
             {
-                tu->setTexture(tex);
-                mat->reload();
+                const Ogre::String oldName = mat->getName();
+                const Ogre::String newName = std::format("{}_{}", oldName, tex->getName());
+                createQmlPanelMaterial(newName, tex);
+                panel->setMaterialName(newName);
+                if (Ogre::MaterialManager::getSingletonPtr())
+                    Ogre::MaterialManager::getSingleton().remove(oldName);
             }
         }
     }
+
+    // The name the panel samples now: changed by a swap, and the caller's handle
+    // for removing "its" material at teardown.
+    if (const Ogre::MaterialPtr cur = panel->getMaterial(); cur)
+        return cur->getName();
+    return {};
 }

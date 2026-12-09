@@ -13,11 +13,17 @@
 void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& tex);
 
 /// Maps the `winW` x `winH` region of the (possibly larger) texture onto the whole
-/// panel, and rebinds the material's sampler only when the texture object actually
-/// changed. Growing the allocation is the only case that rebinds; an ordinary resize
-/// keeps the same GPU texture, so the sampler cannot latch onto a stale object.
+/// panel, and swaps the material when the texture object actually changed (growing
+/// the allocation, or any case that hands over a recreated texture). An ordinary
+/// readback resize keeps the same GPU texture, so no swap happens. When one does, a
+/// fresh material is created under a fresh name and the panel is switched to it:
+/// rebuilding in place would drop the RTSS program (shader-only render systems abort),
+/// and `mat->reload()` on the unchanged material was measured to keep sampling the
+/// old texture. The superseded material is removed.
+/// Returns the name of the material the panel samples now - callers that remove
+/// their material at teardown must update their stored name when a swap changed it.
 /// `flipV` says the texture's rows are bottom-up (GL's native readback order, see
 /// OverlayBackend::readbackIsBottomUp): the panel then samples the region with an
 /// inverted V, which is where the flip moves from the per-frame copy to free.
-void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH,
-                        bool flipV = false);
+Ogre::String mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH,
+                                bool flipV = false);
