@@ -37,6 +37,10 @@ Rectangle {
         property bool fastTick: false
         property bool slowUi: false
     }
+    QtObject {
+        id: inertHeavy
+        property bool enabled: false
+    }
     readonly property var scene:
         typeof sceneControls === "object" && sceneControls !== null ? sceneControls : inertScene
 
@@ -49,6 +53,9 @@ Rectangle {
     // overlay pump interval, whose effects the FPS counters show.
     readonly property var loop:
         typeof loopControls === "object" && loopControls !== null ? loopControls : inertLoop
+    // The stress scene (HeavyScene in C++): built once, then shown or hidden.
+    readonly property var heavy:
+        typeof heavyScene === "object" && heavyScene !== null ? heavyScene : inertHeavy
 
     readonly property var config:
         (typeof overlayConfig === "object" && overlayConfig !== null) ? overlayConfig : ({})
@@ -95,6 +102,15 @@ Rectangle {
             }
 
             Item { Layout.fillWidth: true }
+
+            Button {
+                text: root.heavy.enabled ? "Light Scene" : "Heavy Scene"
+                objectName: "heavyButton"
+                checkable: true
+                checked: root.heavy.enabled
+                onToggled: root.heavy.enabled = checked
+                font.pixelSize: 14 * root.uiScale
+            }
 
             Button {
                 text: root.scene.animate ? "Stop Spin" : "Spin Head"

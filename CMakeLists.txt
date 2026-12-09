@@ -186,6 +186,8 @@ qt_add_executable(${PROJECT_NAME}
     FpsCounters.cpp
     LoopControls.h
     LoopControls.cpp
+    HeavyScene.h
+    HeavyScene.cpp
     overlay.qml
 )
 
