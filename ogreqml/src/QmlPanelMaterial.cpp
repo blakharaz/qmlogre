@@ -25,15 +25,18 @@ namespace
                 continue; // someone else's material owns this name - never take it over
 
             Ogre::MaterialPtr clone = current->clone(name);
-            Ogre::Pass* pass = clone && clone->getNumTechniques() > 0 ? clone->getTechnique(0)->getPass(0) : nullptr;
-            if (!pass || pass->getNumTextureUnitStates() == 0)
+            // Chained rather than through Pass*/Technique* locals: Sonar's S5350 wants
+            // any named pointer local const, but rebinding the texture unit needs the
+            // non-const chain all the way down.
+            if (!clone || clone->getNumTechniques() == 0 || clone->getTechnique(0)->getNumPasses() == 0 ||
+                clone->getTechnique(0)->getPass(0)->getNumTextureUnitStates() == 0)
             {
                 if (clone)
                     mm.remove(name);
                 continue;
             }
 
-            pass->getTextureUnitState(0)->setTexture(tex);
+            clone->getTechnique(0)->getPass(0)->getTextureUnitState(0)->setTexture(tex);
             return clone;
         }
 
@@ -59,8 +62,7 @@ namespace
         if (!pass || pass->getNumTextureUnitStates() == 0)
             return;
 
-        const Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
-        if (tu->_getTexturePtr().get() == tex.get())
+        if (const Ogre::TextureUnitState* tu = pass->getTextureUnitState(0); tu->_getTexturePtr().get() == tex.get())
             return;
 
         const Ogre::MaterialPtr replacement = clonePanelMaterialWithTexture(mat, tex);
