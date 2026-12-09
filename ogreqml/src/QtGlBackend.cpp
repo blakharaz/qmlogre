@@ -329,6 +329,21 @@ bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     if (!mFbo)
         return false;
 
+    // The result means a complete frame reached the destination. A caller that
+    // supplies a smaller (but correctly formatted) buffer would get a clipped
+    // corner plus true, so reject that before locking anything. The component's
+    // grow-only allocation is always large enough; this is for direct callers.
+    if (int(buf.getWidth()) < mWidth || int(buf.getHeight()) < mHeight)
+    {
+        if (static bool warned = false; !warned)
+        {
+            qWarning() << "QtGlBackend: overlay texture is smaller than the frame -"
+                          " the fused readback needs a full-size destination";
+            warned = true;
+        }
+        return false;
+    }
+
     // A read form this context rejects would leave the destination half-written,
     // and unlock() publishes whatever is there - so decide before locking.
     if (!readFormatUsable())

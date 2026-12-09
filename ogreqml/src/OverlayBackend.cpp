@@ -21,6 +21,20 @@ bool OverlayBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
         return false;
     }
 
+    // The bool result promises a complete frame reached the destination. A
+    // directly supplied buffer smaller than the frame would silently clip in
+    // the qMin() below, so refuse it instead of reporting success.
+    if (int(buf.getWidth()) < img.width() || int(buf.getHeight()) < img.height())
+    {
+        if (static bool warned = false; !warned)
+        {
+            qWarning() << "OverlayBackend: destination buffer is smaller than the QML frame -"
+                          " the portable handover needs a full-size buffer";
+            warned = true;
+        }
+        return false;
+    }
+
     // The upload convention is premultiplied (the panel material blends with
     // ONE/ONE_MINUS_SRC_ALPHA). A backend that honors the ARGB32_Premultiplied
     // contract passes through untouched; a straight-alpha one is converted here

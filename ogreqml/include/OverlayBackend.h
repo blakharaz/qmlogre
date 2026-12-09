@@ -101,6 +101,8 @@ public:
     /// false on any refusal or failed read (the reason is logged by the
     /// backend), so a caller counting produced frames does not count one the
     /// panel never received - the count and the backend's state then agree.
+    /// A destination smaller than the frame is refused, not clipped and
+    /// reported as a success.
     virtual bool readbackInto(Ogre::HardwarePixelBuffer& buf);
 
     /// The row order readback()/readbackInto() leave in memory: true keeps GL's

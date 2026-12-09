@@ -124,11 +124,10 @@ endif()
 
 if(OGREQML_SHARED)
     set_target_properties(ogreqml PROPERTIES
-        VERSION ${PROJECT_VERSION}
-        # The installed ABI changed after SOVERSION 0 (readbackInto()'s result,
-        # plus data-layout changes in the public headers). Bump it so the loader
-        # refuses a stale consumer or an old override instead of pairing it with
-        # this library; source still has to be rebuilt for mangled-name changes.
+        # New ABI (readbackInto's bool result, changed header layouts): both the
+        # SONAME and the real file name change, so an old .so.0 alias cannot be
+        # left pointing at a newer ELF (or vice versa) in the same prefix.
+        VERSION 1.0.0
         SOVERSION 1
     )
 endif()
