@@ -124,6 +124,15 @@ public:
         mRenderer = name;
     }
 
+    /// Window VSync as a *creation* parameter (the "vsync" miscParam every supported
+    /// render system honors). Ogre's Vulkan RS has no working runtime toggle - its
+    /// RenderWindow::setVSyncEnabled is the base no-op - so this is the only way to
+    /// lift the 60 Hz present cap there (the demo's Tick 120 needs --no-vsync on it).
+    void setVSyncEnabled(bool on)
+    {
+        mVSyncOn = on;
+    }
+
     /// True when startup was rejected (bad renderer name, or an unsupported render
     /// system); the caller should then exit without touching the window.
     bool configFailed() const
@@ -218,7 +227,12 @@ public:
     /// the render system's "Video Mode", which differs per system (legacy GL
     /// defaults to 320x200, GL3+ to 1024x768), so the window would change size with
     /// --renderer.
-    OgreBites::NativeWindowPair createWindow(const Ogre::String& name, uint32_t w = 0, uint32_t h = 0,
+    /// NOSONAR on the declaration: S1242 says a base function is hidden, but this is
+    /// the Bites virtual (the `override` keyword is compile-enforced proof). The rule
+    /// fires because ApplicationContextQt also declares a non-virtual
+    /// createWindow(QWindow*) overload, which the analyzer then treats as the whole
+    /// name being hidden - see the deliberate shadow below.
+    OgreBites::NativeWindowPair createWindow(const Ogre::String& name, uint32_t w = 0, uint32_t h = 0, // NOSONAR
                                              Ogre::NameValuePairList miscParams = Ogre::NameValuePairList()) override
     {
         if (w == 0 && h == 0)
@@ -226,7 +240,22 @@ public:
             w = uint32_t(mHost.designWidth());
             h = uint32_t(mHost.designHeight());
         }
+        applyVSyncDefault(miscParams);
         return Base::createWindow(name, w, h, std::move(miscParams));
+    }
+
+    /// The Qt host's pre-created-window overload (not virtual, so this shadows rather
+    /// than overrides): Bites' own createWindow(QWindow*) merges the caller's
+    /// miscParams into the render window description, so a window created through it
+    /// - an extra window, or a caller that reaches it via `using Base::createWindow` -
+    /// would otherwise never see the context VSync default. Shadowing *is* the point
+    /// here (hence the NOSONAR for S1242); the base's other overloads stay visible
+    /// through the `using` declaration above.
+    OgreBites::NativeWindowPair createWindow(QWindow* window, // NOSONAR
+                                             Ogre::NameValuePairList miscParams = Ogre::NameValuePairList())
+    {
+        applyVSyncDefault(miscParams);
+        return Base::createWindow(window, std::move(miscParams));
     }
 
     void windowResized(Ogre::RenderWindow* win) override
@@ -326,6 +355,14 @@ protected:
     }
 
 private:
+    /// The context's VSync setting is a default: an explicit per-window "vsync"
+    /// miscParam from the caller keeps priority.
+    void applyVSyncDefault(Ogre::NameValuePairList& miscParams) const
+    {
+        if (!miscParams.contains("vsync"))
+            miscParams["vsync"] = mVSyncOn ? "true" : "false";
+    }
+
     /// Reports a --renderer= request that findRenderSystem() could not resolve:
     /// the partial matches it collected, or - when nothing matched at all - every
     /// available system, so the log answers "what could I have typed?".
@@ -345,6 +382,7 @@ private:
     QmlOverlayHost mHost;
 
     QString mRenderer;
+    bool mVSyncOn = true;
     QStringList mMatches;
     bool mConfigFailed = false;
 };

@@ -176,6 +176,10 @@ struct AppSettings
     QString renderer;
     /// Window host: "qt" or "sdl" (--windowing / OGREQML_WINDOWING).
     QString windowing = QStringLiteral("qt");
+    /// Window VSync (--no-vsync / OGREQML_VSYNC=0). Vulkan only honors VSync at
+    /// window creation, so Tick 120 on Vulkan needs this switch to lift the 60 Hz
+    /// present cap.
+    bool vsync = true;
     /// False when the arguments were rejected (or --help was asked for).
     bool ok = true;
 };
@@ -189,6 +193,9 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
     settings.uiScaleMode = qEnvironmentVariable("OGREQML_UI_SCALE");
     settings.renderer = qEnvironmentVariable("OGREQML_RENDERER");
     settings.windowing = qEnvironmentVariable("OGREQML_WINDOWING", settings.windowing);
+    const QString vsyncEnv = qEnvironmentVariable("OGREQML_VSYNC").toLower();
+    settings.vsync =
+        !(vsyncEnv == QLatin1String("0") || vsyncEnv == QLatin1String("false") || vsyncEnv == QLatin1String("no"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
@@ -208,6 +215,10 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
                       "Window host: qt (Bites' Qt host) or sdl. "
                       "Can also be set with OGREQML_WINDOWING.",
                       QStringLiteral("host")});
+    parser.addOption({QStringLiteral("no-vsync"), "Create the window without VSync (present mode IMMEDIATE where the "
+                                                  "render system supports it). On Vulkan, VSync is a creation-only "
+                                                  "setting, so this is what lets Tick 120 exceed the 60 Hz cap. "
+                                                  "Can also be set with OGREQML_VSYNC=0."});
 
     parser.process(arguments);
 
@@ -219,6 +230,8 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
         settings.renderer = parser.value(QStringLiteral("renderer"));
     if (!parser.value(QStringLiteral("windowing")).isEmpty())
         settings.windowing = parser.value(QStringLiteral("windowing"));
+    if (parser.isSet(QStringLiteral("no-vsync")))
+        settings.vsync = false;
 
     if (settings.windowing != QStringLiteral("qt") && settings.windowing != QStringLiteral("sdl"))
     {
@@ -277,6 +290,7 @@ template <typename App> int runApp(const AppSettings& settings)
     context.setQmlSource(QStringLiteral(":/overlay.qml"));
     context.setUiScaleMode(settings.uiScaleMode);
     context.setRenderer(settings.renderer);
+    context.setVSyncEnabled(settings.vsync);
 
     context.initApp();
     if (context.configFailed())
