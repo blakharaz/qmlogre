@@ -19,6 +19,36 @@
 
 namespace
 {
+    /// One side of a layout transition: the layout to bind the image in, plus the access
+    /// and stage that say what that side does to it. Direct mode has exactly two of these,
+    /// and a handover step is always one of the two directions between them.
+    struct SideState
+    {
+        VkImageLayout layout;
+        VkAccessFlags access;
+        VkPipelineStageFlags stage;
+    };
+
+    /// Where Ogre keeps a sampled texture - the layout its own texture object records,
+    /// measured with VulkanTextureGpu::getCurrentLayout() - and the sampled read a barrier
+    /// has to order against.
+    constexpr SideState kSamplerSide{VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT};
+
+    /// Where the scene graph needs the image and leaves it: both the layout the render
+    /// target was described as and the one its render pass ends in.
+    constexpr SideState kSceneGraphSide{VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+
+    /// A fresh image's source: its real layout is not knowable here (see
+    /// prepareDirectFrame), nothing of ours ran before the barrier, so there is no access
+    /// to make visible and no stage to order against.
+    constexpr SideState kUnknownSide{VK_IMAGE_LAYOUT_UNDEFINED, VK_ACCESS_NONE, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT};
+
+    constexpr SideState sideOf(ImageHalf half)
+    {
+        return half == ImageHalf::Sampler ? kSamplerSide : kSceneGraphSide;
+    }
 
     /// Same table as Ogre's own VulkanMappings::get(PixelFormat, hwGamma) for the formats
     /// a manual overlay texture can reasonably be created with. Re-implemented rather than
@@ -339,33 +369,12 @@ bool VulkanDirectBackend::finalizeDirectFrame()
 
 bool VulkanDirectBackend::submitStep(const HandoverStep& step)
 {
-    // SHADER_READ_ONLY_OPTIMAL is what Ogre's sampler binds the texture in (measured with
-    // getCurrentLayout()); COLOR_ATTACHMENT_OPTIMAL is both what the render target was
-    // described as and what its render pass leaves the image in.
-    const auto driverLayout = [](ImageHalf half, bool unknown)
-    {
-        if (unknown)
-            return VK_IMAGE_LAYOUT_UNDEFINED;
-        return half == ImageHalf::Sampler ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                          : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    };
-    const bool forward = step.to == ImageHalf::SceneGraph;
-
-    // Order the transition against what the other side last did to the image: the previous
-    // frame's sampled read before our writes, our writes before the next sampled read. A
-    // fresh image's first step has nothing of ours in front of it.
-    const VkAccessFlags srcAccess = step.fromUnknown
-                                        ? VK_ACCESS_NONE
-                                        : (forward ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-    const VkPipelineStageFlags srcStage = step.fromUnknown ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
-                                                           : (forward ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                                                                      : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-    const VkAccessFlags dstAccess = forward ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT;
-    const VkPipelineStageFlags dstStage =
-        forward ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-
-    return submitLayoutBarrier(driverLayout(step.from, step.fromUnknown), driverLayout(step.to, false), srcAccess,
-                               dstAccess, srcStage, dstStage);
+    // A barrier always orders the side the image comes from against the side it goes to:
+    // the previous frame's sampled read before the scene graph's writes, those writes
+    // before the next sampled read.
+    const SideState from = step.fromUnknown ? kUnknownSide : sideOf(step.from);
+    const SideState to = sideOf(step.to);
+    return submitLayoutBarrier(from.layout, to.layout, from.access, to.access, from.stage, to.stage);
 }
 
 bool VulkanDirectBackend::submitLayoutBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess,

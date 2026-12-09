@@ -26,10 +26,7 @@ struct HandoverStep
     /// VK_IMAGE_LAYOUT_UNDEFINED as the source instead of the half named in `from`.
     bool fromUnknown = false;
 
-    friend bool operator==(const HandoverStep& lhs, const HandoverStep& rhs)
-    {
-        return lhs.from == rhs.from && lhs.to == rhs.to && lhs.fromUnknown == rhs.fromUnknown;
-    }
+    bool operator==(const HandoverStep&) const = default;
 };
 
 /// The state behind those two steps: which half is current, and which half-step of the
@@ -48,9 +45,10 @@ public:
     }
 
     /// The same image was described again (a resize rolled back to it after a failed
-    /// handover). The record stays: the image is where the last successful step left it,
-    /// and no queue wait changes that - only a transition does.
-    void retargetSameImage()
+    /// handover). Deliberately does nothing: the record already says where the image is,
+    /// and no queue wait changes that - only a transition does. Called explicitly so the
+    /// rollback path states which of the two cases it is in.
+    void retargetSameImage() const
     {
     }
 
@@ -58,18 +56,20 @@ public:
     /// where the scene graph expects it.
     std::optional<HandoverStep> prepareStep() const
     {
-        if (mHalf == ImageHalf::SceneGraph)
+        using enum ImageHalf;
+        if (mHalf == SceneGraph)
             return std::nullopt;
-        return HandoverStep{mHalf, ImageHalf::SceneGraph, mFirst};
+        return HandoverStep{mHalf, SceneGraph, mFirst};
     }
 
     /// The reverse half (drawable -> sampled), or nullopt when the scene graph never
     /// drew into the image, so there is nothing to hand back.
     std::optional<HandoverStep> finalizeStep() const
     {
-        if (mHalf == ImageHalf::Sampler)
+        using enum ImageHalf;
+        if (mHalf == Sampler)
             return std::nullopt;
-        return HandoverStep{ImageHalf::SceneGraph, ImageHalf::Sampler, false};
+        return HandoverStep{SceneGraph, Sampler, false};
     }
 
     /// Commit a step the driver accepted. Never called for a failed submit: the record
