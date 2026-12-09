@@ -103,6 +103,13 @@ target_link_libraries(ogreqml PUBLIC
     Qt6::OpenGL
 )
 
+# C++20 is the library's own build requirement (std::format in the .cpp files,
+# std::map::contains); it is PRIVATE on purpose - the public headers are C++17-clean,
+# so merely consuming the installed package must not raise the consumer's standard.
+# The top-level CMAKE_CXX_STANDARD covers the demo; this carries the requirement on
+# the target itself, for anyone building the library from source.
+target_compile_features(ogreqml PRIVATE cxx_std_20)
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(ogreqml PRIVATE -Wall -Wextra)
 endif()
