@@ -235,7 +235,10 @@ public:
             w = uint32_t(mHost.designWidth());
             h = uint32_t(mHost.designHeight());
         }
-        miscParams["vsync"] = mVSyncOn ? "true" : "false";
+        // The context's VSync setting is a default: an explicit per-window
+        // "vsync" miscParam from the caller keeps priority.
+        if (miscParams.find("vsync") == miscParams.end())
+            miscParams["vsync"] = mVSyncOn ? "true" : "false";
         return Base::createWindow(name, w, h, std::move(miscParams));
     }
 

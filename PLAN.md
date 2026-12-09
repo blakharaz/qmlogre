@@ -293,8 +293,9 @@ view → `blitFromMemory` (a second full-buffer copy into the texture's staging)
      `setVSyncEnabled(bool)` on the application context now passes the `vsync` miscParam at
      creation (demo flag `--no-vsync` / `OGREQML_VSYNC=0`); the startup log line shows
      `miscParams: ... vsync=false`. Whether App FPS lifts above 60 is a HUD check for the
-     user: `./run.sh --renderer=vulkan` with and without `--no-vsync`, pressing `t`
-     (Tick 120), comparing the **App** counter.
+     user: `./run.sh --renderer=vulkan` with and without `--no-vsync`, toggling the
+     **Tick 120** button (the `u` key is the UI 30 pump toggle, not the tick rate),
+     comparing the **App** counter.
 4. **QML render on a worker thread with a shared GL context** - parked (#33) until the Vulkan
    `--direct` WIP settles: same design point (overlay cost leaves the scene thread, no
    readback at all), and developing both blind to each other would waste the effort.
