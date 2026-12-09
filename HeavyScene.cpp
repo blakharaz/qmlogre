@@ -63,15 +63,25 @@ void HeavyScene::setEnabled(bool on)
     if (on == mEnabled)
         return;
 
+    // Record the request only. The build allocates Ogre resources, which must
+    // happen with Ogre's context current - inside the render loop, not here in
+    // a QML input handler (a GL resize can leave the Qt context active).
+    mEnabled = on;
+    mApplyPending = true;
+    emit enabledChanged();
+}
+
+void HeavyScene::applyEnabled(bool on)
+{
     if (on && !build())
     {
-        // The mesh prerequisite failed: mEnabled stays false, tell QML so the
-        // button returns to its real state, and allow a retry after fixing it.
+        // The mesh prerequisite failed: clear the flag and tell QML so the
+        // button returns to its real state, allowing a retry after fixing it.
+        mEnabled = false;
         emit enabledChanged();
         return;
     }
 
-    mEnabled = on;
     if (mRoot)
     {
         // Built once, then hidden: a rebuild hitch per toggle would pollute the
@@ -85,12 +95,18 @@ void HeavyScene::setEnabled(bool on)
         if (on)
             mWarmup = kWarmupFrames;
     }
-
-    emit enabledChanged();
 }
 
 bool HeavyScene::frameStarted(const Ogre::FrameEvent& evt)
 {
+    // Called by renderOneFrame(), with Ogre's context current: the safe place
+    // to actually build and to switch the scene manager's shadow technique.
+    if (mApplyPending)
+    {
+        mApplyPending = false;
+        applyEnabled(mEnabled);
+    }
+
     if (!mEnabled || !mRoot)
         return true;
 

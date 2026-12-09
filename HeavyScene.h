@@ -52,11 +52,16 @@ private:
     /// Removes a build that threw before it was published, so a later enable
     /// starts clean instead of treating half a scene as complete.
     void discardBuild(Ogre::SceneNode* root);
+    /// Applies a pending toggle inside frameStarted(), never from the HUD input
+    /// handler: a resize can leave the Qt context current until the render loop
+    /// restores Ogre's, so building GPU resources in keyPressed() is unsafe.
+    void applyEnabled(bool on);
 
     Ogre::SceneManager* mSmgr = nullptr;
     Ogre::SceneNode* mRoot = nullptr; ///< grid pivot, not the world origin
 
     bool mEnabled = false;
-    int mWarmup = 0;     ///< frames left before the grid starts turning
-    float mPhase = 0.0f; ///< accumulated turn of the grid, radians
+    bool mApplyPending = false; ///< a toggle is waiting for the next frame
+    int mWarmup = 0;            ///< frames left before the grid starts turning
+    float mPhase = 0.0f;        ///< accumulated turn of the grid, radians
 };
