@@ -156,8 +156,23 @@ public:
         return {};
     }
 
+    /// Before the scene graph draws a frame, with the shared image back in the layout
+    /// the render target was handed over as. Neither side can be asked to give up its
+    /// expectation - the scene graph emits a layout transition of its own assuming the
+    /// layout it was told about, so the image has to be in it before Qt submits, not
+    /// only after. Queue order does the rest: this submit lands after Ogre's sampled
+    /// reads of the previous frame and before Qt's draws.
+    virtual void prepareDirectFrame()
+    {
+        // Readback path: nothing shared to bring back into a drawable layout.
+    }
+
     /// After the scene graph submitted its frame, before Ogre samples the texture:
-    /// puts the image back into the layout Ogre's sampler expects.
+    /// puts the image back into the layout Ogre's sampler expects. Together with
+    /// prepareDirectFrame() that is one pair of transitions per frame, one in each
+    /// direction, which is also what makes the pair self-consistent: the image is in
+    /// the drawable layout for the whole time the scene graph may use it, whatever Qt
+    /// decides to submit in between.
     virtual void finalizeDirectFrame()
     {
         // Readback path: the frame already left the GPU through memory, there is

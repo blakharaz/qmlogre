@@ -368,6 +368,12 @@ bool QmlRenderTarget::render()
         return false;
     }
 
+    // Both halves of the layout handover bracket the scene graph's frame: the image is
+    // in the render target's layout while Qt may use it and in Ogre's sampled layout
+    // while Ogre may read it (see OverlayBackend::prepareDirectFrame).
+    if (mBackend && mBackend->isDirect())
+        mBackend->prepareDirectFrame();
+
     mRenderControl->beginFrame();
     mRenderControl->polishItems();
     if (!mRenderControl->sync())

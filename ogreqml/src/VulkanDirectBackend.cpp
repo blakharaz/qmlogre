@@ -266,6 +266,12 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     mWidth = w;
     mHeight = h;
 
+    // A fresh image starts where Ogre keeps a sampled texture - measured with
+    // VulkanTextureGpu::getCurrentLayout() right here: SHADER_READ_ONLY_OPTIMAL, both at
+    // creation and on every frame after. So the half that is due first is the one that
+    // makes it drawable for the scene graph.
+    mImageLayout = ImageLayout::ShaderReadOnly;
+
     // COLOR_ATTACHMENT_OPTIMAL is both what we tell the scene graph the image is in and
     // the layout its render pass leaves it in; finalizeDirectFrame() then moves it to the
     // SHADER_READ_ONLY_OPTIMAL that Ogre's sampler binds it in.
@@ -276,14 +282,43 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     return mTarget;
 }
 
+void VulkanDirectBackend::prepareDirectFrame()
+{
+    if (!mImage || mImageLayout != ImageLayout::ShaderReadOnly)
+        return; // no shared image, or the scene graph's layout is already current
+
+    // The scene graph was handed the image as COLOR_ATTACHMENT_OPTIMAL and emits its own
+    // barrier with that as oldLayout, so the image has to be back there before Qt renders
+    // - otherwise its barrier names a layout the image is not in.
+    if (submitLayoutBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                            VK_ACCESS_SHADER_READ_BIT, // Ogre sampled the previous frame here
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
+        mImageLayout = ImageLayout::ColorAttachment;
+}
+
 void VulkanDirectBackend::finalizeDirectFrame()
 {
-    if (!mFns || !mImage)
-        return;
+    if (!mImage || mImageLayout != ImageLayout::ColorAttachment)
+        return; // no shared image, or the scene graph never drew into it
 
-    // The command buffer of the previous frame has to be finished before it is recorded
+    if (submitLayoutBarrier(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                            /* dst: Ogre's sampler must see the frame's writes */ VK_ACCESS_SHADER_READ_BIT,
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT))
+        mImageLayout = ImageLayout::ShaderReadOnly;
+}
+
+bool VulkanDirectBackend::submitLayoutBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess,
+                                              VkAccessFlags dstAccess, VkPipelineStageFlags srcStage,
+                                              VkPipelineStageFlags dstStage)
+{
+    if (!mFns || !mImage)
+        return false;
+
+    // The command buffer of the previous barrier has to be finished before it is recorded
     // again. Waiting here costs nothing: the barrier runs at the head of the queue, right
-    // behind the frame the scene graph just submitted.
+    // behind the work the previous submit queued.
     // mFenceInFlight is the fence's real state, not "a barrier was submitted": the fence
     // starts unsignaled, the submit below signals it, and every path that drains the
     // queue (here, waitForPendingFrames) resets it again. vkQueueSubmit with a signaled
@@ -295,7 +330,7 @@ void VulkanDirectBackend::finalizeDirectFrame()
         if (mFns->vkWaitForFences(mDevice, 1, &mFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
         {
             qWarning() << "VulkanDirectBackend: waiting for the layout barrier failed";
-            return;
+            return false;
         }
         mFns->vkResetFences(mDevice, 1, &mFence);
         mFenceInFlight = false;
@@ -304,7 +339,7 @@ void VulkanDirectBackend::finalizeDirectFrame()
     if (mFns->vkResetCommandBuffer(mCmdBuffer, 0) != VK_SUCCESS)
     {
         qWarning() << "VulkanDirectBackend: vkResetCommandBuffer failed";
-        return;
+        return false;
     }
 
     VkCommandBufferBeginInfo beginInfo{};
@@ -313,44 +348,47 @@ void VulkanDirectBackend::finalizeDirectFrame()
     if (mFns->vkBeginCommandBuffer(mCmdBuffer, &beginInfo) != VK_SUCCESS)
     {
         qWarning() << "VulkanDirectBackend: vkBeginCommandBuffer failed";
-        return;
+        return false;
     }
 
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.srcAccessMask = srcAccess;
     // The layout transition only counts as a visibility operation for the accesses named
-    // here: with 0 the scene graph's color writes are ordered before the barrier but never
-    // made visible to the fragment shader that samples the panel, i.e. Ogre may read stale
-    // pixels. Stage masks alone are execution ordering, not visibility.
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    // here: with 0 the writes are ordered before the barrier but never made visible to the
+    // stage that reads next, i.e. Ogre may read stale pixels. Stage masks alone are
+    // execution ordering, not visibility.
+    barrier.dstAccessMask = dstAccess;
+    barrier.oldLayout = from;
+    barrier.newLayout = to;
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = mImage;
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
-    mFns->vkCmdPipelineBarrier(mCmdBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    mFns->vkCmdPipelineBarrier(mCmdBuffer, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 
     if (mFns->vkEndCommandBuffer(mCmdBuffer) != VK_SUCCESS)
     {
         qWarning() << "VulkanDirectBackend: vkEndCommandBuffer failed";
-        return;
+        return false;
     }
 
-    // Same queue as Ogre's graphics queue, which is also where the scene graph submitted
-    // the frame: queue order alone puts this barrier after Qt's draws and before Ogre's,
+    // Same queue as Ogre's graphics queue, which is also where the scene graph submits its
+    // frame: queue order alone puts this barrier after that frame and before Ogre's scene,
     // so no semaphore has to cross the two APIs.
     VkSubmitInfo submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &mCmdBuffer;
     if (mFns->vkQueueSubmit(mQueue, 1, &submit, mFence) != VK_SUCCESS)
+    {
         qWarning() << "VulkanDirectBackend: vkQueueSubmit of the layout barrier failed";
-    else
-        mFenceInFlight = true;
+        return false;
+    }
+
+    mFenceInFlight = true;
+    return true;
 }
 
 void VulkanDirectBackend::waitForPendingFrames()

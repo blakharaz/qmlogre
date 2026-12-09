@@ -32,6 +32,19 @@ class QVulkanInstance;
 class VulkanDirectBackend final : public OverlayBackend
 {
 public:
+    /// Where the shared image actually is, as far as this backend knows. Neither side
+    /// can be asked to change its expectation: the scene graph was handed the image as
+    /// COLOR_ATTACHMENT_OPTIMAL (fromVulkanImage), and Ogre's texture records
+    /// SHADER_READ_ONLY_OPTIMAL - measured on 14.5.2 with getCurrentLayout(), which
+    /// already says so when the target is created and on every frame afterwards. The
+    /// image therefore ping-pongs between the two, once per frame in each direction,
+    /// and this says which half is due.
+    enum class ImageLayout
+    {
+        ShaderReadOnly,
+        ColorAttachment
+    };
+
     VulkanDirectBackend() = default;
     ~VulkanDirectBackend() override;
 
@@ -86,12 +99,20 @@ public:
         return mInst.get();
     }
     QQuickRenderTarget renderTargetForOgreTexture(Ogre::Texture* tex, int w, int h) override;
+    void prepareDirectFrame() override;
     void finalizeDirectFrame() override;
     void waitForPendingFrames() override;
 
 private:
     /// Finds Ogre's Vulkan render system and its device/queue handles.
     bool resolveOgreDevice();
+
+    /// Records and submits one layout-transition barrier on Ogre's graphics queue,
+    /// reusing the single command buffer. Waits the previous barrier's fence first -
+    /// that is what makes re-recording safe and keeps the fence unsignaled for the
+    /// submit. False when nothing was submitted, so the image stays where it was.
+    bool submitLayoutBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+                             VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage);
 
     Ogre::RenderWindow* mWin = nullptr;
 
@@ -112,10 +133,10 @@ private:
     uint32_t mQueueFamily = 0;
     uint32_t mQueueIndex = 0;
 
-    /// Our own command buffer + fence, used only for the layout transition. The buffer
-    /// is allocated once in create() and re-recorded every frame (the pool carries
+    /// Our own command buffer + fence, used only for the layout transitions. The buffer
+    /// is allocated once in create() and re-recorded twice a frame (the pool carries
     /// RESET_COMMAND_BUFFER_BIT for that); the fence wait at the head of
-    /// finalizeDirectFrame() is what makes re-recording safe.
+    /// submitLayoutBarrier() is what makes re-recording safe.
     VkCommandPool mCmdPool = VK_NULL_HANDLE;
     VkCommandBuffer mCmdBuffer = VK_NULL_HANDLE;
     VkFence mFence = VK_NULL_HANDLE;
@@ -128,6 +149,7 @@ private:
     /// The image the scene graph is currently drawing into (null before the first
     /// renderTargetForOgreTexture() and after a failed one).
     VkImage mImage = VK_NULL_HANDLE;
+    ImageLayout mImageLayout = ImageLayout::ShaderReadOnly;
     int mWidth = 0;
     int mHeight = 0;
 

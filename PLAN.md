@@ -199,6 +199,26 @@ uses EGL. Consequences observed:
       layout handover (COLOR_ATTACHMENT -> SHADER_READ_ONLY) is a pipeline barrier
       submitted on Ogre's own graphics queue, so queue order alone orders it (a fence
       must not be waited on before its first submit - first-frame deadlock). Gated
+      Review follow-up (CodeRabbit, PR #72): one barrier per frame is only half the
+      handover. Neither side can be told to change its expectation - Qt keeps one tracked
+      layout per external image and emits a layout transition of its own with that as
+      `oldLayout` (`QRhiVulkanTexture::layout` + `setNativeLayout`, Qt 6.12 private
+      header), and Ogre's record of the shared texture never moves: measured with
+      `VulkanTextureGpu::getCurrentLayout()`, it is `SHADER_READ_ONLY_OPTIMAL` (5) at
+      `renderTargetForOgreTexture()` and on every frame after, so Ogre inserts no
+      transition of its own. Leaving the image in `SHADER_READ_ONLY` after `finalize`
+      therefore makes Qt's next frame name a layout the image is not in. Rule: the image
+      ping-pongs, `prepareDirectFrame()` (SHADER_READ_ONLY -> COLOR_ATTACHMENT, before the
+      scene graph renders) and `finalizeDirectFrame()` (the reverse, before Ogre samples),
+      both through one `submitLayoutBarrier()` on Ogre's queue, and a member records which
+      half is due so a skipped frame cannot emit a barrier with a stale `oldLayout`. Measured
+      with a temporary probe (--direct, --renderer=vulkan): the barriers alternate
+      `5 -> 2` / `2 -> 5`, exactly one pair per produced overlay frame (6 frames in 4 s of
+      hud-driven dirtying), no criticals, and the pump keeps running. A side effect worth
+      knowing: the pair is self-consistent whatever Qt submits in between, because *we* put
+      the image in the drawable layout for the whole time Qt may use it. (No validation
+      layer on this box, so the wrong-layout diagnosis is reasoning from both sides'
+      documented layout tracking plus the measured Ogre record, not a validation report.)
       behind `--direct` / `OGREQML_DIRECT=1` + the `OGREQML_VULKAN_DIRECT` build option;
       readback stays the default and the fallback for every other render system. The
       component reads Ogre's handles through the plugin's *headers* only - Ogre ships
