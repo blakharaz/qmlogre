@@ -12,8 +12,12 @@ readback into an Ogre texture. Linux/X11 + Ogre 14.5.2 + Qt 6.8+ only, today.
    dumps, log parsing) is fine and preferred.
 2. **Never run the demo binary directly.** Always `./run.sh` — it exports the
    EGL/GLX combination without which the overlay silently dies. Smoke test:
-   `timeout 5s ./run.sh; echo $?` — **124 is good** (still running), 134/139
-   are abort/segfault.
+   `timeout 5s ./run.sh --renderer='3+'; echo $?` — exit **124 means only
+   "did not crash"**, 134/139 are abort/segfault. A pass also requires the log
+   to contain `Using render system` and no `failed to initialize the QML
+   overlay` line: without a saved `ogre.cfg` or `--renderer`, Bites' config
+   dialog sits waiting (also exit 124), and a dead overlay only logs a warning
+   while the demo keeps running.
 3. **PLAN.md is the engineering memory.** Runtime facts discovered while
    working go into PLAN.md (with the measurement setup); stale or wrong
    numbers get explicitly corrected, not silently deleted. Code comments here
@@ -73,6 +77,7 @@ enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
   two QTimers but one thread — keep it that way unless a redesign says otherwise.
 - X11-specific code is exactly one file (`XcbSyncAck.*`, `_NET_WM_SYNC_REQUEST`).
 - Docs-only PRs: CI stays in the fast lane (build matrix skipped) but the
-  Sonar gate still runs and must pass.
+  Sonar gate still runs and must pass — except on fork PRs, where the scan
+  step is skipped (no secrets) and a green `ci-gate` does not prove a scan ran.
 - SDL host quirks: SIGINT swallowed, window close ignored by Bites; stop with
   SIGTERM. Qt host: stop by closing the window.

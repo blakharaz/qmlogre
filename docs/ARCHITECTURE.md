@@ -95,9 +95,12 @@ its scene without an overlay.
 
 Current backends: `QtGlBackend` (shared Qt-side GL plumbing, base class),
 `Gl3PlusBackend`/`GlLegacyBackend` (both with the fused readback) and
-`VulkanBackend` (Qt's scene graph switched to `QSGRendererInterface::Vulkan`
-before any `QQuickWindow` exists; the per-API direct-texture path is not
-implemented yet — readback).
+`VulkanBackend` — note that even on Ogre's Vulkan render system the **Qt Quick
+side stays on OpenGL** (`graphicsApi()` is inherited from `QtGlBackend`); the
+CPU readback is the meeting point, and the only Vulkan-specific part is
+`activateOgreContext()`, because Vulkan has no per-thread context to make
+current before writing to an Ogre texture. The per-API direct-texture path is
+not implemented yet.
 
 ## Input and platform-specific corners
 

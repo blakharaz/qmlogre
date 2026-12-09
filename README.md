@@ -17,16 +17,24 @@ of it.
 
 Requirements (Linux/X11 reference): Ogre **14.5.2** (GL3+, legacy GL and Vulkan
 render systems, plus the Overlay, Bites, BitesQt and RTShaderSystem components),
-Qt **6.8+** (6.12 on the dev machine and in CI), SDL2, X11/xcb. The exact setup,
-including how to build Ogre with the right options, is in
-[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
+Qt **6.8+** (6.12 on the dev machine and in CI), CMake **3.20+** (the build
+floor is 3.16, but `ctest --test-dir` — the command used everywhere here —
+needs 3.20), SDL2, X11/xcb. The exact setup, including how to build Ogre with
+the right options, is in [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
 
 ```sh
-cmake -S . -B build && cmake --build build -j   # build demo + ogreqml + tests
-ctest --test-dir build --output-on-failure      # headless unit tests (no GPU/display)
-./run.sh                                        # launch the demo — do NOT run the binary directly
-timeout 5s ./run.sh                             # non-blocking smoke run (exit 124 = still alive = good)
+cmake -S . -B build -G Ninja && cmake --build build -j   # build demo + ogreqml + tests
+ctest --test-dir build --output-on-failure               # headless unit tests (no GPU/display)
+./run.sh                                                 # launch the demo — do NOT run the binary directly
+timeout 5s ./run.sh --renderer="3+"; echo $?             # smoke run (see the exit-code note below)
 ```
+
+A smoke run's exit code only tells you *how it died*: **124** means "still
+running when killed" (no crash), 134/139 mean abort/segfault. It does not prove
+the demo reached its render loop or that the overlay initialized — check the
+log for the `Using render system` line and the absence of `failed to initialize
+the QML overlay` (with `--renderer=` pinned, Bites' config dialog cannot stall
+the startup on a machine without a saved `ogre.cfg`).
 
 `run.sh` exports the environment Ogre's GL and Qt's xcb plugin need to share a
 display (EGL vs. GLX); running the binary directly usually "works" until the
@@ -59,6 +67,13 @@ Demo options (also available as `OGREQML_*` env vars; the flag wins):
 
 ```sh
 cmake --install build --prefix /your/prefix     # library, headers, OgreQmlConfig.cmake
+```
+
+The consumer finds it through `CMAKE_PREFIX_PATH` (the package config re-finds
+Qt and the Ogre pkg-config modules itself):
+
+```sh
+cmake -S myapp -B myapp-build -DCMAKE_PREFIX_PATH=/your/prefix
 ```
 
 ```cmake

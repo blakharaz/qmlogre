@@ -7,8 +7,10 @@ what CI expects. The engineering decisions and measured facts live in
 ## Development environment
 
 The reference configuration (dev machine and all CI runners): **Linux/X11,
-Ogre 14.5.2, Qt 6.12.1** (CMake floor is Qt 6.8), gcc or clang, CMake 3.16+,
-Ninja. CI runs Ubuntu 26.04; the toolchain recipe below mirrors it.
+Ogre 14.5.2, Qt 6.12.1** (CMake floor of the project is Qt 6.8), gcc or clang,
+CMake **3.20+** (`cmake_minimum_required` is 3.16, but this repo's standard
+test command `ctest --test-dir` needs 3.20), Ninja. CI runs Ubuntu 26.04; the
+toolchain recipe below mirrors it.
 
 ### Ogre
 
@@ -18,6 +20,10 @@ is exactly what `.github/workflows/ci.yml` uses; every component listed there
 is a `pkg_check_modules()` call in `CMakeLists.txt`:
 
 ```sh
+git clone --depth 1 --branch v14.5.2 https://github.com/OGRECave/ogre   # same pin as CI
+# /usr/local/ogre must be writable by the installing user (CI chowns it the same way):
+sudo mkdir -p /usr/local/ogre && sudo chown "$(id -un)" -R /usr/local/ogre
+
 cmake -S ogre -B ogre-build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local/ogre \
   -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64 \
@@ -51,7 +57,8 @@ libfreetype6-dev libpugixml-dev libzzip-dev libsdl2-dev`.
 ## Build, test, run
 
 ```sh
-cmake -S . -B build -G Ninja && cmake --build build -j
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64 \
+  && cmake --build build -j
 ctest --test-dir build --output-on-failure    # headless unit tests
 ./run.sh                                      # the demo app
 ```
@@ -81,11 +88,19 @@ overlay — but only through the Qt host; keep using `run.sh`.
 ### Running and stopping a smoke run
 
 ```sh
-timeout 5s ./run.sh; echo $?
+log=$(timeout 5s ./run.sh --renderer="3+" 2>&1); ec=$?
+echo "exit=$ec"; grep -c 'Using render system' <<<"$log"; grep -c 'failed to initialize the QML overlay' <<<"$log"
 ```
 
-- exit **124** — killed by the timeout while still running: **good**.
+- exit **124** — killed by the timeout while still running: no crash.
 - exit **134** / **139** — abort / segfault: **bad**.
+
+124 alone is **not** a passing smoke run, because two failures also sit in a
+live process: without a saved `ogre.cfg` **and** without `--renderer=`, Bites'
+config dialog waits for input before the render loop ever starts; and an
+overlay that fails to initialize only logs `failed to initialize the QML
+overlay, continuing without it` while the demo carries on. A pass is: exit 124,
+a `Using render system` line in the log, and no overlay-init failure line.
 
 Stopping an interactive run: the Qt host ends by closing its window (an
 unclosed Qt run ignores SIGINT/SIGTERM); the SDL host ends cleanly on SIGTERM
@@ -126,14 +141,19 @@ needs which environment.
 - `validate` — actionlint + a source gate that decides whether the heavy
   dependency lane is needed at all.
 - `style` — clang-format + qmllint, always.
-- `changes` — path filter; **docs/plan-only PRs skip the build matrix** (but
-  the Sonar gate still runs, failing closed).
+- `changes` — path filter; **docs/plan-only PRs skip the build matrix** (the
+  Sonar leg's build/test still runs, failing closed — but see the fork-PR
+  exception under `sonar`).
 - `deps` — restores (or builds, or downloads from `toolchain.yml` releases)
   the pinned Qt + Ogre trees, cached per `TOOLCHAIN_REVISION`.
 - `build` — 4-leg matrix (gcc/clang × Release/Debug × static/shared) +
   `ctest` in each leg.
 - `sonar` — one gcc/Release build with `OGREQML_COVERAGE=ON`, gcovr → Sonar
-  Cloud, quality gate waits. A merge gate on every PR.
+  Cloud, quality gate waits. A merge gate on every same-repo PR or push.
+  **Fork PRs are the exception**: GitHub hides the secrets, so the scan step is
+  skipped — the job still builds and runs `ctest`, and `ci-gate` counts the
+  skipped scan as ok. A green gate on a fork PR therefore does **not** mean a
+  quality-gate result exists; check the Sonar comment before merging one.
 - `ci-gate` — the single required check for branch protection; aggregates all
   jobs (skipped counts as ok).
 
