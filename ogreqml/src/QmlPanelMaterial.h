@@ -17,9 +17,11 @@ void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& te
 /// the allocation, or any case that hands over a recreated texture). An ordinary
 /// readback resize keeps the same GPU texture, so no swap happens. When one does, the
 /// material in use is *cloned* under a fresh, unclaimed name - recipe preserved, so
-/// an XML-supplied material keeps its blending and units - and only its first texture
-/// unit is rebound; the panel is switched to the clone and the superseded material is
-/// removed. (Rebuilding in place would drop the RTSS program - shader-only render
+/// an XML-supplied material keeps its blending and units, but the RTSS-generated
+/// techniques (still bound to the old texture) are dropped so the shader scheme
+/// regenerates from the updated recipe - and only its first texture unit is rebound;
+/// the panel is switched to the clone and the superseded material is removed.
+/// (Rebuilding in place would drop the RTSS program - shader-only render
 /// systems abort - and `mat->reload()` on the unchanged material was measured to keep
 /// sampling the old texture.)
 /// Returns the name of the material the panel samples now - callers that remove

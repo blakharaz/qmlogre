@@ -202,7 +202,19 @@ uses EGL. Consequences observed:
       unclaimed name (recipe preserved - an XML-supplied material keeps its blending/units),
       rebind only the clone's first texture unit, switch the panel, remove the superseded one.
       `mapQmlPanelTexture` returns the live material name so both panel wrappers remove the
-      right name at teardown.
+      right name at teardown. Review follow-up (CodeRabbit, PR #70): the material in
+      use also carries the techniques RTSS generated *from the old texture*, and
+      `Material::clone` copies them - the shader scheme selects that copy, whose sampler
+      parameter was built from the superseded texture name, and the scheme-not-found
+      listener never fires to regenerate, so the panel keeps sampling the dead object.
+      `removeAllShaderBasedTechniques()` on the clone does not help (measured 14.5.2:
+      returns false, the cloned name has no RTSS registration). Rule: drop every clone
+      technique whose scheme name is not `Default` (measured discriminator - authored
+      techniques carry `Default`, the generated one `ShaderGeneratorDefaultScheme`), so
+      the listener regenerates the program from the updated recipe. Measured with a
+      temporary probe growing the overlay twice (Vulkan and GL3+): swap 1 strips 2 -> 1
+      technique, swap 2 finds 2 again on the *first replacement* (proof it was rebuilt),
+      the clone's first unit samples `QmlOverlay_2` then `QmlOverlay_3`, no criticals.
 
 ### 7b. QML controls are functional (done, ahead of 6/7 at the user's request)
 - [x] New `SceneControls.{h,cpp}`: a `QObject` that owns the head pose

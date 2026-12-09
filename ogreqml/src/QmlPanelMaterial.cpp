@@ -2,18 +2,47 @@
 
 #include "OverlayScaling.h"
 
+#include <OgreRTShaderSystem.h>
 #include <QDebug>
 #include <format>
 
 namespace
 {
 
+    /// Drops the RTSS-generated techniques from a cloned panel material.
+    ///
+    /// The material in use has been rendered through the shader-only render systems'
+    /// scheme listener, so it carries techniques RTSS generated from the OLD texture,
+    /// and Material::clone copies them. A shader scheme then selects one of those
+    /// copies - its sampler parameter was built from the old texture name - and the
+    /// scheme-not-found listener never fires to regenerate: the panel keeps sampling
+    /// the superseded texture after an allocation grow. Removing the generated ones
+    /// leaves the authored recipe, so that listener rebuilds the program from the
+    /// updated texture unit on the next frame - the fresh-show() path measured to
+    /// work.
+    ///
+    /// Discriminator (measured on 14.5.2): the authored technique carries the scheme
+    /// name "Default" (MaterialManager::DEFAULT_SCHEME_NAME), the generated copy
+    /// carries "ShaderGeneratorDefaultScheme". Anything not on the default scheme
+    /// came from a shader generator, custom scheme included. The clone's name is
+    /// provably unclaimed, so RTSS has no bookkeeping for it to clear - verified the
+    /// registry route is useless here: removeAllShaderBasedTechniques() on the clone
+    /// returns false and the copy keeps its vertex program.
+    void dropShaderGeneratedTechniques(Ogre::Material& mat)
+    {
+        for (unsigned short i = mat.getNumTechniques(); i-- > 0;)
+            if (mat.getTechnique(i)->getSchemeName() != Ogre::MaterialManager::DEFAULT_SCHEME_NAME)
+                mat.removeTechnique(i);
+    }
+
     /// Fresh clone of `current` under an unused name, sampling `tex` through its first
     /// texture unit. The recipe survives - blending, extra passes and units included,
-    /// which is what an XML-supplied material keeps - only the sampled object changes.
-    /// The name is checked against the manager before claiming it: adopting an existing
-    /// (possibly application-owned) name would let the panel's teardown remove a material
-    /// it does not own. Null when no free name was found or Ogre refused the clone.
+    /// which is what an XML-supplied material keeps - only the sampled object changes;
+    /// RTSS-generated techniques are dropped from the clone first, see
+    /// dropShaderGeneratedTechniques(). The name is checked against the manager before
+    /// claiming it: adopting an existing (possibly application-owned) name would let the
+    /// panel's teardown remove a material it does not own. Null when no free name was
+    /// found or Ogre refused the clone.
     Ogre::MaterialPtr clonePanelMaterialWithTexture(const Ogre::MaterialPtr& current, const Ogre::TexturePtr& tex)
     {
         Ogre::MaterialManager& mm = Ogre::MaterialManager::getSingleton();
@@ -25,6 +54,8 @@ namespace
                 continue; // someone else's material owns this name - never take it over
 
             Ogre::MaterialPtr clone = current->clone(name);
+            if (clone)
+                dropShaderGeneratedTechniques(*clone);
             // Chained rather than through Pass*/Technique* locals: Sonar's S5350 wants
             // any named pointer local const, but rebinding the texture unit needs the
             // non-const chain all the way down.
