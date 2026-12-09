@@ -191,24 +191,32 @@ bool HeavyScene::build()
         // - drop the failed entry, and load again, so the retry works without
         // restarting the application. The successful path never pays for any
         // of this.
+        bool locationDropped = false;
         try
         {
             if (!mModelsLocation.empty())
             {
                 auto& rgrm = Ogre::ResourceGroupManager::getSingleton();
                 rgrm.removeResourceLocation(mModelsLocation, Ogre::RGN_DEFAULT);
+                locationDropped = true;
                 rgrm.addResourceLocation(mModelsLocation, "FileSystem", Ogre::RGN_DEFAULT);
+                locationDropped = false;
             }
-            Ogre::MeshManager::getSingleton().remove("sphere.mesh");
+            // The failed load normally leaves the entry behind, but not every
+            // failure mode does - and remove() on an unknown resource throws.
+            if (Ogre::MeshManager::getSingleton().getByName("sphere.mesh", Ogre::RGN_DEFAULT))
+                Ogre::MeshManager::getSingleton().remove("sphere.mesh");
             Ogre::MeshManager::getSingleton().load("sphere.mesh", Ogre::RGN_DEFAULT);
         }
         catch (const Ogre::Exception& e)
         {
+            restoreModelsLocation(locationDropped);
             qWarning() << "Heavy scene: cannot load sphere.mesh -" << e.what();
             return false;
         }
         catch (const std::bad_alloc& e)
         {
+            restoreModelsLocation(locationDropped);
             qWarning() << "Heavy scene: cannot load sphere.mesh -" << e.what();
             return false;
         }
@@ -259,6 +267,29 @@ void HeavyScene::discardBuild(Ogre::SceneNode* root)
     root->destroyAllChildrenAndObjects();
     mSmgr->destroySceneNode(root);
     removeGeneratedResources();
+}
+
+void HeavyScene::restoreModelsLocation(bool dropped) const
+{
+    // Re-indexing briefly unregisters the SHARED models directory from the
+    // default resource group. If anything threw between the removal and the
+    // re-add, put the location back now (best effort) so other, later lookups
+    // into that directory do not silently lose it.
+    if (!dropped || mModelsLocation.empty())
+        return;
+    try
+    {
+        Ogre::ResourceGroupManager::getSingleton().addResourceLocation(mModelsLocation, "FileSystem",
+                                                                       Ogre::RGN_DEFAULT);
+    }
+    catch (const Ogre::Exception& e)
+    {
+        qWarning() << "Heavy scene: models location NOT restored -" << e.what();
+    }
+    catch (const std::bad_alloc& e)
+    {
+        qWarning() << "Heavy scene: models location NOT restored -" << e.what();
+    }
 }
 
 void HeavyScene::removeGeneratedResources() const

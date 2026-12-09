@@ -138,6 +138,9 @@ private:
     /// these resources, so leftovers without a node are possible and the next
     /// pass has to finish the job instead of failing on what is already gone.
     void removeGeneratedResources() const;
+    /// Put the models location back into the resource group after a re-index
+    /// attempt threw before re-adding it; see the retry in build().
+    void restoreModelsLocation(bool dropped) const;
     /// Applies a pending toggle inside frameStarted(), never from the HUD input
     /// handler: a resize can leave the Qt context current until the render loop
     /// restores Ogre's, so building GPU resources in keyPressed() is unsafe.
