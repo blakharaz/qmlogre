@@ -1,0 +1,111 @@
+# qmlogre — Qt Quick (QML) overlays on an Ogre 3D scene
+
+[![CI](https://github.com/blakharaz/qmlogre/actions/workflows/ci.yml/badge.svg)](https://github.com/blakharaz/qmlogre/actions/workflows/ci.yml)
+[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=blakharaz_qmlogre&metric=alert_status)](https://sonarcloud.io/dashboard?id=blakharaz_qmlogre)
+
+A pixel-exact QML user interface drawn on top of an Ogre 3D scene. The Qt Quick
+scene is rendered offscreen (`QQuickRenderControl`), copied into an Ogre texture
+each frame, and composited through a `PanelOverlayElement` — the 3D scene is
+never re-rasterised and font pixmaps are never scaled, so the UI looks exactly
+like a native Qt Quick app.
+
+The repository is both a **hardened prototype** (the demo application) and a
+**reusable component** (`ogreqml`, installable as a CMake package) that grew out
+of it.
+
+## Quick start
+
+Requirements (Linux/X11 reference): Ogre **14.5.2** (GL3+, legacy GL and Vulkan
+render systems, plus the Overlay, Bites, BitesQt and RTShaderSystem components),
+Qt **6.8+** (6.12 on the dev machine and in CI), SDL2, X11/xcb. The exact setup,
+including how to build Ogre with the right options, is in
+[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
+
+```sh
+cmake -S . -B build && cmake --build build -j   # build demo + ogreqml + tests
+ctest --test-dir build --output-on-failure      # headless unit tests (no GPU/display)
+./run.sh                                        # launch the demo — do NOT run the binary directly
+timeout 5s ./run.sh                             # non-blocking smoke run (exit 124 = still alive = good)
+```
+
+`run.sh` exports the environment Ogre's GL and Qt's xcb plugin need to share a
+display (EGL vs. GLX); running the binary directly usually "works" until the
+overlay silently stops updating. Why is documented in
+[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md#why-runsh-is-required).
+
+Demo options (also available as `OGREQML_*` env vars; the flag wins):
+
+```
+--renderer=<name or unique fragment>   force a render system instead of ogre.cfg
+--ui-scale=none|area|width|height      overlay scaling rule (default none: reflow, fixed text)
+--windowing=qt|sdl                     Bites' Qt window or an SDL2 window
+```
+
+## What's in the tree
+
+| Path | What it is |
+|---|---|
+| `ogreqml/` | the reusable component: QML render target, `OverlayBackend` seam, Bites hosts |
+| `main.cpp`, `HeavyScene.*`, `overlay.qml`, … | the demo application: scene, FPS counters, loop toggles, measurement hooks |
+| `tests/` | headless Qt Test suites for the GPU-independent logic (run by `ctest`) |
+| `examples/consumer/` | a minimal external app that consumes the installed package |
+| `scripts/verify-installed-package.sh` | build → install → build consumer → smoke run, end to end |
+| `docs/` | [architecture](docs/ARCHITECTURE.md) and [contributing](docs/CONTRIBUTING.md) guides |
+| `PLAN.md` | the working plan and the measured-facts log — the engineering memory of this repo |
+| `CI_PLAN.md` | the CI design (toolchain images, matrix, Sonar) |
+| `ogreqml/README.md` | the component's API-level manual |
+
+## Using the component in your project
+
+```sh
+cmake --install build --prefix /your/prefix     # library, headers, OgreQmlConfig.cmake
+```
+
+```cmake
+find_package(OgreQml REQUIRED)
+target_link_libraries(myapp PRIVATE OgreQml::ogreqml)
+```
+
+The minimal consumer lives in `examples/consumer/`, and
+`scripts/verify-installed-package.sh` proves the whole chain. The short form of
+the API (derive from `QmlOverlayApplication`, implement `createScene()`,
+`attachSceneManager()`, `setQmlSource()`) plus the full support matrix is in
+[ogreqml/README.md](ogreqml/README.md).
+
+**Packaging status:** the CMake package above is the only supported packaging
+path today. There is **no Conan (or vcpkg) support**: the package config resolves
+its dependencies via pkg-config, and no Ogre 14.5 + Bites recipe exists for
+either manager. The path there (dual `find_package`/pkg-config resolution, own
+Ogre recipe, then an `ogreqml` recipe) is outlined in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#packaging) — see issue #58.
+
+## Platform & renderer support
+
+| Tier | Configuration |
+|---|---|
+| Required | Ogre GL3Plus + Qt `xcb` (through `run.sh`) |
+| Supported | legacy GL, `--renderer=` selection, SDL window host |
+| Experimental | Ogre Vulkan render system; native Wayland; Windows/macOS + D3D11/Metal (planned, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#future-platforms-windowsmacos)) |
+| Unsupported | GLES2 on desktop; Qt platform plugins other than `xcb` with the Qt host — fails at startup with a message, never a crash |
+
+Details, caveats and the measured numbers behind every row:
+[ogreqml/README.md](ogreqml/README.md#support-matrix).
+
+## CI
+
+Every PR runs a fast lane (workflow lint, clang-format, qmllint) and, for source
+changes, a 4-leg build matrix (gcc/clang × Release/Debug × static/shared) on a
+pinned Qt + Ogre toolchain, headless `ctest` in each leg, and a SonarQube Cloud
+analysis with gcov coverage as a merge gate. A single required check, `ci-gate`,
+aggregates them. Design and rationale: [CI_PLAN.md](CI_PLAN.md).
+
+## Roadmap
+
+The open tracks live in [PLAN.md](PLAN.md) and the issue tracker:
+zero-copy texture sharing instead of readback (PLAN.md §7-stretch, issues #31/#32),
+input ownership — routing mouse/keyboard per device between overlay and scene
+(PLAN.md §16), and the Windows/macOS port (PLAN.md §15).
+
+## License
+
+MIT — see [LICENSE](LICENSE).

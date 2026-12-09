@@ -1,0 +1,78 @@
+# AGENTS.md — working rules for AI agents
+
+Repository: a hardened prototype + reusable component (`ogreqml/`) that renders
+a Qt Quick (QML) UI offscreen and composites it over an Ogre 3D scene via CPU
+readback into an Ogre texture. Linux/X11 + Ogre 14.5.2 + Qt 6.8+ only, today.
+
+## Hard rules
+
+1. **Never judge rendered output visually.** No screenshot analysis, no
+   "review this image" of the running app. Rendering steps end by handing the
+   user a concrete visual checklist. In-app measurement (pixel probes, value
+   dumps, log parsing) is fine and preferred.
+2. **Never run the demo binary directly.** Always `./run.sh` — it exports the
+   EGL/GLX combination without which the overlay silently dies. Smoke test:
+   `timeout 5s ./run.sh; echo $?` — **124 is good** (still running), 134/139
+   are abort/segfault.
+3. **PLAN.md is the engineering memory.** Runtime facts discovered while
+   working go into PLAN.md (with the measurement setup); stale or wrong
+   numbers get explicitly corrected, not silently deleted. Code comments here
+   record measured facts — match that style.
+4. **Do not "fix" the environment by changing env vars ad hoc.** The exports in
+   `run.sh` and the `checkGlIntegration()` startup probe are the answer to the
+   GLX/EGL problem; reproduce problems through `run.sh` first.
+5. **GPU code can't be unit tested here.** New *logic* (scaling math, name
+   matching, event translation, parsing) goes into an inline header under
+   `ogreqml/src/` with a headless Qt Test suite in `tests/` (Qt only — no
+   Ogre, no display, no GPU).
+6. Adding a renderer = new `OverlayBackend` subclass + one factory key in
+   `createOverlayBackend()`. **Never** add API-specific code above the seam —
+   `QmlRenderTarget.cpp` must stay free of `QOpenGL`/driver includes.
+7. Packaging claims must be honest: the only supported path is the installed
+   CMake package (`find_package(OgreQml)`). No Conan/vcpkg support exists; the
+   package config resolves deps via pkg-config.
+
+## Commands
+
+```sh
+cmake -S . -B build -G Ninja && cmake --build build -j   # demo + ogreqml + tests
+ctest --test-dir build --output-on-failure               # the only automated tests
+./run.sh [--renderer=<frag>] [--ui-scale=…] [--windowing=qt|sdl]
+scripts/verify-installed-package.sh                      # install + external-consumer chain
+```
+
+CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`.
+Dependencies: Qt via `CMAKE_PREFIX_PATH`; Ogre via pkg-config (default
+`/usr/local/ogre/lib/pkgconfig`, recorded at configure time).
+
+Before pushing: `clang-format -i` on changed C++ (repo `.clang-format`; CI
+enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
+
+## Repo map
+
+| Path | Role |
+|---|---|
+| `ogreqml/include/` | public API (the layering + backend contract are documented there) |
+| `ogreqml/src/` | internals; `*Backend.*` are the driver-specific layer |
+| `main.cpp`, `HeavyScene.*`, `overlay.qml`, `*Controls.*`, `FpsCounters.*` | demo app (measurement toggles live here) |
+| `tests/` | headless Qt Test suites (`ctest`) |
+| `examples/consumer/` | minimal external consumer of the installed package |
+| `docs/ARCHITECTURE.md` | pipeline, layers, seam, future Windows/macOS platforms |
+| `docs/CONTRIBUTING.md` | env setup, CI layout, conventions |
+| `PLAN.md` | steps + measured-fact log; §14 bug hunt, §15 ports, §16 input ownership |
+| `CI_PLAN.md`, `.github/workflows/` | CI design and pipeline (`ci-gate` is the required check) |
+
+## Gotchas that cost hours if unknown
+
+- `attachSceneManager(smgr)` is required for every scene manager that should
+  draw the overlay; Bites' own OverlaySystem sits on an internal dummy scene.
+- End apps with `shutdownOverlay()` → `shutdown()`, never `closeApp()`:
+  `closeApp()` saves ogre.cfg and makes a one-off `--renderer=` permanent.
+- The QML context never shares with Ogre's; the two stacks meet only via the
+  CPU readback (`readbackInto()`, premultiplied A8R8G8B8). The split pump uses
+  two QTimers but one thread — keep it that way unless a redesign says otherwise.
+- X11-specific code is exactly one file (`XcbSyncAck.*`, `_NET_WM_SYNC_REQUEST`).
+- Docs-only PRs: CI stays in the fast lane (build matrix skipped) but the
+  Sonar gate still runs and must pass.
+- SDL host quirks: SIGINT swallowed, window close ignored by Bites; stop with
+  SIGTERM. Qt host: stop by closing the window.
