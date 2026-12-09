@@ -262,15 +262,24 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
         return mTarget;
     }
 
+    // Tracking only changes for an image this backend has not seen yet. resizeDirect()'s
+    // rollback path re-describes the *old* image after a failed handover may have left it
+    // in COLOR_ATTACHMENT_OPTIMAL; resetting the record to Ogre's sampled layout there
+    // would make the next barrier name a layout the image is not in, and no queue wait
+    // repairs that - only a transition does.
+    const bool freshImage = (img != mImage);
+    if (freshImage)
+    {
+        // A fresh image is where Ogre keeps a sampled texture - measured with
+        // VulkanTextureGpu::getCurrentLayout() right here: SHADER_READ_ONLY_OPTIMAL, both
+        // at creation and on every frame after. So the half that is due first is the one
+        // that makes it drawable for the scene graph.
+        mImageLayout = ImageLayout::ShaderReadOnly;
+        mHandoverIsFirst = true;
+    }
     mImage = img;
     mWidth = w;
     mHeight = h;
-
-    // A fresh image starts where Ogre keeps a sampled texture - measured with
-    // VulkanTextureGpu::getCurrentLayout() right here: SHADER_READ_ONLY_OPTIMAL, both at
-    // creation and on every frame after. So the half that is due first is the one that
-    // makes it drawable for the scene graph.
-    mImageLayout = ImageLayout::ShaderReadOnly;
 
     // COLOR_ATTACHMENT_OPTIMAL is both what we tell the scene graph the image is in and
     // the layout its render pass leaves it in; finalizeDirectFrame() then moves it to the
@@ -282,31 +291,67 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     return mTarget;
 }
 
-void VulkanDirectBackend::prepareDirectFrame()
+bool VulkanDirectBackend::prepareDirectFrame()
 {
-    if (!mImage || mImageLayout != ImageLayout::ShaderReadOnly)
-        return; // no shared image, or the scene graph's layout is already current
+    if (!mImage)
+    {
+        qWarning() << "VulkanDirectBackend: no shared image to hand to the scene graph";
+        return false;
+    }
+    if (mImageLayout == ImageLayout::ColorAttachment)
+        return true; // already where the scene graph expects it
 
     // The scene graph was handed the image as COLOR_ATTACHMENT_OPTIMAL and emits its own
     // barrier with that as oldLayout, so the image has to be back there before Qt renders
     // - otherwise its barrier names a layout the image is not in.
-    if (submitLayoutBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                            VK_ACCESS_SHADER_READ_BIT, // Ogre sampled the previous frame here
-                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
-        mImageLayout = ImageLayout::ColorAttachment;
+    //
+    // The first handover of a fresh image starts from UNDEFINED instead of the sampled
+    // layout, because "fresh" is not something this side can verify: Ogre records the new
+    // texture's initialization transition and updates its own record at *record* time
+    // (OgreVulkanTextureGpu.cpp:260-272 on 14.5.2 - the component reads the plugin's
+    // headers only and has no way to submit that command buffer), so the transition may
+    // still be unsubmitted when the scene graph's first frame comes around. UNDEFINED
+    // makes the barrier legal in either case, and the contents it discards are those of a
+    // texture nobody has drawn into yet. What it cannot fix is the content ordering: if
+    // Ogre's initialization does land after the first frame here, that frame's contents
+    // can be discarded (one frame, the next one redraws) - but the layout state this side
+    // tracks stays right, and so do the barriers built from it.
+    const VkImageLayout from = mHandoverIsFirst ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    // Nothing of ours ran before a fresh image's first barrier, so there is no prior
+    // access to make visible; afterwards the previous frame's sampled read is.
+    const VkAccessFlags srcAccess = mHandoverIsFirst ? VK_ACCESS_NONE : VK_ACCESS_SHADER_READ_BIT;
+    const VkPipelineStageFlags srcStage =
+        mHandoverIsFirst ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+
+    if (!submitLayoutBarrier(from, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, srcAccess,
+                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, srcStage,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
+        return false;
+
+    mImageLayout = ImageLayout::ColorAttachment;
+    mHandoverIsFirst = false;
+    return true;
 }
 
-void VulkanDirectBackend::finalizeDirectFrame()
+bool VulkanDirectBackend::finalizeDirectFrame()
 {
-    if (!mImage || mImageLayout != ImageLayout::ColorAttachment)
-        return; // no shared image, or the scene graph never drew into it
+    if (!mImage)
+        return false; // no shared image: nothing was handed over
+    if (mImageLayout == ImageLayout::ShaderReadOnly)
+        return true; // the scene graph never drew into it this frame
 
-    if (submitLayoutBarrier(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    // A failure leaves the record at ColorAttachment - which is where the image really is,
+    // since the scene graph's render pass put it there. The next frame therefore skips the
+    // prepare (the layout is already the scene graph's) and retries this transition, so the
+    // retry starts from the state the image is actually in.
+    const bool handedOver =
+        submitLayoutBarrier(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                             /* dst: Ogre's sampler must see the frame's writes */ VK_ACCESS_SHADER_READ_BIT,
-                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT))
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    if (handedOver)
         mImageLayout = ImageLayout::ShaderReadOnly;
+    return handedOver;
 }
 
 bool VulkanDirectBackend::submitLayoutBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess,

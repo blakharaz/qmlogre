@@ -371,8 +371,17 @@ bool QmlRenderTarget::render()
     // Both halves of the layout handover bracket the scene graph's frame: the image is
     // in the render target's layout while Qt may use it and in Ogre's sampled layout
     // while Ogre may read it (see OverlayBackend::prepareDirectFrame).
-    if (mBackend && mBackend->isDirect())
-        mBackend->prepareDirectFrame();
+    const bool direct = mBackend->isDirect();
+    if (direct && !mBackend->prepareDirectFrame())
+    {
+        // The shared image is not in the layout the render target was described as, so
+        // letting the scene graph draw into it would make this side's and Qt's layout
+        // barriers both start from a wrong assumption. Drop the frame instead.
+        qWarning() << "QmlRenderTarget: the shared image could not be made drawable;"
+                      " overlay frame skipped";
+        mBackend->doneCurrent();
+        return false;
+    }
 
     mRenderControl->beginFrame();
     mRenderControl->polishItems();
@@ -384,9 +393,16 @@ bool QmlRenderTarget::render()
     // The scene graph's render pass leaves the shared image in a drawable layout;
     // Ogre's sampler binds it as a shader read-only texture. The handover is a barrier
     // on the queue both sides submit to, so it cannot run before Qt's draws nor after
-    // Ogre's.
-    if (mBackend && mBackend->isDirect())
-        mBackend->finalizeDirectFrame();
+    // Ogre's. A failed handover means Ogre would sample the frame in the wrong layout,
+    // so it is reported instead of counted.
+    if (!direct)
+        return true;
+
+    if (!mBackend->finalizeDirectFrame())
+    {
+        qWarning() << "QmlRenderTarget: the shared image was not handed to Ogre's sampler";
+        return false;
+    }
     return true;
 }
 
@@ -544,7 +560,18 @@ void QmlRenderTarget::resizeDirect(int w, int h)
     // One frame through the new target so the scene graph releases its reference to
     // the old one, then drain the queue: the old image may not be freed while the
     // scene graph is still drawing into it.
-    render();
+    //
+    // That frame is the first one into a fresh image, and it is the one place the two
+    // sides cannot be ordered: Ogre records the new texture's initialization transition
+    // without submitting it (OgreVulkanTextureGpu.cpp:260-272 on 14.5.2) and this
+    // component cannot submit Ogre's command buffer - it reads the plugin's headers only,
+    // and driving the scene from here would invert the layering. The backend's first
+    // handover of an image therefore starts from VK_IMAGE_LAYOUT_UNDEFINED, which is legal
+    // whatever Ogre has recorded, and a later initialization transition can only discard
+    // this frame's contents - not corrupt the layout. The next frame (~one pump tick later,
+    // after a scene frame) redraws them.
+    if (!render())
+        qWarning() << "QmlRenderTarget: the first frame on the resized overlay texture was not handed over";
     mBackend->waitForPendingFrames();
 
     if (Ogre::TextureManager::getSingletonPtr() && !oldName.empty())

@@ -99,8 +99,8 @@ public:
         return mInst.get();
     }
     QQuickRenderTarget renderTargetForOgreTexture(Ogre::Texture* tex, int w, int h) override;
-    void prepareDirectFrame() override;
-    void finalizeDirectFrame() override;
+    bool prepareDirectFrame() override;
+    bool finalizeDirectFrame() override;
     void waitForPendingFrames() override;
 
 private:
@@ -150,6 +150,10 @@ private:
     /// renderTargetForOgreTexture() and after a failed one).
     VkImage mImage = VK_NULL_HANDLE;
     ImageLayout mImageLayout = ImageLayout::ShaderReadOnly;
+    /// True until this image has been handed over once. The first transition of a
+    /// freshly created image starts from VK_IMAGE_LAYOUT_UNDEFINED instead (see
+    /// prepareDirectFrame), so it is legal whatever Ogre has already recorded for it.
+    bool mHandoverIsFirst = true;
     int mWidth = 0;
     int mHeight = 0;
 
