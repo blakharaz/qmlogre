@@ -163,9 +163,8 @@ cmake --install build --prefix /your/prefix        # library, headers, OgreQmlCo
 archive (SONAME + SOVERSION set, no visibility macros, so both forms export the same symbols);
 the package config and the consumer code are unchanged.
 
-SOVERSION is 1: the installed ABI changed after 0 (`readbackInto()` now returns `bool`, and
-public header data layouts changed), so the loader refuses a stale consumer or an old virtual
-override. A swap still needs a rebuild: an entry point that gains a defaulted argument (e.g.
+SOVERSION is 1: the installed ABI changed after 0 (public virtual signatures and header
+data layouts changed), so the loader refuses a stale consumer or an old virtual override. A swap still needs a rebuild: an entry point that gains a defaulted argument (e.g.
 `flipV` on `QmlOverlayPanel::show()`/`resize()`) is a different mangled symbol, so an
 already-linked binary has to be rebuilt against the library it runs with.
 
