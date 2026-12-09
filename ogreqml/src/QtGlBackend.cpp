@@ -353,17 +353,18 @@ void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
         return;
     }
 
-    // The fused write is four bytes per pixel - the precondition of the
-    // readbackInto() contract (OverlayBackend.h). Nothing has been written at
-    // this point, so unlocking here publishes the buffer's existing content:
-    // the overlay keeps its last good frame instead of an overrun.
-    const size_t dstElemBytes = Ogre::PixelUtil::getNumElemBytes(dst.format);
-    if (dstElemBytes != 4)
+    // The fused write produces a premultiplied A8R8G8B8 layout, not merely 32
+    // bits per pixel: another four-byte format would pass a size check and still
+    // composite with swapped channels or a misread alpha, so the contract's
+    // format is checked rather than its width. Nothing has been written at this
+    // point, so unlocking here publishes the buffer's existing content: the
+    // overlay keeps its last good frame instead of an overrun.
+    if (dst.format != Ogre::PF_A8R8G8B8)
     {
         if (static bool warned = false; !warned)
         {
-            qWarning() << "QtGlBackend: the overlay texture must use a 32-bit pixel format,"
-                          " the fused readback needs 4 bytes per pixel";
+            qWarning() << "QtGlBackend: the overlay texture must use PF_A8R8G8B8 -"
+                          " the fused readback writes exactly that layout";
             warned = true;
         }
         buf.unlock();
@@ -372,7 +373,7 @@ void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
 
     // PixelBox::rowPitch counts PIXELS in Ogre 14 (measured: a 1920-wide locked
     // region reports 1920, not 7680), so byte addressing needs the format size.
-    const size_t dstRowBytes = dst.rowPitch * dstElemBytes;
+    const size_t dstRowBytes = dst.rowPitch * Ogre::PixelUtil::getNumElemBytes(dst.format);
     // A failed read (only the ES tier can detect one) leaves some rows new and
     // some old. HardwarePixelBuffer offers no way to cancel the publish, so this
     // frame goes out mixed - which is exactly what readFboRectEs()'s warn-once

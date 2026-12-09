@@ -86,10 +86,13 @@ public:
     /// region (the texture may be a larger grow-only allocation). What lands is
     /// premultiplied A8R8G8B8 - the upload convention of the whole seam, matching
     /// the panel material's ONE/ONE_MINUS_SRC_ALPHA blend. **Precondition:** `buf`
-    /// has to be a 32-bits-per-pixel buffer (the component allocates
-    /// PF_A8R8G8B8); a fused backend writes four bytes per pixel and addresses
-    /// rows by the locked region's pitch, so it may reject a narrower format
-    /// outright rather than write past it. The backend owns the Ogre-context
+    /// is a `PF_A8R8G8B8` buffer (the format the component allocates). The fused
+    /// write produces exactly that layout, so a fused backend rejects any other
+    /// format outright - another four-byte format would pass a size check and
+    /// still composite with swapped channels or a misread alpha. The portable
+    /// default instead goes through `blitFromMemory()`, which uploads through
+    /// Ogre's own buffer path and converts when the source format is not one the
+    /// render system accepts for an upload. The backend owns the Ogre-context
     /// handover around the write, since it alone knows where the pixels may go
     /// without an intermediate copy. The default keeps the portable baseline for
     /// backends without a fused path: `readback()` (converting to premultiplied
