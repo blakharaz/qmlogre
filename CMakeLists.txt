@@ -103,6 +103,16 @@ target_link_libraries(ogreqml PUBLIC
     Qt6::OpenGL
 )
 
+# C++20 is also a *usage* requirement: the public headers use C++20 library features
+# (std::map::contains in QmlOverlayApplication.h - every alternative there trips
+# Sonar's S6171). PUBLIC is cheap for consumers - contains predates GCC 13/Clang 15
+# by years, it only needs the -std=c++20 flag; the newer-toolchain part (std::format)
+# stays confined to the library build. The top-level CMAKE_CXX_STANDARD covers the
+# demo; this carries the requirement on the target, so both source builds and the
+# installed package (CMake exports PUBLIC features) fail configure-time, not inside
+# a template, on a pre-c++20 consumer.
+target_compile_features(ogreqml PUBLIC cxx_std_20)
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(ogreqml PRIVATE -Wall -Wextra)
 endif()
