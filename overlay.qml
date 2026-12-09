@@ -32,6 +32,11 @@ Rectangle {
         property int appFps: 0
         property int overlayFps: 0
     }
+    QtObject {
+        id: inertLoop
+        property bool fastTick: false
+        property bool slowUi: false
+    }
     readonly property var scene:
         typeof sceneControls === "object" && sceneControls !== null ? sceneControls : inertScene
 
@@ -39,6 +44,11 @@ Rectangle {
     // overlay frames per measured second, independent of the pose bridge.
     readonly property var fps:
         typeof fpsControls === "object" && fpsControls !== null ? fpsControls : inertFps
+
+    // The loop-rate toggles (LoopControls in C++): render-loop tick and the
+    // overlay pump interval, whose effects the FPS counters show.
+    readonly property var loop:
+        typeof loopControls === "object" && loopControls !== null ? loopControls : inertLoop
 
     readonly property var config:
         (typeof overlayConfig === "object" && overlayConfig !== null) ? overlayConfig : ({})
@@ -145,6 +155,29 @@ Rectangle {
                     loops: Animation.Infinite
                     running: root.scene.animate
                 }
+            }
+
+            Button {
+                // 8 ms tick instead of 16: the 60 was only ever the timer. With
+                // the fast rate the ceiling becomes the GPU/readback path.
+                text: root.loop.fastTick ? "Tick 60" : "Tick 120"
+                objectName: "fastTickButton"
+                checkable: true
+                checked: root.loop.fastTick
+                onToggled: root.loop.fastTick = checked
+                font.pixelSize: 14 * root.uiScale
+            }
+
+            Button {
+                // The overlay pump on its own ~30 fps timer: the UI keeps
+                // animating, but its render+readback cost comes off the scene's
+                // frames. Watch the two counters separate.
+                text: root.loop.slowUi ? "UI full" : "UI 30"
+                objectName: "slowUiButton"
+                checkable: true
+                checked: root.loop.slowUi
+                onToggled: root.loop.slowUi = checked
+                font.pixelSize: 14 * root.uiScale
             }
         }
     }

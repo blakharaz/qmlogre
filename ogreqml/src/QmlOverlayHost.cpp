@@ -161,7 +161,8 @@ void QmlOverlayHost::renderFrame(Ogre::Root* root)
     }
 }
 
-void QmlOverlayHost::startRenderLoop(Ogre::Root* root, std::function<void()> pollHostEvents, int intervalMs)
+void QmlOverlayHost::startRenderLoop(Ogre::Root* root, std::function<void()> pollHostEvents,
+                                     std::optional<int> intervalMs)
 {
     if (mSceneManagers.empty())
     {
@@ -181,8 +182,24 @@ void QmlOverlayHost::startRenderLoop(Ogre::Root* root, std::function<void()> pol
                                                 mPollHostEvents();
                                             renderFrame(root);
                                         });
-    mTimer.start(intervalMs);
+    mTimer.start(intervalMs.value_or(mPinnedIntervalMs.value_or(16)));
     applyPumpTimer();
+}
+
+void QmlOverlayHost::setRenderLoopInterval(int intervalMs)
+{
+    if (intervalMs <= 0)
+    {
+        // No pin: a running timer keeps its current rate (a zero-delay re-arm
+        // would spin), and the next start uses its own explicit interval or 16.
+        mPinnedIntervalMs.reset();
+        return;
+    }
+    mPinnedIntervalMs = intervalMs;
+    // Re-arm a running loop; a not-yet-started one picks the pin up in
+    // startRenderLoop() instead.
+    if (mTimer.isActive())
+        mTimer.start(intervalMs);
 }
 
 void QmlOverlayHost::stopRenderLoop()
