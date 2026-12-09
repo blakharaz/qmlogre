@@ -46,9 +46,12 @@ private:
     /// Builds the stress scene on first use; idempotent. Returns false (without
     /// creating anything) when the mesh prerequisite cannot be met.
     bool build();
-    void buildGrid();
-    void buildFloor();
-    void buildLights();
+    void buildGrid(Ogre::SceneNode* root);
+    void buildFloor(Ogre::SceneNode* root);
+    void buildLights(Ogre::SceneNode* root);
+    /// Removes a build that threw before it was published, so a later enable
+    /// starts clean instead of treating half a scene as complete.
+    void discardBuild(Ogre::SceneNode* root);
 
     Ogre::SceneManager* mSmgr = nullptr;
     Ogre::SceneNode* mRoot = nullptr; ///< grid pivot, not the world origin

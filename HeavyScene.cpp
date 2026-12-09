@@ -124,26 +124,68 @@ bool HeavyScene::build()
     {
         Ogre::MeshManager::getSingleton().load("sphere.mesh", Ogre::RGN_DEFAULT);
     }
+    catch (const Ogre::Exception&)
+    {
+        // A failed load leaves a registered mesh resource behind, and a file
+        // restored after startup is not in that resource's state. Drop the
+        // failed entry so the retry re-reads the registered models location;
+        // Ogre 14 has no public refreshResourceIndex() to call here.
+        // Refresh once for the retry; the successful path never pays for it.
+        try
+        {
+            Ogre::MeshManager::getSingleton().remove("sphere.mesh");
+            Ogre::MeshManager::getSingleton().load("sphere.mesh", Ogre::RGN_DEFAULT);
+        }
+        catch (const Ogre::Exception& e)
+        {
+            qWarning() << "Heavy scene: cannot load sphere.mesh -" << e.getDescription().c_str();
+            return false;
+        }
+    }
+
+    // Build into a local root and publish only after every part succeeded. An
+    // exception while allocating the floor buffers must not leave visible
+    // objects in the live scene with mRoot claiming a complete build.
+    Ogre::SceneNode* root = nullptr;
+    try
+    {
+        root = mSmgr->getRootSceneNode()->createChildSceneNode("stressRoot");
+        root->setPosition(Ogre::Vector3(0.0f, 0.0f, -kDepth));
+
+        buildGrid(root);
+        buildFloor(root);
+        buildLights(root);
+
+        Ogre::LogManager::getSingleton().logMessage(std::format(
+            "Heavy scene: {} entities, {} triangles (plus floor)", kGrid * kGrid,
+            static_cast<long long>(kGrid) * kGrid * trianglesOf(mSmgr->getEntity("stressEnt0")->getMesh())));
+    }
     catch (const Ogre::Exception& e)
     {
-        qWarning() << "Heavy scene: cannot load sphere.mesh -" << e.getDescription().c_str();
+        qWarning() << "Heavy scene: build failed -" << e.getDescription().c_str();
+        discardBuild(root);
         return false;
     }
 
-    mRoot = mSmgr->getRootSceneNode()->createChildSceneNode("stressRoot");
-    mRoot->setPosition(Ogre::Vector3(0.0f, 0.0f, -kDepth));
-
-    buildGrid();
-    buildFloor();
-    buildLights();
-
-    Ogre::LogManager::getSingleton().logMessage(
-        std::format("Heavy scene: {} entities, {} triangles (plus floor)", kGrid * kGrid,
-                    static_cast<long long>(kGrid) * kGrid * trianglesOf(mSmgr->getEntity("stressEnt0")->getMesh())));
+    mRoot = root;
     return true;
 }
 
-void HeavyScene::buildGrid()
+void HeavyScene::discardBuild(Ogre::SceneNode* root)
+{
+    if (!root)
+        return;
+
+    // destroyAllChildrenAndObjects() also destroys the entities and lights
+    // attached to those nodes, not just the nodes themselves.
+    root->destroyAllChildrenAndObjects();
+    mSmgr->destroySceneNode(root);
+    for (int i = 0; i < kVariants; ++i)
+        Ogre::MaterialManager::getSingleton().remove(std::format("OgreQmlStress{}", i));
+    Ogre::MeshManager::getSingleton().remove("OgreQmlStressGround");
+}
+
+void HeavyScene::buildGrid(Ogre::SceneNode* root)
 {
     // Materials are generated in code: the app parses exactly one media script,
     // and this scene must not depend on sample media. sphere.mesh itself uses
@@ -170,7 +212,7 @@ void HeavyScene::buildGrid()
         for (int gz = 0; gz < kGrid; ++gz)
         {
             const int index = gx * kGrid + gz;
-            Ogre::SceneNode* node = mRoot->createChildSceneNode(std::format("stressNode{}", index));
+            Ogre::SceneNode* node = root->createChildSceneNode(std::format("stressNode{}", index));
             node->setPosition(Ogre::Vector3(static_cast<Ogre::Real>(gx - half) * kSpacing, -60.0f,
                                             static_cast<Ogre::Real>(gz - half) * kSpacing));
             node->scale(Ogre::Vector3(kScale, kScale, kScale));
@@ -183,13 +225,13 @@ void HeavyScene::buildGrid()
     }
 }
 
-void HeavyScene::buildFloor()
+void HeavyScene::buildFloor(Ogre::SceneNode* root)
 {
     // A floor to sit the grid on, part of the same stress root.
     const Ogre::MeshPtr ground = Ogre::MeshManager::getSingleton().createPlane(
         "OgreQmlStressGround", Ogre::RGN_DEFAULT, Ogre::Plane(Ogre::Vector3::UNIT_Y, -60.0f), 1600.0f, 1600.0f, 48, 48,
         true, 1, 8.0f, 8.0f, Ogre::Vector3::UNIT_Z);
-    Ogre::SceneNode* node = mRoot->createChildSceneNode("stressGroundNode");
+    Ogre::SceneNode* node = root->createChildSceneNode("stressGroundNode");
     Ogre::Entity* e = mSmgr->createEntity("stressGround", ground);
     for (Ogre::SubEntity* sub : e->getSubEntities())
         sub->setMaterialName(std::format("OgreQmlStress{}", kVariants - 1));
@@ -199,7 +241,7 @@ void HeavyScene::buildFloor()
     node->attachObject(e);
 }
 
-void HeavyScene::buildLights()
+void HeavyScene::buildLights(Ogre::SceneNode* root)
 {
     // Extra point lights scale the fragment cost in both the fixed pipeline
     // (legacy GL) and generated RTSS programs (GL3+/Vulkan). They are children
@@ -212,7 +254,7 @@ void HeavyScene::buildLights()
     };
     for (int i = 0; i < 4; ++i)
     {
-        Ogre::SceneNode* node = mRoot->createChildSceneNode(std::format("stressLightNode{}", i));
+        Ogre::SceneNode* node = root->createChildSceneNode(std::format("stressLightNode{}", i));
         node->setPosition(offsets[i]);
         Ogre::Light* light = mSmgr->createLight(std::format("stressLight{}", i));
         light->setType(Ogre::Light::LT_POINT);
