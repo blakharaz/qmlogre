@@ -194,6 +194,13 @@ uses EGL. Consequences observed:
       forwarder-side `markDirty()` fallback was not needed.
 - [ ] (Stretch, ask first) replace readback with direct texture sharing / rendering into an
       Ogre-owned texture. Not part of the first pass because it is an architectural change.
+- [x] Sampler rule when the texture object changes (issue #32, groundwork for the direct
+      path, which recreates the texture per size): rebinding via `setTexture` + `mat->reload()`
+      on the *unchanged* material keeps sampling the old object on Vulkan (measured), and
+      rebuilding the techniques in place drops the RTSS program (shader-only render systems
+      abort with "no Vertex Shader"). The rule now: fresh material under a fresh name, switch
+      the panel, remove the superseded one. `mapQmlPanelTexture` returns the live material
+      name so both panel wrappers remove the right name at teardown.
 
 ### 7b. QML controls are functional (done, ahead of 6/7 at the user's request)
 - [x] New `SceneControls.{h,cpp}`: a `QObject` that owns the head pose
