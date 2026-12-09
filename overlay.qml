@@ -36,6 +36,8 @@ Rectangle {
         id: inertLoop
         property bool fastTick: false
         property bool slowUi: false
+    }
+    QtObject {
         id: inertHeavy
         property bool enabled: false
     }

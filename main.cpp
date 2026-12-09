@@ -6,8 +6,8 @@
 #include <memory>
 
 #include "FpsCounters.h"
-#include "LoopControls.h"
 #include "HeavyScene.h"
+#include "LoopControls.h"
 #include "OgreApp.h"
 #include "QmlOverlayApplication.h"
 #include "SceneControls.h"
@@ -66,6 +66,8 @@ public:
     LoopControls* loopControls()
     {
         return mLoop.get();
+    }
+
     /// The stress-scene toggle, also a QML context property ("heavyScene").
     HeavyScene* heavyScene()
     {

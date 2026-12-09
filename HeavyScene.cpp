@@ -151,6 +151,28 @@ bool HeavyScene::build()
     if (!mSmgr)
         return false;
 
+    // A rollback whose cleanup threw can leave the previous half-build under
+    // exactly the names this build is about to create (root node, generated
+    // materials, ground mesh). Finish that cleanup here: Ogre registers
+    // resources by name, so without this a retry would fail on the duplicate
+    // registrations forever. discardBuild() is idempotent - it skips whatever
+    // an earlier interrupted pass already removed.
+    try
+    {
+        if (mSmgr->hasSceneNode("stressRoot"))
+            discardBuild(mSmgr->getSceneNode("stressRoot"));
+    }
+    catch (const Ogre::Exception& e)
+    {
+        qWarning() << "Heavy scene: cannot clear the previous half-build -" << e.what();
+        return false;
+    }
+    catch (const std::bad_alloc& e)
+    {
+        qWarning() << "Heavy scene: cannot clear the previous half-build -" << e.what();
+        return false;
+    }
+
     // The only external prerequisite, loaded BEFORE any state changes. A
     // missing sphere.mesh otherwise leaves a half-built root behind and a flag
     // claiming the benchmark is up, with an off/on cycle treating it as done.
@@ -226,9 +248,18 @@ void HeavyScene::discardBuild(Ogre::SceneNode* root)
     // attached to those nodes, not just the nodes themselves.
     root->destroyAllChildrenAndObjects();
     mSmgr->destroySceneNode(root);
+    // Remove each generated resource only if it is still registered: an
+    // interrupted cleanup (an allocation failure part-way through) leaves an
+    // incomplete set, and the next rollback or the build() preflight has to
+    // finish the job rather than fail on the pieces already gone.
     for (int i = 0; i < kVariants; ++i)
-        Ogre::MaterialManager::getSingleton().remove(std::format("OgreQmlStress{}", i));
-    Ogre::MeshManager::getSingleton().remove("OgreQmlStressGround");
+    {
+        const Ogre::String name = std::format("OgreQmlStress{}", i);
+        if (Ogre::MaterialManager::getSingleton().getByName(name, Ogre::RGN_DEFAULT))
+            Ogre::MaterialManager::getSingleton().remove(name);
+    }
+    if (Ogre::MeshManager::getSingleton().getByName("OgreQmlStressGround", Ogre::RGN_DEFAULT))
+        Ogre::MeshManager::getSingleton().remove("OgreQmlStressGround");
 }
 
 void HeavyScene::rollbackFailure(const std::exception& e)
@@ -238,6 +269,8 @@ void HeavyScene::rollbackFailure(const std::exception& e)
     // touching the partial build, so even a cleanup that throws (material or
     // mesh lookups allocate) cannot escape the frame callback with a half-reset
     // scene: the HUD is back on Light Scene and a later toggle retries cleanly.
+    // A cleanup that dies part-way leaves the pieces registered, but the next
+    // build() preflight finishes the removal before rebuilding (see there).
     mSmgr->setShadowTechnique(Ogre::SHADOWTYPE_NONE);
     qWarning() << "Heavy scene: toggle failed -" << e.what();
     Ogre::SceneNode* root = mRoot;
