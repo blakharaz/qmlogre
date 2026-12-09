@@ -334,6 +334,24 @@ void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     if (!readFormatUsable())
         return;
 
+    // Reject an incompatible destination BEFORE locking. On Vulkan a write-only
+    // lock does not copy the existing texture into the staging area, and unlock()
+    // copies that unwritten staging back - so locking first would destroy the
+    // last good frame instead of preserving it. The fused write also produces a
+    // specific premultiplied A8R8G8B8 layout, not merely 32 bits per pixel:
+    // another four-byte format would pass a size check and still composite with
+    // swapped channels or a misread alpha.
+    if (buf.getFormat() != Ogre::PF_A8R8G8B8)
+    {
+        if (static bool warned = false; !warned)
+        {
+            qWarning() << "QtGlBackend: the overlay texture must use PF_A8R8G8B8 -"
+                          " the fused readback writes exactly that layout";
+            warned = true;
+        }
+        return;
+    }
+
     // Fused single copy (PLAN.md §7c candidate 2, issue #19): glReadPixels writes
     // directly into the locked texture buffer, so neither mPixelBuf nor
     // blitFromMemory's staging copy ever sees the frame. lock(WRITE_ONLY) is
@@ -349,24 +367,6 @@ void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     if (!dst.data)
     {
         qWarning() << "QtGlBackend: could not lock the overlay texture buffer";
-        buf.unlock();
-        return;
-    }
-
-    // The fused write produces a premultiplied A8R8G8B8 layout, not merely 32
-    // bits per pixel: another four-byte format would pass a size check and still
-    // composite with swapped channels or a misread alpha, so the contract's
-    // format is checked rather than its width. Nothing has been written at this
-    // point, so unlocking here publishes the buffer's existing content: the
-    // overlay keeps its last good frame instead of an overrun.
-    if (dst.format != Ogre::PF_A8R8G8B8)
-    {
-        if (static bool warned = false; !warned)
-        {
-            qWarning() << "QtGlBackend: the overlay texture must use PF_A8R8G8B8 -"
-                          " the fused readback writes exactly that layout";
-            warned = true;
-        }
         buf.unlock();
         return;
     }
