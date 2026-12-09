@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <ranges>
 #include <utility>
 
 namespace
@@ -61,8 +62,8 @@ void LoopControls::cyclePumpInterval()
 {
     // Find the current step from the shared state, not from a private counter
     // that could disagree with the button after an onToggled() from QML.
-    auto it = std::find(kPumpIntervals.begin(), kPumpIntervals.end(), mPumpIntervalMs);
+    const auto it = std::ranges::find(kPumpIntervals, mPumpIntervalMs);
     const size_t next =
-        (it == kPumpIntervals.end()) ? 0 : (size_t(it - kPumpIntervals.begin()) + 1) % kPumpIntervals.size();
+        it == kPumpIntervals.end() ? 0 : (size_t(it - kPumpIntervals.begin()) + 1) % kPumpIntervals.size();
     setPumpInterval(kPumpIntervals[next]);
 }
