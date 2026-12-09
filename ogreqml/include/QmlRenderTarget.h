@@ -44,6 +44,15 @@ public:
     /// for a new frame (see mDirty). Cheap to call every timer tick.
     void renderIfDirty();
 
+    /// Overlay frames actually produced (scene-graph render plus upload or
+    /// direct handover). Never resets; callers derive rates from deltas. Counted
+    /// per pumped frame, so a separate overlay pump interval (see
+    /// QmlOverlayHost::setOverlayPumpInterval) shows up here as its own rate.
+    unsigned long long overlayFrames() const
+    {
+        return mOverlayFrames;
+    }
+
     void resize(int w, int h);
 
     /// How the QML UI scales with the window: "none" (fixed pixel design),
@@ -134,9 +143,12 @@ private:
     void deliverToQuick(QMouseEvent& evt) const;
 
     /// The two halves of a QML frame; only renderIfDirty() calls them, so the
-    /// readback can never run against an FBO that was not just redrawn.
-    void render();
-    void updateOgreTexture();
+    /// readback can never run against an FBO that was not just redrawn. Each
+    /// returns false when its half did not run at all (no resources, or the
+    /// context switch failed); a readback the backend itself rejects is reported
+    /// by the backend.
+    bool render();
+    bool updateOgreTexture();
 
     /// Set by QQuickRenderControl::renderRequested/sceneChanged.
     void markDirty()
@@ -191,6 +203,9 @@ private:
     /// renderIfDirty() clears it; without it we would render + read back +
     /// upload at the timer's rate even when the UI is completely idle.
     bool mDirty = true;
+
+    /// Produced overlay frames, see overlayFrames().
+    unsigned long long mOverlayFrames = 0;
 
     /// "none" | "area" | "width" | "height", see setUiScaleMode().
     QString mUiScaleMode = QStringLiteral("none");

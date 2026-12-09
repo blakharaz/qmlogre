@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QTimer>
 
 #include <Ogre.h>
 
@@ -16,6 +17,10 @@
 /// absolute yaw-then-pitch orientation. That keeps rotation bidirectional:
 /// both sliders and drags go symmetrically to either side of the rest pose,
 /// and spinning past 180 wraps to -180 and carries on in the same direction.
+///
+/// The spin lives here as well, because it drives exactly this state: one
+/// "animate" property moves the head through rotateBy(), which also marks the
+/// overlay dirty every frame - the busy case FpsCounters exists to measure.
 class SceneControls : public QObject
 {
     Q_OBJECT
@@ -23,6 +28,7 @@ class SceneControls : public QObject
     Q_PROPERTY(qreal rotationX READ rotationX WRITE setRotationX NOTIFY rotationChanged)
     Q_PROPERTY(qreal rotationY READ rotationY WRITE setRotationY NOTIFY rotationChanged)
     Q_PROPERTY(bool wireframe READ wireframe WRITE setWireframe NOTIFY wireframeChanged)
+    Q_PROPERTY(bool animate READ animate WRITE setAnimate NOTIFY animateChanged)
 
 public:
     explicit SceneControls(QObject* parent = nullptr);
@@ -44,15 +50,20 @@ public:
     {
         return mWireframe;
     }
+    bool animate() const
+    {
+        return mAnimate;
+    }
 
     void setRotationX(qreal degrees);
     void setRotationY(qreal degrees);
     void setWireframe(bool on);
+    void setAnimate(bool on);
 
     /// Adds an orbit delta in degrees (applied to pitch / yaw respectively).
     Q_INVOKABLE void rotateBy(qreal pitchDegrees, qreal yawDegrees);
 
-    /// Back to the design pose: angles and wireframe.
+    /// Back to the design pose: angles and wireframe; also stops the spin.
     Q_INVOKABLE void resetView();
 
     /// Wraps an angle in degrees to [-180, 180).
@@ -61,6 +72,11 @@ public:
 signals:
     void rotationChanged();
     void wireframeChanged();
+    void animateChanged();
+
+private slots:
+    /// One animation step: spins the head, which marks the overlay dirty.
+    void stepAnimation();
 
 private:
     void applyOrientation();
@@ -72,4 +88,9 @@ private:
     qreal mRotationX = 0.0; ///< pitch, rotation about the X axis
     qreal mRotationY = 0.0; ///< yaw,   rotation about the Y axis
     bool mWireframe = false;
+    bool mAnimate = false;
+
+    /// Drives stepAnimation() while "animate" is on; parented to this object, so
+    /// its lifetime is exactly the bridge's.
+    QTimer mAnimTimer{this};
 };

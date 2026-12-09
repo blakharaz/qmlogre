@@ -24,10 +24,21 @@ Rectangle {
         property real rotationX: 0
         property real rotationY: 0
         property bool wireframe: false
+        property bool animate: false
         function resetView() {}
+    }
+    QtObject {
+        id: inertFps
+        property int appFps: 0
+        property int overlayFps: 0
     }
     readonly property var scene:
         typeof sceneControls === "object" && sceneControls !== null ? sceneControls : inertScene
+
+    // The measurement side (FpsCounters in C++): render-loop frames and actual
+    // overlay frames per measured second, independent of the pose bridge.
+    readonly property var fps:
+        typeof fpsControls === "object" && fpsControls !== null ? fpsControls : inertFps
 
     readonly property var config:
         (typeof overlayConfig === "object" && overlayConfig !== null) ? overlayConfig : ({})
@@ -76,6 +87,15 @@ Rectangle {
             Item { Layout.fillWidth: true }
 
             Button {
+                text: root.scene.animate ? "Stop Spin" : "Spin Head"
+                objectName: "animateButton"
+                checkable: true
+                checked: root.scene.animate
+                onToggled: root.scene.animate = checked
+                font.pixelSize: 14 * root.uiScale
+            }
+
+            Button {
                 text: "Reset View"
                 objectName: "resetButton"
                 highlighted: true
@@ -84,10 +104,47 @@ Rectangle {
             }
 
             Label {
-                text: "FPS: 60"
+                // Real counters from C++: render-loop frames and actual overlay
+                // frames (render + readback + upload) per second. The overlay
+                // number is the one the dirty flag gates, so it drops to ~0
+                // when the UI is idle.
+                text: "App " + root.fps.appFps + "  UI " + root.fps.overlayFps
                 color: "#8f8"
                 font.pixelSize: 14 * root.uiScale
                 Layout.alignment: Qt.AlignVCenter
+            }
+
+            // Turns with the head spin: a scene-graph animation, so while it runs
+            // the overlay (readback and upload included) produces a new frame
+            // every frame. The C++ side knows nothing about it.
+            Rectangle {
+                objectName: "spinIndicator"
+                Layout.preferredWidth: 18 * root.uiScale
+                Layout.preferredHeight: 18 * root.uiScale
+                Layout.alignment: Qt.AlignVCenter
+                visible: root.scene.animate
+                radius: 9 * root.uiScale
+                color: "transparent"
+                border.color: "#e0b040"
+                border.width: 2 * root.uiScale
+
+                Rectangle {
+                    anchors.top: parent.top
+                    anchors.topMargin: 2 * root.uiScale
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 4 * root.uiScale
+                    height: 4 * root.uiScale
+                    radius: 2 * root.uiScale
+                    color: "#e04040"
+                }
+
+                RotationAnimation on rotation {
+                    from: 0
+                    to: 360
+                    duration: 800
+                    loops: Animation.Infinite
+                    running: root.scene.animate
+                }
             }
         }
     }
