@@ -102,6 +102,15 @@ public:
     }
     void setEnabled(bool on);
 
+    /// Where a retry of a failed sphere.mesh load re-indexes media files: the
+    /// app's models directory. Ogre indexes a location when it is registered,
+    /// so without this a file restored after startup stays invisible and the
+    /// retry would need an application restart.
+    void setModelsLocation(const Ogre::String& path)
+    {
+        mModelsLocation = path;
+    }
+
     /// Turns the grid about its own centre after a warmup, so the first frames
     /// spent uploading its buffers do not skew an FPS reading.
     bool frameStarted(const Ogre::FrameEvent& evt) override;
@@ -122,6 +131,12 @@ private:
     /// Last line of defence for a failed toggle: restore light mode first, then
     /// remove the partial build and clear the pending enabled state.
     void rollbackFailure(const std::exception& e);
+    /// Remove the generated materials and the ground mesh, each only while it
+    /// is still registered. discardBuild() ends with this, and the build()
+    /// preflight calls it directly: rollback destroys the root node *before*
+    /// these resources, so leftovers without a node are possible and the next
+    /// pass has to finish the job instead of failing on what is already gone.
+    void removeGeneratedResources();
     /// Applies a pending toggle inside frameStarted(), never from the HUD input
     /// handler: a resize can leave the Qt context current until the render loop
     /// restores Ogre's, so building GPU resources in keyPressed() is unsafe.
@@ -131,7 +146,8 @@ private:
     Ogre::SceneNode* mRoot = nullptr; ///< grid pivot, not the world origin
 
     bool mEnabled = false;
-    bool mApplyPending = false; ///< a toggle is waiting for the next frame
-    int mWarmup = 0;            ///< frames left before the grid starts turning
-    float mPhase = 0.0f;        ///< accumulated turn of the grid, radians
+    bool mApplyPending = false;   ///< a toggle is waiting for the next frame
+    int mWarmup = 0;              ///< frames left before the grid starts turning
+    Ogre::String mModelsLocation; ///< models dir to re-index when retrying a failed mesh load
+    float mPhase = 0.0f;          ///< accumulated turn of the grid, radians
 };

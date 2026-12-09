@@ -161,6 +161,8 @@ bool HeavyScene::build()
     {
         if (mSmgr->hasSceneNode("stressRoot"))
             discardBuild(mSmgr->getSceneNode("stressRoot"));
+        else
+            removeGeneratedResources();
     }
     catch (const Ogre::Exception& e)
     {
@@ -182,13 +184,21 @@ bool HeavyScene::build()
     }
     catch (const Ogre::Exception&)
     {
-        // A failed load leaves a registered mesh resource behind, and a file
-        // restored after startup is not in that resource's state. Drop the
-        // failed entry so the retry re-reads the registered models location;
-        // Ogre 14 has no public refreshResourceIndex() to call here.
-        // Refresh once for the retry; the successful path never pays for it.
+        // A failed load leaves a registered mesh resource behind, and the
+        // models location was indexed when it was registered at startup: a
+        // file restored afterwards is in neither. Re-index the location -
+        // remove + add rescans it, Ogre 14 has no public refreshResourceIndex
+        // - drop the failed entry, and load again, so the retry works without
+        // restarting the application. The successful path never pays for any
+        // of this.
         try
         {
+            if (!mModelsLocation.empty())
+            {
+                auto& rgrm = Ogre::ResourceGroupManager::getSingleton();
+                rgrm.removeResourceLocation(mModelsLocation, Ogre::RGN_DEFAULT);
+                rgrm.addResourceLocation(mModelsLocation, "FileSystem", Ogre::RGN_DEFAULT);
+            }
             Ogre::MeshManager::getSingleton().remove("sphere.mesh");
             Ogre::MeshManager::getSingleton().load("sphere.mesh", Ogre::RGN_DEFAULT);
         }
@@ -248,10 +258,15 @@ void HeavyScene::discardBuild(Ogre::SceneNode* root)
     // attached to those nodes, not just the nodes themselves.
     root->destroyAllChildrenAndObjects();
     mSmgr->destroySceneNode(root);
-    // Remove each generated resource only if it is still registered: an
-    // interrupted cleanup (an allocation failure part-way through) leaves an
-    // incomplete set, and the next rollback or the build() preflight has to
-    // finish the job rather than fail on the pieces already gone.
+    removeGeneratedResources();
+}
+
+void HeavyScene::removeGeneratedResources()
+{
+    // Each generated resource is removed only while it is still registered:
+    // an interrupted cleanup (an allocation failure part-way through) leaves
+    // an incomplete set, and the next rollback or the build() preflight has
+    // to finish the job rather than fail on the pieces already gone.
     for (int i = 0; i < kVariants; ++i)
     {
         const Ogre::String name = std::format("OgreQmlStress{}", i);

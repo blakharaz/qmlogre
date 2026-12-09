@@ -125,6 +125,9 @@ protected:
         // The stress scene is measurement infrastructure too: its own bridge and
         // FrameListener, so SceneControls stays pose-only and the counters read-only.
         mHeavy = std::make_unique<HeavyScene>(mScene.smgr);
+        // Where a retry of a missing sphere.mesh re-indexes media files: the
+        // same models location locateResources() scoped for the scene.
+        mHeavy->setModelsLocation(Base::getDefaultMediaDir() + "/models");
         this->addContextObject(QStringLiteral("heavyScene"), mHeavy.get());
 
         mOrbit = std::make_unique<OrbitInput>();
@@ -316,6 +319,7 @@ template <typename App> int runApp(const AppSettings& settings)
     context.loopControls()->setUiPumpChanger([&context](int intervalMs)
                                              { context.host().setOverlayPumpInterval(intervalMs); });
 
+    context.startRenderLoop();
     context.startRenderLoop();
     QGuiApplication::exec();
 
