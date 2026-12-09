@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cmath>
+#include <exception>
 #include <format>
 #include <string>
 
@@ -104,7 +105,21 @@ bool HeavyScene::frameStarted(const Ogre::FrameEvent& evt)
     if (mApplyPending)
     {
         mApplyPending = false;
-        applyEnabled(mEnabled);
+        try
+        {
+            applyEnabled(mEnabled);
+        }
+        catch (const std::exception& e)
+        {
+            // Nothing in Ogre's frame boundary catches C++ exceptions, so this
+            // is the last line of defence: roll back and let a later toggle
+            // retry instead of leaving a half-built, flagged-on scene.
+            qWarning() << "Heavy scene: toggle failed -" << e.what();
+            discardBuild(mRoot);
+            mRoot = nullptr;
+            mEnabled = false;
+            emit enabledChanged();
+        }
     }
 
     if (!mEnabled || !mRoot)
@@ -140,7 +155,7 @@ bool HeavyScene::build()
     {
         Ogre::MeshManager::getSingleton().load("sphere.mesh", Ogre::RGN_DEFAULT);
     }
-    catch (const Ogre::Exception&)
+    catch (const std::exception&)
     {
         // A failed load leaves a registered mesh resource behind, and a file
         // restored after startup is not in that resource's state. Drop the
@@ -152,9 +167,9 @@ bool HeavyScene::build()
             Ogre::MeshManager::getSingleton().remove("sphere.mesh");
             Ogre::MeshManager::getSingleton().load("sphere.mesh", Ogre::RGN_DEFAULT);
         }
-        catch (const Ogre::Exception& e)
+        catch (const std::exception& e)
         {
-            qWarning() << "Heavy scene: cannot load sphere.mesh -" << e.getDescription().c_str();
+            qWarning() << "Heavy scene: cannot load sphere.mesh -" << e.what();
             return false;
         }
     }
@@ -176,9 +191,9 @@ bool HeavyScene::build()
             "Heavy scene: {} entities, {} triangles (plus floor)", kGrid * kGrid,
             static_cast<long long>(kGrid) * kGrid * trianglesOf(mSmgr->getEntity("stressEnt0")->getMesh())));
     }
-    catch (const Ogre::Exception& e)
+    catch (const std::exception& e)
     {
-        qWarning() << "Heavy scene: build failed -" << e.getDescription().c_str();
+        qWarning() << "Heavy scene: build failed -" << e.what();
         discardBuild(root);
         return false;
     }

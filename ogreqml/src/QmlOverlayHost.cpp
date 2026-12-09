@@ -146,10 +146,13 @@ void QmlOverlayHost::renderFrame(Ogre::Root* root)
         // pump rate the pump timer did it on its own tick instead, and this
         // renderOneFrame() just draws the latest texture.
         mTarget->renderIfDirty();
-        // The Ogre context is not shared with the Qt-side one, so the texture the
-        // frame was just written into has to be touched with Ogre's current.
-        mTarget->activateOgreContext();
     }
+
+    // In either pump mode, Ogre's context must be current at the frame
+    // boundary: a resize can leave the Qt context active after the pump tick,
+    // and frame listeners (including the demo's heavy scene) rely on it.
+    if (mTarget)
+        mTarget->activateOgreContext();
 
     if (!root->renderOneFrame())
     {
