@@ -7,7 +7,8 @@
 
 find_package(Qt6 REQUIRED COMPONENTS Test Gui)
 
-foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_sync_ack test_input_translation)
+foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_sync_ack test_input_translation
+             test_direct_handover)
     add_executable(${name} ${name}.cpp)
     set_target_properties(${name} PROPERTIES AUTOMOC ON)
     # The pure helpers are component-internal headers; tests include them from

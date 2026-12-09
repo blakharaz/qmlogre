@@ -246,6 +246,20 @@ uses EGL. Consequences observed:
       - Rollback (the Minor finding): re-describing an image this backend already tracks
       keeps the recorded layout - resetting it to the sampled layout would make the next
       barrier name a layout the image is not in, and no queue wait repairs that.
+      - That state machine is now a unit-tested seam: `ogreqml/src/DirectHandover.h`
+      (driver-type-free, like the other helper headers) + `tests/test_direct_handover.cpp`,
+      covering the four cases above - fresh image starts with an unknown source layout, a
+      failed prepare retries identically, a failed finalize keeps the reverse step owed and
+      skips the forward one, re-describing the same image keeps the record, a new image
+      resets it. The transitions themselves still cannot be unit tested (no GPU here), so
+      the mapping onto driver values stays measured: probe on `submitLayoutBarrier()` with
+      `--renderer=vulkan --direct`, layout enums (UNDEFINED=0, COLOR_ATTACHMENT=2,
+      SHADER_READ_ONLY=5), access masks and stage masks:
+      `0 -> 2 acc 0->256 stage 1->1024`, then `2 -> 5 acc 256->32 stage 1024->128` and
+      `5 -> 2 acc 32->256 stage 128->1024` alternating. Two driven grows
+      (`QmlOverlayHost::resize()`) restart at `0 -> 2` each time, i.e. the fresh-image half
+      of the machine really runs on resize. Values are byte-identical to the pre-refactor
+      code, which is what made the extraction safe.
       behind `--direct` / `OGREQML_DIRECT=1` + the `OGREQML_VULKAN_DIRECT` build option;
       readback stays the default and the fallback for every other render system. The
       component reads Ogre's handles through the plugin's *headers* only - Ogre ships
