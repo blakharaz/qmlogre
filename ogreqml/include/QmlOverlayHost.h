@@ -118,6 +118,11 @@ public:
     void startRenderLoop(Ogre::Root* root, std::function<void()> pollHostEvents, int intervalMs = 16);
     void stopRenderLoop();
 
+    /// Re-rate the running loop (8 ms targets 120 fps instead of the 16 ms/60).
+    /// Setting it before startRenderLoop() pins that interval over its default,
+    /// so a toggle can be prepared before the loop exists as well.
+    void setRenderLoopInterval(int intervalMs);
+
     /// Decouples the overlay's render rate (the QQuickRenderControl pump and the
     /// texture upload) from the scene loop's. 0 (the default) pumps inside every
     /// renderFrame() - the single shared loop. > 0 pumps on a second timer at
@@ -161,6 +166,9 @@ private:
     QTimer mPumpTimer;
     QMetaObject::Connection mPumpConnection;
     int mOverlayPumpInterval = 0;
+    /// 0 = not pinned; setRenderLoopInterval() stores the requested rate so it
+    /// survives a later startRenderLoop() with its own default.
+    int mIntervalMs = 0;
     std::function<void()> mPollHostEvents;
 
     /// Starts or stops mPumpTimer to match setOverlayPumpInterval() and whether

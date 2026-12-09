@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "FpsCounters.h"
+#include "LoopControls.h"
 #include "OgreApp.h"
 #include "QmlOverlayApplication.h"
 #include "SceneControls.h"
@@ -61,6 +62,12 @@ public:
         return mFps.get();
     }
 
+    /// The loop-rate toggles, also a QML context property ("loopControls").
+    LoopControls* loopControls()
+    {
+        return mLoop.get();
+    }
+
     /// The camera orbit, so the host can unhook it at the end.
     OrbitInput* orbit()
     {
@@ -104,6 +111,11 @@ protected:
         mFps = std::make_unique<FpsCounters>();
         this->addContextObject(QStringLiteral("fpsControls"), mFps.get());
 
+        // Loop rates are the third measurement bridge: the component owns both
+        // timers, this only forwards the two user-facing rates.
+        mLoop = std::make_unique<LoopControls>();
+        this->addContextObject(QStringLiteral("loopControls"), mLoop.get());
+
         mOrbit = std::make_unique<OrbitInput>();
         // Drag and sliders drive the same angles, so the orbit writes through the
         // same bridge QML uses.
@@ -131,6 +143,7 @@ private:
     Scene mScene;
     std::unique_ptr<SceneControls> mControls;
     std::unique_ptr<FpsCounters> mFps;
+    std::unique_ptr<LoopControls> mLoop;
     std::unique_ptr<OrbitInput> mOrbit;
     std::unique_ptr<PumpToggleInput> mPumpToggle;
 };
@@ -274,6 +287,22 @@ template <typename App> int runApp(const AppSettings& settings)
     // The overlay's frame counter feeds the hud's UI number; the render-loop
     // number the same object counts through its FrameListener.
     context.fpsCounters()->setOverlayTarget(context.overlay());
+
+    // Tick 120 re-rates the component's shared loop (8 ms). A 60 Hz display
+    // would cap it at 60, so the fast rate also drops VSync; the config's choice
+    // is restored when toggling back. Render systems without runtime VSync
+    // control ignore that part. UI 30 puts the overlay pump on its own 33 ms
+    // timer (0 = share the scene tick again) - same thread, separate rate.
+    const bool vsyncAtStart = context.getRenderWindow()->isVSyncEnabled();
+    context.loopControls()->setTickChanger(
+        [&context, vsyncAtStart](int intervalMs)
+        {
+            context.host().setRenderLoopInterval(intervalMs);
+            if (Ogre::RenderWindow* win = context.getRenderWindow())
+                win->setVSyncEnabled(intervalMs >= 16 ? vsyncAtStart : false);
+        });
+    context.loopControls()->setUiPumpChanger([&context](int intervalMs)
+                                             { context.host().setOverlayPumpInterval(intervalMs); });
 
     context.startRenderLoop();
     QGuiApplication::exec();

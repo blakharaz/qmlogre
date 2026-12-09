@@ -181,8 +181,17 @@ void QmlOverlayHost::startRenderLoop(Ogre::Root* root, std::function<void()> pol
                                                 mPollHostEvents();
                                             renderFrame(root);
                                         });
-    mTimer.start(intervalMs);
+    mTimer.start(mIntervalMs ? mIntervalMs : intervalMs);
     applyPumpTimer();
+}
+
+void QmlOverlayHost::setRenderLoopInterval(int intervalMs)
+{
+    mIntervalMs = intervalMs;
+    // Re-arm a running loop; a not-yet-started one picks it up in
+    // startRenderLoop() instead.
+    if (mTimer.isActive())
+        mTimer.start(intervalMs);
 }
 
 void QmlOverlayHost::stopRenderLoop()
