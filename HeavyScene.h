@@ -43,8 +43,9 @@ signals:
     void enabledChanged();
 
 private:
-    /// Builds the stress scene on first use; idempotent.
-    void build();
+    /// Builds the stress scene on first use; idempotent. Returns false (without
+    /// creating anything) when the mesh prerequisite cannot be met.
+    bool build();
     void buildGrid();
     void buildFloor();
     void buildLights();

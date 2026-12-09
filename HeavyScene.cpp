@@ -5,7 +5,10 @@
 
 #include <array>
 #include <cmath>
+#include <format>
 #include <string>
+
+#include <QDebug>
 
 namespace
 {
@@ -60,10 +63,15 @@ void HeavyScene::setEnabled(bool on)
     if (on == mEnabled)
         return;
 
-    mEnabled = on;
-    if (on)
-        build();
+    if (on && !build())
+    {
+        // The mesh prerequisite failed: mEnabled stays false, tell QML so the
+        // button returns to its real state, and allow a retry after fixing it.
+        emit enabledChanged();
+        return;
+    }
 
+    mEnabled = on;
     if (mRoot)
     {
         // Built once, then hidden: a rebuild hitch per toggle would pollute the
@@ -102,10 +110,25 @@ bool HeavyScene::frameStarted(const Ogre::FrameEvent& evt)
     return true; // never veto a frame
 }
 
-void HeavyScene::build()
+bool HeavyScene::build()
 {
-    if (mRoot || !mSmgr)
-        return;
+    if (mRoot)
+        return true;
+    if (!mSmgr)
+        return false;
+
+    // The only external prerequisite, loaded BEFORE any state changes. A
+    // missing sphere.mesh otherwise leaves a half-built root behind and a flag
+    // claiming the benchmark is up, with an off/on cycle treating it as done.
+    try
+    {
+        Ogre::MeshManager::getSingleton().load("sphere.mesh", Ogre::RGN_DEFAULT);
+    }
+    catch (const Ogre::Exception& e)
+    {
+        qWarning() << "Heavy scene: cannot load sphere.mesh -" << e.getDescription().c_str();
+        return false;
+    }
 
     mRoot = mSmgr->getRootSceneNode()->createChildSceneNode("stressRoot");
     mRoot->setPosition(Ogre::Vector3(0.0f, 0.0f, -kDepth));
@@ -115,9 +138,9 @@ void HeavyScene::build()
     buildLights();
 
     Ogre::LogManager::getSingleton().logMessage(
-        Ogre::String("Heavy scene: ") + std::to_string(kGrid * kGrid) + " entities, " +
-        std::to_string(static_cast<long long>(kGrid) * kGrid * trianglesOf(mSmgr->getEntity("stressEnt0")->getMesh())) +
-        " triangles (plus floor)");
+        std::format("Heavy scene: {} entities, {} triangles (plus floor)", kGrid * kGrid,
+                    static_cast<long long>(kGrid) * kGrid * trianglesOf(mSmgr->getEntity("stressEnt0")->getMesh())));
+    return true;
 }
 
 void HeavyScene::buildGrid()
@@ -134,8 +157,7 @@ void HeavyScene::buildGrid()
     std::array<Ogre::MaterialPtr, kVariants> variant;
     for (int i = 0; i < kVariants; ++i)
     {
-        variant[i] = Ogre::MaterialManager::getSingleton().create(Ogre::String("OgreQmlStress") + std::to_string(i),
-                                                                  Ogre::RGN_DEFAULT);
+        variant[i] = Ogre::MaterialManager::getSingleton().create(std::format("OgreQmlStress{}", i), Ogre::RGN_DEFAULT);
         Ogre::Pass* pass = variant[i]->getTechnique(0)->getPass(0);
         pass->setDiffuse(palette[i]);
         pass->setSpecular(Ogre::ColourValue(0.2f, 0.2f, 0.2f, 1.0f));
@@ -148,11 +170,12 @@ void HeavyScene::buildGrid()
         for (int gz = 0; gz < kGrid; ++gz)
         {
             const int index = gx * kGrid + gz;
-            Ogre::SceneNode* node = mRoot->createChildSceneNode("stressNode" + std::to_string(index));
-            node->setPosition(Ogre::Vector3((gx - half) * kSpacing, -60.0f, (gz - half) * kSpacing));
+            Ogre::SceneNode* node = mRoot->createChildSceneNode(std::format("stressNode{}", index));
+            node->setPosition(Ogre::Vector3(static_cast<Ogre::Real>(gx - half) * kSpacing, -60.0f,
+                                            static_cast<Ogre::Real>(gz - half) * kSpacing));
             node->scale(Ogre::Vector3(kScale, kScale, kScale));
 
-            Ogre::Entity* e = mSmgr->createEntity("stressEnt" + std::to_string(index), "sphere.mesh");
+            Ogre::Entity* e = mSmgr->createEntity(std::format("stressEnt{}", index), "sphere.mesh");
             for (Ogre::SubEntity* sub : e->getSubEntities())
                 sub->setMaterial(variant[index % kVariants]);
             node->attachObject(e);
@@ -169,7 +192,7 @@ void HeavyScene::buildFloor()
     Ogre::SceneNode* node = mRoot->createChildSceneNode("stressGroundNode");
     Ogre::Entity* e = mSmgr->createEntity("stressGround", ground);
     for (Ogre::SubEntity* sub : e->getSubEntities())
-        sub->setMaterialName("OgreQmlStress" + std::to_string(kVariants - 1));
+        sub->setMaterialName(std::format("OgreQmlStress{}", kVariants - 1));
     // Never a shadow caster: an open-edged plane makes a degenerate shadow volume
     // (it crashed GL3Plus' stencil pass while generating the volume index buffer).
     e->setCastShadows(false);
@@ -189,9 +212,9 @@ void HeavyScene::buildLights()
     };
     for (int i = 0; i < 4; ++i)
     {
-        Ogre::SceneNode* node = mRoot->createChildSceneNode("stressLightNode" + std::to_string(i));
+        Ogre::SceneNode* node = mRoot->createChildSceneNode(std::format("stressLightNode{}", i));
         node->setPosition(offsets[i]);
-        Ogre::Light* light = mSmgr->createLight("stressLight" + std::to_string(i));
+        Ogre::Light* light = mSmgr->createLight(std::format("stressLight{}", i));
         light->setType(Ogre::Light::LT_POINT);
         light->setDiffuseColour(Ogre::ColourValue(0.5f, 0.5f, 0.5f));
         light->setAttenuation(450.0f, 1.0f, 0.002f, 0.0f);
