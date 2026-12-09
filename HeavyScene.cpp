@@ -261,7 +261,7 @@ void HeavyScene::discardBuild(Ogre::SceneNode* root)
     removeGeneratedResources();
 }
 
-void HeavyScene::removeGeneratedResources()
+void HeavyScene::removeGeneratedResources() const
 {
     // Each generated resource is removed only while it is still registered:
     // an interrupted cleanup (an allocation failure part-way through) leaves

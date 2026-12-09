@@ -5,6 +5,7 @@
 #include <exception>
 #include <functional>
 #include <new>
+#include <string_view>
 #include <vector>
 
 #include <Ogre.h>
@@ -106,9 +107,9 @@ public:
     /// app's models directory. Ogre indexes a location when it is registered,
     /// so without this a file restored after startup stays invisible and the
     /// retry would need an application restart.
-    void setModelsLocation(const Ogre::String& path)
+    void setModelsLocation(std::string_view path)
     {
-        mModelsLocation = path;
+        mModelsLocation = Ogre::String(path);
     }
 
     /// Turns the grid about its own centre after a warmup, so the first frames
@@ -136,7 +137,7 @@ private:
     /// preflight calls it directly: rollback destroys the root node *before*
     /// these resources, so leftovers without a node are possible and the next
     /// pass has to finish the job instead of failing on what is already gone.
-    void removeGeneratedResources();
+    void removeGeneratedResources() const;
     /// Applies a pending toggle inside frameStarted(), never from the HUD input
     /// handler: a resize can leave the Qt context current until the render loop
     /// restores Ogre's, so building GPU resources in keyPressed() is unsafe.
