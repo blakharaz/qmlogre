@@ -194,6 +194,40 @@ uses EGL. Consequences observed:
       forwarder-side `markDirty()` fallback was not needed.
 - [ ] (Stretch, ask first) replace readback with direct texture sharing / rendering into an
       Ogre-owned texture. Not part of the first pass because it is an architectural change.
+- [x] Sampler rule when the texture object changes (issue #32, groundwork for the direct
+      path, which recreates the texture per size): rebinding via `setTexture` + `mat->reload()`
+      on the *unchanged* material keeps sampling the old object on Vulkan (measured), and
+      rebuilding the techniques in place drops the RTSS program (shader-only render systems
+      abort with "no Vertex Shader"). The rule now: clone the material in use under a fresh,
+      unclaimed name (recipe preserved - an XML-supplied material keeps its blending/units),
+      rebind only the clone's first texture unit, switch the panel, remove the superseded one.
+      `mapQmlPanelTexture` returns the live material name so both panel wrappers remove the
+      right name at teardown. Review follow-up (CodeRabbit, PR #70): the material in
+      use also carries the techniques RTSS generated *from the old texture*, and
+      `Material::clone` copies them - the shader scheme selects that copy, whose sampler
+      parameter was built from the superseded texture name, and the scheme-not-found
+      listener never fires to regenerate, so the panel keeps sampling the dead object.
+      `removeAllShaderBasedTechniques()` on the clone does not help (measured 14.5.2:
+      returns false, the cloned name has no RTSS registration). Rule: drop every clone
+      technique whose scheme name is not `Default` (measured discriminator - authored
+      techniques carry `Default`, the generated one `ShaderGeneratorDefaultScheme`), so
+      the listener regenerates the program from the updated recipe. Measured with a
+      temporary probe growing the overlay twice (Vulkan and GL3+): swap 1 strips 2 -> 1
+      technique, swap 2 finds 2 again on the *first replacement* (proof it was rebuilt),
+      the clone's first unit samples `QmlOverlay_2` then `QmlOverlay_3`, no criticals.
+      Refinement (review, same PR): the discriminator is scheme != `Default` **and** a
+      pass carrying a GPU program, because RTSS program names are content hashes
+      (measured: `d4c742fc..._VS`, no relation to the material name, so nothing else
+      separates them from an application's own custom-scheme programs); a material whose
+      techniques are all generated keeps them, otherwise the clone would be empty,
+      unbindable, and the swap would fail 32 times per frame.
+      Ownership rule (review, same PR): `mapQmlPanelTexture` takes the name the plumbing
+      created and returns it as the handle - a swap moves it to the clone, and only that
+      name is ever removed. An application material assigned with `setMaterialName()` is
+      cloned instead of adopted: never removed, never renamed. Measured with a probe
+      (Vulkan and GL3+): after the application puts `AppOwnedMat` on the panel, the next
+      grow switches the panel to `AppOwnedMat_QmlOverlay_3` while `AppOwnedMat` stays
+      registered (`alive: true`) and the plumbing's previous clone is removed.
 
 ### 7b. QML controls are functional (done, ahead of 6/7 at the user's request)
 - [x] New `SceneControls.{h,cpp}`: a `QObject` that owns the head pose

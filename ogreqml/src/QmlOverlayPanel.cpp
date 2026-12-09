@@ -51,9 +51,13 @@ void QmlOverlayPanel::show(const Ogre::TexturePtr& tex, int winW, int winH, bool
 
 void QmlOverlayPanel::resize(const Ogre::TexturePtr& tex, int winW, int winH, bool flipV)
 {
-    // The UV mapping and the sampler-rebinding rule live in mapQmlPanelTexture,
+    // The UV mapping and the sampler-swap rule live in mapQmlPanelTexture,
     // shared with QmlPanelOverlayElement so both paths map the region identically.
-    mapQmlPanelTexture(mPanel, tex, winW, winH, flipV);
+    // mMaterialName is both the handle hide() removes by and the ownership marker -
+    // a swap moves it to the clone this class created, an application material never
+    // lands in it.
+    if (const Ogre::String name = mapQmlPanelTexture(mPanel, tex, winW, winH, flipV, mMaterialName); !name.empty())
+        mMaterialName = name;
 }
 
 void QmlOverlayPanel::hide()

@@ -156,7 +156,15 @@ void QmlPanelOverlayElement::_update()
             }
         }
         if (mTargetAvailable)
-            mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height(), mTarget->textureIsBottomUp());
+        {
+            // A texture-object swap moves the handle to a fresh clone; the destructor
+            // removes by mAutoMaterialName, so keep it on the material this class
+            // created - it is also what marks that material as ours to remove.
+            if (const Ogre::String name = mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height(),
+                                                             mTarget->textureIsBottomUp(), mAutoMaterialName);
+                !name.empty())
+                mAutoMaterialName = name;
+        }
     }
 
     // Queueing is gated on mTargetAvailable rather than on setVisible(): an

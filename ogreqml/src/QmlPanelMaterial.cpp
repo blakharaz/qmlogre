@@ -2,6 +2,160 @@
 
 #include "OverlayScaling.h"
 
+#include <OgreRTShaderSystem.h>
+#include <QDebug>
+#include <format>
+
+namespace
+{
+
+    /// The RTSS-generated techniques of a material: they carry the scheme name the
+    /// generator produced them for (never "Default") and always come with the GPU
+    /// programs RTSS wrote. The second half matters: an application technique written
+    /// for a custom hardware scheme has to survive, otherwise a material without a
+    /// "Default" technique would leave an unbindable clone.
+    bool isShaderGenerated(const Ogre::Technique* tech)
+    {
+        if (tech->getSchemeName() == Ogre::MaterialManager::DEFAULT_SCHEME_NAME)
+            return false;
+        for (size_t p = 0; p < tech->getNumPasses(); ++p)
+            if (tech->getPass(p)->hasVertexProgram() || tech->getPass(p)->hasFragmentProgram())
+                return true;
+        return false;
+    }
+
+    /// Drops the RTSS-generated techniques from a cloned panel material.
+    ///
+    /// The material in use has been rendered through the shader-only render systems'
+    /// scheme listener, so it carries techniques RTSS generated from the OLD texture,
+    /// and Material::clone copies them. A shader scheme then selects one of those
+    /// copies - its sampler parameter was built from the old texture name - and the
+    /// scheme-not-found listener never fires to regenerate: the panel keeps sampling
+    /// the superseded texture after an allocation grow. Removing the generated ones
+    /// leaves the authored recipe, so that listener rebuilds the program from the
+    /// updated texture unit on the next frame - the fresh-show() path measured to
+    /// work.
+    ///
+    /// Measured on 14.5.2: the authored technique carries the scheme name "Default"
+    /// (MaterialManager::DEFAULT_SCHEME_NAME), the generated copy
+    /// "ShaderGeneratorDefaultScheme". The registry route is useless here -
+    /// removeAllShaderBasedTechniques() on the clone returns false and the copy keeps
+    /// its vertex program - so the copies are dropped by hand.
+    void dropShaderGeneratedTechniques(Ogre::Material& mat)
+    {
+        // Only when at least one technique survives: a material whose recipe is entirely
+        // generated would otherwise leave an empty clone that cannot be rebound, and the
+        // swap would fail (32 name attempts plus a warning) instead of carrying the
+        // smaller problem of a stale sampler.
+        bool anyAuthored = false;
+        for (size_t i = 0; i < mat.getNumTechniques(); ++i)
+        {
+            if (!isShaderGenerated(mat.getTechnique(i)))
+            {
+                anyAuthored = true;
+                break;
+            }
+        }
+        if (!anyAuthored)
+            return;
+
+        // Backwards, so removing one does not move the ones still to visit; size_t for
+        // the counter (getNumTechniques/getTechnique are size_t in 14.5, S5276 forbids
+        // narrowing it) while removeTechnique is the odd one out and takes an unsigned
+        // short index - a material never approaches 2^16 techniques.
+        for (size_t i = mat.getNumTechniques(); i > 0; --i)
+            if (isShaderGenerated(mat.getTechnique(i - 1)))
+                mat.removeTechnique(static_cast<unsigned short>(i - 1));
+    }
+
+    /// Fresh clone of `current` under an unused name, sampling `tex` through its first
+    /// texture unit. The recipe survives - blending, extra passes and units included,
+    /// which is what an XML-supplied material keeps - only the sampled object changes;
+    /// RTSS-generated techniques are dropped from the clone first, see
+    /// dropShaderGeneratedTechniques(). The name is checked against the manager before
+    /// claiming it: adopting an existing (possibly application-owned) name would let the
+    /// panel's teardown remove a material it does not own. Null when no free name was
+    /// found or Ogre refused the clone.
+    Ogre::MaterialPtr clonePanelMaterialWithTexture(const Ogre::MaterialPtr& current, const Ogre::TexturePtr& tex)
+    {
+        Ogre::MaterialManager& mm = Ogre::MaterialManager::getSingleton();
+        const Ogre::String base = current->getName() + "_" + tex->getName();
+        for (int attempt = 0; attempt < 32; ++attempt)
+        {
+            const Ogre::String name = attempt == 0 ? base : std::format("{}_{}", base, attempt);
+            if (mm.getByName(name))
+                continue; // someone else's material owns this name - never take it over
+
+            Ogre::MaterialPtr clone = current->clone(name);
+            if (clone)
+                dropShaderGeneratedTechniques(*clone);
+            // Chained rather than through Pass*/Technique* locals: Sonar's S5350 wants
+            // any named pointer local const, but rebinding the texture unit needs the
+            // non-const chain all the way down.
+            if (!clone || clone->getNumTechniques() == 0 || clone->getTechnique(0)->getNumPasses() == 0 ||
+                clone->getTechnique(0)->getPass(0)->getNumTextureUnitStates() == 0)
+            {
+                if (clone)
+                    mm.remove(name);
+                continue;
+            }
+
+            clone->getTechnique(0)->getPass(0)->getTextureUnitState(0)->setTexture(tex);
+            return clone;
+        }
+
+        qWarning() << "QmlPanelMaterial: no free material name for the texture swap of" << current->getName();
+        return {};
+    }
+
+    /// Rebinds the panel's sampler by cloning, and returns the material the plumbing
+    /// owns afterwards (`ownedName` moved to the clone, or unchanged when nothing was
+    /// done). Ownership is explicit because MaterialManager has no way to ask who
+    /// created a resource: only a name this plumbing created - `createQmlPanelMaterial`
+    /// or a previous clone - may be removed here.
+    ///
+    /// Two cases produce a clone:
+    /// - the sampler points at a different texture object (the measured case: rebuilding
+    ///   in place drops the RTSS program and shader-only render systems abort with "no
+    ///   Vertex Shader"; `mat->reload()` alone kept sampling the previous texture);
+    /// - the panel samples a material nobody here created, because the application
+    ///   assigned one with setMaterialName(). Cloning it keeps the panel drawing the QML
+    ///   texture through a material we do own, and the application's stays registered -
+    ///   removing or renaming it would destroy application data.
+    Ogre::String swapPanelMaterial(const Ogre::MaterialPtr& mat, Ogre::PanelOverlayElement* panel,
+                                   const Ogre::TexturePtr& tex, const Ogre::String& ownedName)
+    {
+        if (mat->getNumTechniques() == 0)
+            return ownedName;
+
+        const Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
+        if (!pass || pass->getNumTextureUnitStates() == 0)
+            return ownedName;
+
+        const bool owned = (mat->getName() == ownedName);
+        if (const Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
+            owned && tu && tu->_getTexturePtr().get() == tex.get())
+            return ownedName; // the hot path: same texture, same material we created
+
+        const Ogre::MaterialPtr replacement = clonePanelMaterialWithTexture(mat, tex);
+        if (!replacement)
+            return ownedName; // keep the current sampler rather than adopt a foreign name
+
+        const Ogre::String replacementName = replacement->getName();
+        panel->setMaterialName(replacementName);
+
+        // Only the material this plumbing created goes away - the superseded one when it
+        // was ours, the previous clone when the application had replaced it in the
+        // meantime. A material the application assigned is left registered.
+        if (!ownedName.empty() && ownedName != replacementName)
+            if (Ogre::MaterialManager* mm = Ogre::MaterialManager::getSingletonPtr(); mm && mm->getByName(ownedName))
+                mm->remove(ownedName);
+
+        return replacementName;
+    }
+
+} // namespace
+
 void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& tex)
 {
     Ogre::MaterialManager& mm = Ogre::MaterialManager::getSingleton();
@@ -28,10 +182,11 @@ void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& te
     tu->setTextureAddressingMode(Ogre::TextureUnitState::TAM_CLAMP);
 }
 
-void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH, bool flipV)
+Ogre::String mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH,
+                                bool flipV, const Ogre::String& ownedName)
 {
     if (!panel || !tex)
-        return;
+        return {};
 
     // The texture is a fixed allocation that only ever grows; the window-sized
     // image is written into its top-left. Map exactly that sub-region onto the
@@ -46,21 +201,11 @@ void mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr
         panel->setUV(uv.left, uv.top, uv.right, uv.bottom);
     }
 
-    // Rebind the material's sampler only when the texture object actually changed
-    // (i.e. the allocation grew). Ordinary resizes keep the same GPU texture, so
-    // the sampler stays valid and cannot latch onto a stale, original-size object.
-    Ogre::MaterialPtr mat = panel->getMaterial();
-    if (mat && mat->getNumTechniques() > 0)
-    {
-        const Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
-        if (pass && pass->getNumTextureUnitStates() > 0)
-        {
-            Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
-            if (tu->_getTexturePtr().get() != tex.get())
-            {
-                tu->setTexture(tex);
-                mat->reload();
-            }
-        }
-    }
+    // Rebind when the texture object changed, and adopt the material when the panel
+    // samples one this plumbing did not create (see swapPanelMaterial for the measured
+    // why); an ordinary readback resize keeps the same object and never reaches a clone.
+    if (const Ogre::MaterialPtr mat = panel->getMaterial(); mat)
+        return swapPanelMaterial(mat, panel, tex, ownedName);
+
+    return ownedName; // nothing to rebind: the caller's handle stays what it was
 }
