@@ -2,7 +2,78 @@
 
 #include "OverlayScaling.h"
 
+#include <QDebug>
 #include <format>
+
+namespace
+{
+
+    /// Fresh clone of `current` under an unused name, sampling `tex` through its first
+    /// texture unit. The recipe survives - blending, extra passes and units included,
+    /// which is what an XML-supplied material keeps - only the sampled object changes.
+    /// The name is checked against the manager before claiming it: adopting an existing
+    /// (possibly application-owned) name would let the panel's teardown remove a material
+    /// it does not own. Null when no free name was found or Ogre refused the clone.
+    Ogre::MaterialPtr clonePanelMaterialWithTexture(const Ogre::MaterialPtr& current, const Ogre::TexturePtr& tex)
+    {
+        Ogre::MaterialManager& mm = Ogre::MaterialManager::getSingleton();
+        const Ogre::String base = current->getName() + "_" + tex->getName();
+        for (int attempt = 0; attempt < 32; ++attempt)
+        {
+            const Ogre::String name = attempt == 0 ? base : std::format("{}_{}", base, attempt);
+            if (mm.getByName(name))
+                continue; // someone else's material owns this name - never take it over
+
+            Ogre::MaterialPtr clone = current->clone(name);
+            Ogre::Pass* pass = clone && clone->getNumTechniques() > 0 ? clone->getTechnique(0)->getPass(0) : nullptr;
+            if (!pass || pass->getNumTextureUnitStates() == 0)
+            {
+                if (clone)
+                    mm.remove(name);
+                continue;
+            }
+
+            pass->getTextureUnitState(0)->setTexture(tex);
+            return clone;
+        }
+
+        qWarning() << "QmlPanelMaterial: no free material name for the texture swap of" << current->getName();
+        return {};
+    }
+
+    /// Swaps the panel's material when its sampler points at a different texture object.
+    /// Rebuilding in place is not an option (measured): removeAllTechniques drops the RTSS
+    /// program attached to the old Technique, and a shader-only render system aborts with
+    /// "no Vertex Shader" on the next frame. A fresh material under a fresh name goes
+    /// through exactly the show() path - RTSS generates the program, and the render system
+    /// resolves the new texture with nothing cached - then the superseded material is
+    /// removed. (mat->reload() alone was measured to keep sampling the previous texture
+    /// after the texture object was swapped.)
+    void swapPanelMaterialIfRebound(const Ogre::MaterialPtr& mat, Ogre::PanelOverlayElement* panel,
+                                    const Ogre::TexturePtr& tex)
+    {
+        if (mat->getNumTechniques() == 0)
+            return;
+
+        const Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
+        if (!pass || pass->getNumTextureUnitStates() == 0)
+            return;
+
+        const Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
+        if (tu->_getTexturePtr().get() == tex.get())
+            return;
+
+        const Ogre::MaterialPtr replacement = clonePanelMaterialWithTexture(mat, tex);
+        if (!replacement)
+            return; // keep sampling the old texture rather than adopt a foreign name
+
+        const Ogre::String oldName = mat->getName();
+        panel->setMaterialName(replacement->getName());
+        if (Ogre::MaterialManager::getSingletonPtr())
+            Ogre::MaterialManager::getSingleton().remove(oldName);
+    }
+
+} // namespace
 
 void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& tex)
 {
@@ -49,32 +120,11 @@ Ogre::String mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::Te
         panel->setUV(uv.left, uv.top, uv.right, uv.bottom);
     }
 
-    // Rebind when the texture object actually changed. Rebuilding the material in
-    // place is not an option (measured): removeAllTechniques drops the RTSS program
-    // attached to the old Technique, and a shader-only render system aborts with
-    // "no Vertex Shader" on the next frame. A fresh material under a fresh name
-    // goes through exactly the show() path - RTSS generates the program, and the
-    // render system resolves the new texture with nothing cached - then the
-    // superseded material is removed. (mat->reload() alone was measured to keep
-    // sampling the previous texture after the texture object was swapped.)
-    Ogre::MaterialPtr mat = panel->getMaterial();
-    if (mat && mat->getNumTechniques() > 0)
-    {
-        const Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
-        if (pass && pass->getNumTextureUnitStates() > 0)
-        {
-            Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
-            if (tu->_getTexturePtr().get() != tex.get())
-            {
-                const Ogre::String oldName = mat->getName();
-                const Ogre::String newName = std::format("{}_{}", oldName, tex->getName());
-                createQmlPanelMaterial(newName, tex);
-                panel->setMaterialName(newName);
-                if (Ogre::MaterialManager::getSingletonPtr())
-                    Ogre::MaterialManager::getSingleton().remove(oldName);
-            }
-        }
-    }
+    // Swap when the texture object actually changed (see swapPanelMaterialIfRebound
+    // for the measured why); an ordinary readback resize keeps the same object and
+    // never reaches the swap.
+    if (const Ogre::MaterialPtr mat = panel->getMaterial(); mat)
+        swapPanelMaterialIfRebound(mat, panel, tex);
 
     // The name the panel samples now: changed by a swap, and the caller's handle
     // for removing "its" material at teardown.

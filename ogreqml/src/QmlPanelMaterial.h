@@ -15,11 +15,13 @@ void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& te
 /// Maps the `winW` x `winH` region of the (possibly larger) texture onto the whole
 /// panel, and swaps the material when the texture object actually changed (growing
 /// the allocation, or any case that hands over a recreated texture). An ordinary
-/// readback resize keeps the same GPU texture, so no swap happens. When one does, a
-/// fresh material is created under a fresh name and the panel is switched to it:
-/// rebuilding in place would drop the RTSS program (shader-only render systems abort),
-/// and `mat->reload()` on the unchanged material was measured to keep sampling the
-/// old texture. The superseded material is removed.
+/// readback resize keeps the same GPU texture, so no swap happens. When one does, the
+/// material in use is *cloned* under a fresh, unclaimed name - recipe preserved, so
+/// an XML-supplied material keeps its blending and units - and only its first texture
+/// unit is rebound; the panel is switched to the clone and the superseded material is
+/// removed. (Rebuilding in place would drop the RTSS program - shader-only render
+/// systems abort - and `mat->reload()` on the unchanged material was measured to keep
+/// sampling the old texture.)
 /// Returns the name of the material the panel samples now - callers that remove
 /// their material at teardown must update their stored name when a swap changed it.
 /// `flipV` says the texture's rows are bottom-up (GL's native readback order, see

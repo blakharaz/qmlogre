@@ -198,9 +198,11 @@ uses EGL. Consequences observed:
       path, which recreates the texture per size): rebinding via `setTexture` + `mat->reload()`
       on the *unchanged* material keeps sampling the old object on Vulkan (measured), and
       rebuilding the techniques in place drops the RTSS program (shader-only render systems
-      abort with "no Vertex Shader"). The rule now: fresh material under a fresh name, switch
-      the panel, remove the superseded one. `mapQmlPanelTexture` returns the live material
-      name so both panel wrappers remove the right name at teardown.
+      abort with "no Vertex Shader"). The rule now: clone the material in use under a fresh,
+      unclaimed name (recipe preserved - an XML-supplied material keeps its blending/units),
+      rebind only the clone's first texture unit, switch the panel, remove the superseded one.
+      `mapQmlPanelTexture` returns the live material name so both panel wrappers remove the
+      right name at teardown.
 
 ### 7b. QML controls are functional (done, ahead of 6/7 at the user's request)
 - [x] New `SceneControls.{h,cpp}`: a `QObject` that owns the head pose
