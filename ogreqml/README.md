@@ -163,6 +163,18 @@ cmake --install build --prefix /your/prefix        # library, headers, OgreQmlCo
 archive (SONAME + SOVERSION set, no visibility macros, so both forms export the same symbols);
 the package config and the consumer code are unchanged.
 
+SOVERSION is 1: the installed ABI changed after 0 (public virtual signatures and header
+data layouts changed). The versioned file name is what a consumer resolves at load
+time, so an application linked against the old library is never silently substituted
+with the new one - but the bump detects nothing else: an object compiled against an old
+header can still link through unchanged symbols and corrupt memory with the changed
+layouts, so every consumer must be recompiled against the new headers, not just
+relinked. Nor does it isolate majors inside one process: when different modules
+request different ones, both libraries load side by side, so mixed-major staging is an
+integration concern the loader cannot police. Some breaks are visible at link time
+anyway - an entry point that gains a defaulted argument (e.g. `flipV` on
+`QmlOverlayPanel::show()`/`resize()`) is a different mangled symbol.
+
 ```cmake
 find_package(OgreQml REQUIRED)
 target_link_libraries(myapp PRIVATE OgreQml::ogreqml)

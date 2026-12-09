@@ -85,13 +85,30 @@ public:
     /// frame straight into the Ogre texture buffer, into its top-left `w x h`
     /// region (the texture may be a larger grow-only allocation). What lands is
     /// premultiplied A8R8G8B8 - the upload convention of the whole seam, matching
-    /// the panel material's ONE/ONE_MINUS_SRC_ALPHA blend. The backend owns the
-    /// Ogre-context handover around the write, since it alone knows where the
-    /// pixels may go without an intermediate copy. The default keeps the portable
-    /// baseline for backends without a fused path: `readback()` (converting to
-    /// premultiplied if the backend returned straight alpha) plus one
-    /// `blitFromMemory()` of its image.
-    virtual void readbackInto(Ogre::HardwarePixelBuffer& buf);
+    /// the panel material's ONE/ONE_MINUS_SRC_ALPHA blend. **Precondition:** `buf`
+    /// is a `PF_A8R8G8B8` buffer (the format the component allocates). The fused
+    /// write produces exactly that layout, so a fused backend rejects any other
+    /// format outright - another four-byte format would pass a size check and
+    /// still composite with swapped channels or a misread alpha. The portable
+    /// default instead goes through `blitFromMemory()`, which uploads through
+    /// Ogre's own buffer path and converts when the source format is not one the
+    /// render system accepts for an upload. The backend owns the Ogre-context
+    /// handover around the write, since it alone knows where the pixels may go
+    /// without an intermediate copy. The default keeps the portable baseline for
+    /// backends without a fused path: `readback()` (converting to premultiplied
+    /// if the backend returned straight alpha) plus one `blitFromMemory()` of its
+    /// image. Returns whether the handover was completed with a usable
+    /// destination: false on any refusal or *detected* failure (the reason is
+    /// logged by the backend), so a caller counting produced frames does not
+    /// count one the panel never received. What a backend can detect differs:
+    /// the ES tier checks every read here, while desktop GL relies on the
+    /// core-guaranteed format/type pair and deliberately does not call
+    /// glGetError() per frame - that implicit sync is what the fused path was
+    /// built to remove. A device-level desktop failure surfaces through
+    /// renderOneFrame() ending the loop, not through this result.
+    /// A destination smaller than the frame is refused, not clipped and
+    /// reported as a success.
+    virtual bool readbackInto(Ogre::HardwarePixelBuffer& buf);
 
     /// The row order readback()/readbackInto() leave in memory: true keeps GL's
     /// native bottom-up order (no flip in the copy path at all - whoever samples

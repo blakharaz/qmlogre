@@ -9,7 +9,7 @@
 #include <QStringList>
 #include <memory>
 
-void OverlayBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
+bool OverlayBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
 {
     // The portable baseline kept as the fallback for backends without a fused
     // path: the QImage from readback() (a view on the backend's own buffer) and
@@ -18,7 +18,21 @@ void OverlayBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     if (img.isNull())
     {
         qWarning() << "OverlayBackend: QML frame readback failed";
-        return;
+        return false;
+    }
+
+    // The bool result promises a complete frame reached the destination. A
+    // directly supplied buffer smaller than the frame would silently clip in
+    // the qMin() below, so refuse it instead of reporting success.
+    if (int(buf.getWidth()) < img.width() || int(buf.getHeight()) < img.height())
+    {
+        if (static bool warned = false; !warned)
+        {
+            qWarning() << "OverlayBackend: destination buffer is smaller than the QML frame -"
+                          " the portable handover needs a full-size buffer";
+            warned = true;
+        }
+        return false;
     }
 
     // The upload convention is premultiplied (the panel material blends with
@@ -41,8 +55,9 @@ void OverlayBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     // render systems), which the caller can only get right by knowing the backend -
     // so it lives here, same as the fused path activating before its unlock().
     if (!activateOgreContext())
-        return;
+        return false;
     buf.blitFromMemory(src, Ogre::Box(0, 0, w, h));
+    return true;
 }
 
 QStringList knownOverlayBackends()

@@ -280,9 +280,11 @@ void QmlRenderTarget::renderIfDirty()
     // lost - and an idle UI costs neither a scene-graph render nor a readback.
     mDirty = false;
 
-    // Only a frame that both drew and reached the texture counts: a failed
-    // context switch or a rejected readback leaves the previous frame on screen,
-    // and overlayFrames() is the rate the hud reports.
+    // Only a frame that both drew and was handed over counts: a failed context
+    // switch or a refused readback leaves the previous frame on screen, and
+    // overlayFrames() is the rate the hud reports. Detection is per backend
+    // (see OverlayBackend::readbackInto()); a device-level failure on desktop
+    // GL ends the render loop instead of reaching this counter.
     const bool drew = render();
     const bool handedOver = updateOgreTexture();
     if (drew && handedOver)
@@ -324,10 +326,10 @@ bool QmlRenderTarget::updateOgreTexture()
     // into the locked texture buffer itself and owns the context handover around
     // it. Backends without a fused path keep the portable baseline through the
     // default implementation (readback() + blitFromMemory), so nothing here has
-    // to know which form ran. A rejected readback is reported by the backend
-    // itself; this says whether the handover ran at all.
-    mBackend->readbackInto(*mTexture->getBuffer());
-    return true;
+    // to know which form ran. The result says whether a complete frame reached
+    // the texture: a refusal or failed read is reported by the backend and must
+    // not be counted as a produced frame by renderIfDirty().
+    return mBackend->readbackInto(*mTexture->getBuffer());
 }
 
 void QmlRenderTarget::resize(int w, int h)

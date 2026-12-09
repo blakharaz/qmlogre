@@ -17,6 +17,18 @@
 
 namespace
 {
+    /// Empties glGetError()'s queue and reports how many errors came out of it.
+    /// glGetError() is sticky and reports anything that failed on this context
+    /// since the last read - including Qt Quick's own rendering through it - so a
+    /// call that wants to ask "did *this* call fail?" has to drain first.
+    int drainGlErrors(QOpenGLFunctions* gl)
+    {
+        int drained = 0;
+        while (gl->glGetError() != GL_NO_ERROR)
+            ++drained;
+        return drained;
+    }
+
     /// In-place R/B swap turning RGBA rows (the ES guaranteed read format) into the
     /// B,G,R,A byte order the premultiplied A8R8G8B8 upload convention uses.
     void swapRbInPlace(uchar* dst, size_t dstRowBytes, int w, int h)
@@ -175,7 +187,10 @@ QImage QtGlBackend::readback()
     if (const qsizetype bytes = qsizetype(stride) * mHeight; mPixelBuf.size() != bytes)
         mPixelBuf.resize(bytes);
 
-    readFboRect(reinterpret_cast<uchar*>(mPixelBuf.data()), mWidth, mHeight, size_t(stride));
+    if (!readFboRect(reinterpret_cast<uchar*>(mPixelBuf.data()), mWidth, mHeight, size_t(stride)))
+        // Failed read: report it the way the seam's callers already handle it (a
+        // null image), so nothing half-written gets uploaded.
+        return QImage();
 
     // The QImage is a view on our buffer (owned, alive until the next readback -
     // the caller uploads immediately, which is the contract around readback()).
@@ -187,7 +202,7 @@ QImage QtGlBackend::readback()
                   QImage::Format_ARGB32_Premultiplied);
 }
 
-void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
+bool QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
 {
     QOpenGLFunctions* gl = mCtx->functions();
     mFbo->bind(); // binds GL_FRAMEBUFFER (read too)
@@ -196,6 +211,7 @@ void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
     // GL_UNSIGNED_INT_8_8_8_8_REV is a desktop-GL pair, so every desktop shape
     // of the read (tight or pitched) uses it, and ES never sees it. (The
     // init-statement stays in scope across the whole if/else chain.)
+    bool ok = true;
     if (const bool desktopGl = mCtx->format().renderableType() == QSurfaceFormat::OpenGL;
         desktopGl && dstRowBytes == size_t(w) * 4)
     {
@@ -220,43 +236,136 @@ void QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
         gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
     }
     else
-    {
-        // ES contexts have no GL_PACK_ROW_LENGTH, and GL_BGRA with
-        // GL_UNSIGNED_INT_8_8_8_8_REV is not a valid ES read pair either:
-        // GL_BGRA is accepted only with GL_UNSIGNED_BYTE and only when
-        // GL_EXT_read_format_bgra is reported. A rejected read would leave the
-        // destination untouched, so the ES tier reads what the spec guarantees.
-        const bool bgraExt = mCtx->hasExtension("GL_EXT_read_format_bgra");
-        const GLenum format = bgraExt ? GL_BGRA : GL_RGBA;
-        for (int row = 0; row < h; ++row)
-            gl->glReadPixels(0, row, w, 1, format, GL_UNSIGNED_BYTE, dst + size_t(row) * dstRowBytes);
-        if (!bgraExt)
-            // RGBA lands as R,G,B,A bytes; everything downstream (the premultiplied
-            // A8R8G8B8 upload convention) wants B,G,R,A. ES is the fallback tier in
-            // this project, so the in-place swap is acceptable there.
-            swapRbInPlace(dst, dstRowBytes, w, h);
-        // Only the ES tier checks: the desktop form/type pair is core-guaranteed,
-        // and glGetError() is an implicit sync point that would stall the tight
-        // desktop path every frame. A failed ES read leaves stale pixels, which
-        // the warning below makes visible (warn once, the cause does not flip).
-        if (gl->glGetError() != GL_NO_ERROR)
-        {
-            static bool warned = false;
-            if (!warned)
-                qWarning() << "QtGlBackend: ES glReadPixels failed - overlay may show stale pixels";
-            warned = true;
-        }
-    }
+        ok = readFboRectEs(gl, dst, w, h, dstRowBytes);
+
     mFbo->release();
     // Restore the default: this is the same context QRhi renders with
     // (graphicsDevice()), so the pixel-store state must not leak into its transfers.
     gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    return ok;
 }
 
-void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
+bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes) const
+{
+    // ES contexts have no GL_PACK_ROW_LENGTH, and GL_BGRA with
+    // GL_UNSIGNED_INT_8_8_8_8_REV is not a valid ES read pair either:
+    // GL_BGRA is accepted only with GL_UNSIGNED_BYTE and only when
+    // GL_EXT_read_format_bgra is reported. A rejected read would leave the
+    // destination untouched, so the ES tier reads what the spec guarantees.
+    //
+    // Drain first, then read: glGetError() is sticky and also reports failures
+    // from anything else that used this context (Qt Quick renders through it), so
+    // the check after the reads has to start from a clean queue. Draining after
+    // the reads instead would consume exactly the errors we want to see.
+    drainGlErrors(gl);
+    const bool bgraExt = mCtx->hasExtension("GL_EXT_read_format_bgra");
+    const GLenum format = bgraExt ? GL_BGRA : GL_RGBA;
+    for (int row = 0; row < h; ++row)
+        gl->glReadPixels(0, row, w, 1, format, GL_UNSIGNED_BYTE, dst + size_t(row) * dstRowBytes);
+    if (!bgraExt)
+        // RGBA lands as R,G,B,A bytes; everything downstream (the premultiplied
+        // A8R8G8B8 upload convention) wants B,G,R,A. ES is the fallback tier in
+        // this project, so the in-place swap is acceptable there.
+        swapRbInPlace(dst, dstRowBytes, w, h);
+
+    // Only the ES tier checks: the desktop form/type pair is core-guaranteed,
+    // and glGetError() is an implicit sync point that would stall the tight
+    // desktop path every frame. A failed read leaves some rows written and some
+    // not, so it is reported (warn once - the cause does not flip) and the
+    // caller decides what to do with a half-written destination.
+    const bool ok = gl->glGetError() == GL_NO_ERROR;
+    if (!ok)
+    {
+        // Warn once: a permanently rejected form is already caught by
+        // readFormatUsable() before any upload starts, so reaching this every
+        // frame means one context-level failure repeating - no use flooding the log.
+        if (static bool warned = false; !warned)
+        {
+            qWarning() << "QtGlBackend: ES glReadPixels failed - overlay may show stale pixels";
+            warned = true;
+        }
+    }
+    return ok;
+}
+
+bool QtGlBackend::readFormatUsable()
+{
+    if (mCtx->format().renderableType() == QSurfaceFormat::OpenGL)
+        return true; // the desktop BGRA/UNSIGNED_INT_8_8_8_8_REV pair is core
+
+    if (mReadFormatChecked)
+        return mReadFormatOk;
+    mReadFormatChecked = true;
+
+    // One 1x1 read with the exact form readFboRectEs() would use, then the
+    // error check: cheap enough to afford once per backend, and it decides
+    // before any destination is touched.
+    //
+    // The answer is cached, so it has to be about the read format and nothing
+    // else: glGetError() reports errors from earlier work on this same context
+    // too (Qt Quick renders through it), and without draining that queue a
+    // leftover error would blacklist the format for the whole session.
+    QOpenGLFunctions* gl = mCtx->functions();
+    const GLenum format = mCtx->hasExtension("GL_EXT_read_format_bgra") ? GL_BGRA : GL_RGBA;
+    mFbo->bind();
+    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    if (const int leftover = drainGlErrors(gl); leftover > 0)
+        qWarning() << "QtGlBackend: ignored" << leftover
+                   << "GL error(s) left on the context before probing the overlay read format";
+    uint probe = 0;
+    gl->glReadPixels(0, 0, 1, 1, format, GL_UNSIGNED_BYTE, &probe);
+    mReadFormatOk = gl->glGetError() == GL_NO_ERROR;
+    mFbo->release();
+    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
+    if (!mReadFormatOk)
+        qWarning() << "QtGlBackend: this ES context rejects the overlay's pixel read format -"
+                      " the overlay keeps its last good frame";
+    return mReadFormatOk;
+}
+
+bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
 {
     if (!mFbo)
-        return;
+        return false;
+
+    // The result means a complete frame reached the destination. A caller that
+    // supplies a smaller (but correctly formatted) buffer would get a clipped
+    // corner plus true, so reject that before locking anything. The component's
+    // grow-only allocation is always large enough; this is for direct callers.
+    if (int(buf.getWidth()) < mWidth || int(buf.getHeight()) < mHeight)
+    {
+        if (static bool warned = false; !warned)
+        {
+            qWarning() << "QtGlBackend: overlay texture is smaller than the frame -"
+                          " the fused readback needs a full-size destination";
+            warned = true;
+        }
+        return false;
+    }
+
+    // A read form this context rejects would leave the destination half-written,
+    // and unlock() publishes whatever is there - so decide before locking.
+    if (!readFormatUsable())
+        return false;
+
+    // Reject an incompatible destination BEFORE locking. On Vulkan a write-only
+    // lock does not copy the existing texture into the staging area, and unlock()
+    // copies that unwritten staging back - so locking first would destroy the
+    // last good frame instead of preserving it. The fused write also produces a
+    // specific premultiplied A8R8G8B8 layout, not merely 32 bits per pixel:
+    // another four-byte format would pass a size check and still composite with
+    // swapped channels or a misread alpha.
+    if (buf.getFormat() != Ogre::PF_A8R8G8B8)
+    {
+        if (static bool warned = false; !warned)
+        {
+            qWarning() << "QtGlBackend: the overlay texture must use PF_A8R8G8B8 -"
+                          " the fused readback writes exactly that layout";
+            warned = true;
+        }
+        return false;
+    }
 
     // Fused single copy (PLAN.md §7c candidate 2, issue #19): glReadPixels writes
     // directly into the locked texture buffer, so neither mPixelBuf nor
@@ -274,17 +383,25 @@ void QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     {
         qWarning() << "QtGlBackend: could not lock the overlay texture buffer";
         buf.unlock();
-        return;
+        return false;
     }
 
     // PixelBox::rowPitch counts PIXELS in Ogre 14 (measured: a 1920-wide locked
     // region reports 1920, not 7680), so byte addressing needs the format size.
     const size_t dstRowBytes = dst.rowPitch * Ogre::PixelUtil::getNumElemBytes(dst.format);
-    readFboRect(dst.data, w, h, dstRowBytes);
+    // A failed read (only the ES tier can detect one) leaves some rows new and
+    // some old. HardwarePixelBuffer offers no way to cancel the publish, so this
+    // frame goes out mixed - which is exactly what readFboRectEs()'s warn-once
+    // makes visible in the log.
+    const bool read = readFboRect(dst.data, w, h, dstRowBytes);
 
     // unlock() pushes the pixels through Ogre's side (GL texture upload or
     // Vulkan staging): the context handover belongs to the fused entry point.
-    if (!activateOgreContext())
+    const bool activated = activateOgreContext();
+    if (!activated)
         qWarning() << "QtGlBackend: no usable Ogre context for the texture unlock";
     buf.unlock();
+    // A rejected ES read leaves a mixed frame that unlock() still publishes;
+    // reporting false keeps that frame out of overlayFrames().
+    return read && activated;
 }
