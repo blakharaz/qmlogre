@@ -150,16 +150,31 @@ bool VulkanDirectBackend::create(Ogre::RenderWindow* win, int w, int h)
         return false;
     }
 
-    // Our own one-shot command buffer, used only for the layout handover. A pool of our
-    // own on Ogre's queue family; nothing else is created on this device.
+    // Our own command buffer, used only for the layout handover. A pool of our own on
+    // Ogre's queue family; nothing else is created on this device. The pool is
+    // RESET_COMMAND_BUFFER_BIT because the single buffer is re-recorded every frame -
+    // allocating one per frame from a reset pool is the usual pattern, but reusing one
+    // keeps the handle count flat and is obviously safe once the fence proves the
+    // previous submit is finished.
     VkCommandPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     poolInfo.queueFamilyIndex = mQueueFamily;
     VkResult res = mFns->vkCreateCommandPool(mDevice, &poolInfo, nullptr, &mCmdPool);
     if (res != VK_SUCCESS)
     {
         qCritical() << "VulkanDirectBackend: vkCreateCommandPool:" << vkResultName(res);
+        return false;
+    }
+
+    VkCommandBufferAllocateInfo cmdInfo{};
+    cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cmdInfo.commandPool = mCmdPool;
+    cmdInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cmdInfo.commandBufferCount = 1;
+    if (mFns->vkAllocateCommandBuffers(mDevice, &cmdInfo, &mCmdBuffer) != VK_SUCCESS)
+    {
+        qCritical() << "VulkanDirectBackend: vkAllocateCommandBuffers failed";
         return false;
     }
 
@@ -269,9 +284,13 @@ void VulkanDirectBackend::finalizeDirectFrame()
     // The command buffer of the previous frame has to be finished before it is recorded
     // again. Waiting here costs nothing: the barrier runs at the head of the queue, right
     // behind the frame the scene graph just submitted.
-    // The fence is only signaled by the submit at the end of this function, so the
-    // first frame has nothing to wait for - waiting unconditionally deadlocks there.
-    if (mFence && mBarrierPending)
+    // mFenceInFlight is the fence's real state, not "a barrier was submitted": the fence
+    // starts unsignaled, the submit below signals it, and every path that drains the
+    // queue (here, waitForPendingFrames) resets it again. vkQueueSubmit with a signaled
+    // fence is undefined, which is what the reset here - and in waitForPendingFrames -
+    // guarantees. Clearing the flag right after the reset also keeps a later failure from
+    // leaving a fence behind that the next frame would wait on forever.
+    if (mFenceInFlight)
     {
         if (mFns->vkWaitForFences(mDevice, 1, &mFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
         {
@@ -279,27 +298,19 @@ void VulkanDirectBackend::finalizeDirectFrame()
             return;
         }
         mFns->vkResetFences(mDevice, 1, &mFence);
+        mFenceInFlight = false;
     }
 
-    mFns->vkResetCommandPool(mDevice, mCmdPool, 0);
-
-    VkCommandBufferAllocateInfo cmdInfo{};
-    cmdInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    cmdInfo.commandPool = mCmdPool;
-    cmdInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cmdInfo.commandBufferCount = 1;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    if (mFns->vkAllocateCommandBuffers(mDevice, &cmdInfo, &cmd) != VK_SUCCESS)
+    if (mFns->vkResetCommandBuffer(mCmdBuffer, 0) != VK_SUCCESS)
     {
-        qWarning() << "VulkanDirectBackend: vkAllocateCommandBuffers failed";
+        qWarning() << "VulkanDirectBackend: vkResetCommandBuffer failed";
         return;
     }
-    mCmdBuffer = cmd;
 
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (mFns->vkBeginCommandBuffer(cmd, &beginInfo) != VK_SUCCESS)
+    if (mFns->vkBeginCommandBuffer(mCmdBuffer, &beginInfo) != VK_SUCCESS)
     {
         qWarning() << "VulkanDirectBackend: vkBeginCommandBuffer failed";
         return;
@@ -308,7 +319,11 @@ void VulkanDirectBackend::finalizeDirectFrame()
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    barrier.dstAccessMask = 0; // the read is ordered by the stage mask, nothing to flush
+    // The layout transition only counts as a visibility operation for the accesses named
+    // here: with 0 the scene graph's color writes are ordered before the barrier but never
+    // made visible to the fragment shader that samples the panel, i.e. Ogre may read stale
+    // pixels. Stage masks alone are execution ordering, not visibility.
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -316,10 +331,10 @@ void VulkanDirectBackend::finalizeDirectFrame()
     barrier.image = mImage;
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
-    mFns->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+    mFns->vkCmdPipelineBarrier(mCmdBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 
-    if (mFns->vkEndCommandBuffer(cmd) != VK_SUCCESS)
+    if (mFns->vkEndCommandBuffer(mCmdBuffer) != VK_SUCCESS)
     {
         qWarning() << "VulkanDirectBackend: vkEndCommandBuffer failed";
         return;
@@ -331,18 +346,25 @@ void VulkanDirectBackend::finalizeDirectFrame()
     VkSubmitInfo submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &cmd;
+    submit.pCommandBuffers = &mCmdBuffer;
     if (mFns->vkQueueSubmit(mQueue, 1, &submit, mFence) != VK_SUCCESS)
         qWarning() << "VulkanDirectBackend: vkQueueSubmit of the layout barrier failed";
     else
-        mBarrierPending = true;
+        mFenceInFlight = true;
 }
 
 void VulkanDirectBackend::waitForPendingFrames()
 {
     if (mFns && mQueue)
+    {
         mFns->vkQueueWaitIdle(mQueue);
-    mBarrierPending = false;
+        // QueueWaitIdle drains the queue but leaves the fence signaled, and the submit in
+        // finalizeDirectFrame() requires an unsignaled one - resetting an already
+        // unsignaled fence is a no-op.
+        if (mFence)
+            mFns->vkResetFences(mDevice, 1, &mFence);
+    }
+    mFenceInFlight = false;
 }
 
 QImage VulkanDirectBackend::readback()

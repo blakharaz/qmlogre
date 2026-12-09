@@ -112,11 +112,18 @@ private:
     uint32_t mQueueFamily = 0;
     uint32_t mQueueIndex = 0;
 
-    /// Our own one-shot command buffer + fence, used only for the layout transition.
+    /// Our own command buffer + fence, used only for the layout transition. The buffer
+    /// is allocated once in create() and re-recorded every frame (the pool carries
+    /// RESET_COMMAND_BUFFER_BIT for that); the fence wait at the head of
+    /// finalizeDirectFrame() is what makes re-recording safe.
     VkCommandPool mCmdPool = VK_NULL_HANDLE;
     VkCommandBuffer mCmdBuffer = VK_NULL_HANDLE;
     VkFence mFence = VK_NULL_HANDLE;
-    bool mBarrierPending = false; // a barrier submit is waiting in the queue
+    /// Exactly the state of mFence: true while a barrier submit has not been waited and
+    /// reset yet. The submit below requires an unsignaled fence, so the flag may only
+    /// flip back to false together with a vkResetFences (see finalizeDirectFrame and
+    /// waitForPendingFrames).
+    bool mFenceInFlight = false;
 
     /// The image the scene graph is currently drawing into (null before the first
     /// renderTargetForOgreTexture() and after a failed one).
