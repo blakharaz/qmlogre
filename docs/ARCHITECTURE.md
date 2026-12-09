@@ -176,5 +176,6 @@ outside the manager.
 - Working log and measured facts: [PLAN.md](../PLAN.md) (steps 1–14 done or
   closed; §7-stretch zero-copy, §15 ports and §16 input ownership open).
 - CI design: [CI_PLAN.md](../CI_PLAN.md).
-- Open design questions live as GitHub issues (spikes #33, texture-replacement
-  swap #32, Vulkan direct path #31).
+- Open design questions live as GitHub issues (worker-thread spike #33, Vulkan
+  direct path #31); the texture-replacement material swap (#32) landed on
+  `main`.

@@ -47,6 +47,8 @@ Demo options (also available as `OGREQML_*` env vars; the flag wins):
 --renderer=<name or unique fragment>   force a render system instead of ogre.cfg
 --ui-scale=none|area|width|height      overlay scaling rule (default none: reflow, fixed text)
 --windowing=qt|sdl                     Bites' Qt window or an SDL2 window
+--no-vsync                             window without VSync (IMMEDIATE present mode where the
+                                       render system takes it at creation — notably Vulkan)
 ```
 
 ## What's in the tree

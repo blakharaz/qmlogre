@@ -108,8 +108,9 @@ unclosed Qt run ignores SIGINT/SIGTERM); the SDL host ends cleanly on SIGTERM
 ignored by Bites — see PLAN.md §12).
 
 Demo options: `--renderer=<name or unique fragment>`,
-`--ui-scale=none|area|width|height`, `--windowing=qt|sdl` (each also an
-`OGREQML_*` env var; the flag wins).
+`--ui-scale=none|area|width|height`, `--windowing=qt|sdl`, `--no-vsync`
+(each also an `OGREQML_*` env var — `OGREQML_RENDERER`, `OGREQML_UI_SCALE`,
+`OGREQML_WINDOWING`, `OGREQML_VSYNC=0`; the flag wins).
 
 ## Tests
 
