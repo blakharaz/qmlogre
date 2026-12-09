@@ -4,6 +4,7 @@
 
 #include <exception>
 #include <functional>
+#include <new>
 #include <vector>
 
 #include <Ogre.h>
@@ -35,7 +36,20 @@ public:
                 else
                     smgr->destroyEntity(object);
             });
-        node->attachObject(object);
+        try
+        {
+            node->attachObject(object);
+        }
+        catch (const Ogre::Exception&)
+        {
+            clearParent(object);
+            throw;
+        }
+        catch (const std::bad_alloc&)
+        {
+            clearParent(object);
+            throw;
+        }
         mPending.pop_back();
     }
 
@@ -52,6 +66,16 @@ public:
     AttachGuard& operator=(AttachGuard&&) = delete;
 
 private:
+    /// Ogre 14.5.2 links the object to the node before inserting it into the
+    /// node's name index, so a throw there (duplicate name, allocation) leaves
+    /// an "attached" object the node's own cleanup will never detach. Undo the
+    /// link before the guard destroys the object, so no stale parent remains.
+    static void clearParent(Ogre::MovableObject* object)
+    {
+        if (object->isAttached())
+            object->_notifyAttached(nullptr);
+    }
+
     std::vector<std::function<void()>> mPending;
 };
 

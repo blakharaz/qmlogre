@@ -234,16 +234,29 @@ void HeavyScene::discardBuild(Ogre::SceneNode* root)
 void HeavyScene::rollbackFailure(const std::exception& e)
 {
     // Nothing in Ogre's frame boundary catches C++ exceptions: this is the last
-    // line of defence. Restore light mode first, so the scene is safe even if
-    // the rest of the rollback were to throw, then remove the partial build
-    // and clear the pending enabled state for a clean retry.
+    // line of defence. Restore light mode and reset the scene state *before*
+    // touching the partial build, so even a cleanup that throws (material or
+    // mesh lookups allocate) cannot escape the frame callback with a half-reset
+    // scene: the HUD is back on Light Scene and a later toggle retries cleanly.
     mSmgr->setShadowTechnique(Ogre::SHADOWTYPE_NONE);
     qWarning() << "Heavy scene: toggle failed -" << e.what();
-    discardBuild(mRoot);
+    Ogre::SceneNode* root = mRoot;
     mRoot = nullptr;
     mWarmup = 0;
     mEnabled = false;
     emit enabledChanged();
+    try
+    {
+        discardBuild(root);
+    }
+    catch (const Ogre::Exception& cleanup)
+    {
+        qWarning() << "Heavy scene: partial build left behind -" << cleanup.what();
+    }
+    catch (const std::bad_alloc& cleanup)
+    {
+        qWarning() << "Heavy scene: partial build left behind -" << cleanup.what();
+    }
 }
 
 void HeavyScene::buildGrid(Ogre::SceneNode* root, AttachGuard& guard)
