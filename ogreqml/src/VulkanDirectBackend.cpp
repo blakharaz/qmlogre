@@ -17,6 +17,8 @@
 #include <QVulkanFunctions>
 #include <QVulkanInstance>
 
+#include <cstdint>
+
 namespace
 {
     /// One side of a layout transition: the layout to bind the image in, plus the access
@@ -249,18 +251,21 @@ QQuickRenderTarget VulkanDirectBackend::renderTarget() const
 
 QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture* tex, int w, int h)
 {
-    mTarget = QQuickRenderTarget();
-    mImage = VK_NULL_HANDLE;
-
+    // No state is touched until a candidate has passed every check. A rejected candidate
+    // leaves both the scene graph's target and the handover record as they were: the
+    // caller rolls back to the old image, and re-describing it must find the record it
+    // left (zero is describeImage()'s "nothing was accepted" token).
     if (!mDevice)
     {
         qWarning() << "VulkanDirectBackend: renderTargetForOgreTexture before create()";
-        return mTarget;
+        mHandover.describeImage(0);
+        return {};
     }
     if (!tex)
     {
         qWarning() << "VulkanDirectBackend: no Ogre texture to share";
-        return mTarget;
+        mHandover.describeImage(0);
+        return {};
     }
 
     // Safe because the render system was checked in resolveOgreDevice(): a manual 2D
@@ -272,7 +277,8 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     if (!img)
     {
         qWarning() << "VulkanDirectBackend: texture" << tex->getName() << "has no VkImage to share";
-        return mTarget;
+        mHandover.describeImage(0);
+        return {};
     }
 
     const VkFormat fmt = vkFormatFor(tex->getFormat(), tex->isHardwareGammaEnabled());
@@ -280,7 +286,8 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     {
         qWarning() << "VulkanDirectBackend: pixel format" << tex->getFormat()
                    << "cannot be shared with the scene graph";
-        return mTarget;
+        mHandover.describeImage(0);
+        return {};
     }
 
     // Direct mode has no UV sub-region trick: the texture has to be exactly the window,
@@ -289,29 +296,30 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     {
         qWarning() << "VulkanDirectBackend: texture" << tex->getWidth() << "x" << tex->getHeight()
                    << "does not match the window's" << w << "x" << h;
-        return mTarget;
+        mHandover.describeImage(0);
+        return {};
     }
-
-    // Tracking only changes for an image this backend has not seen yet. resizeDirect()'s
-    // rollback path re-describes the *old* image after a failed handover may have left it
-    // in COLOR_ATTACHMENT_OPTIMAL; resetting the record to Ogre's sampled half there would
-    // make the next barrier name a layout the image is not in, and no queue wait repairs
-    // that - only a transition does.
-    if (img != mImage)
-        mHandover.trackFreshImage();
-    else
-        mHandover.retargetSameImage();
-    mImage = img;
-    mWidth = w;
-    mHeight = h;
 
     // COLOR_ATTACHMENT_OPTIMAL is both what we tell the scene graph the image is in and
     // the layout its render pass leaves it in; finalizeDirectFrame() then moves it to the
     // SHADER_READ_ONLY_OPTIMAL that Ogre's sampler binds it in.
-    mTarget = QQuickRenderTarget::fromVulkanImage(img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, fmt, QSize(w, h));
-    if (mTarget.isNull())
+    QQuickRenderTarget target =
+        QQuickRenderTarget::fromVulkanImage(img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, fmt, QSize(w, h));
+    if (target.isNull())
+    {
         qWarning() << "VulkanDirectBackend: QQuickRenderTarget::fromVulkanImage failed";
+        mHandover.describeImage(0);
+        return {};
+    }
 
+    // The identity decision lives in the tested helper: an image not seen before starts
+    // from the sampled half, and re-describing the one already tracked (resize rollback
+    // after a failed finalize) keeps its record, including the reverse step still owed.
+    mHandover.describeImage(reinterpret_cast<std::uintptr_t>(img));
+    mImage = img;
+    mWidth = w;
+    mHeight = h;
+    mTarget = target;
     return mTarget;
 }
 

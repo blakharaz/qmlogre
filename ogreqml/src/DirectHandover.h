@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 
 /// Which half of the layout ping-pong the shared image is in.
@@ -36,20 +37,18 @@ struct HandoverStep
 class DirectHandover
 {
 public:
-    /// Starts tracking a different image. A new image is in the sampled half when the
-    /// scene starts using it and has no step behind it yet.
-    void trackFreshImage()
+    /// Re-describe the image the backend is about to hand to the scene graph. `identity`
+    /// is the backend's VkImage cast to an opaque token; zero means the candidate was
+    /// rejected, so no target changed. A token not seen before starts a fresh record;
+    /// a known token and a rejection both keep it - a resize rollback re-describes the
+    /// old image with the record it already had, and only a submitted transition (not a
+    /// description, and not a queue wait) changes the image's layout.
+    void describeImage(std::uintptr_t identity)
     {
-        mHalf = ImageHalf::Sampler;
-        mFirst = true;
-    }
-
-    /// The same image was described again (a resize rolled back to it after a failed
-    /// handover). Deliberately does nothing: the record already says where the image is,
-    /// and no queue wait changes that - only a transition does. Called explicitly so the
-    /// rollback path states which of the two cases it is in.
-    void retargetSameImage() const
-    {
+        if (identity == 0 || identity == mIdentity)
+            return; // nothing was accepted, or the record still describes this image
+        mIdentity = identity;
+        trackFreshImage();
     }
 
     /// The forward half (sampled -> drawable), or nullopt when the image is already
@@ -87,6 +86,15 @@ public:
     }
 
 private:
+    /// A new image is in the sampled half when the scene starts using it and has no step
+    /// behind it yet. Only describeImage() decides that an image is new.
+    void trackFreshImage()
+    {
+        mHalf = ImageHalf::Sampler;
+        mFirst = true;
+    }
+
+    std::uintptr_t mIdentity = 0;
     ImageHalf mHalf = ImageHalf::Sampler;
     bool mFirst = true;
 };

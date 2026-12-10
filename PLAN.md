@@ -260,6 +260,14 @@ uses EGL. Consequences observed:
       (`QmlOverlayHost::resize()`) restart at `0 -> 2` each time, i.e. the fresh-image half
       of the machine really runs on resize. Values are byte-identical to the pre-refactor
       code, which is what made the extraction safe.
+      - The image identity now lives in that seam (`describeImage()`), not in a member the
+      backend clears before comparing it: `renderTargetForOgreTexture()` touches no state
+      until a candidate passes every check, reports a rejected candidate with the token 0,
+      and only then commits the target, image and size. Re-describing the same token keeps
+      the SceneGraph half and the owed reverse step; a different token resets it. The
+      headless suite covers those three decisions (same / rejected / different token);
+      the backend's commit-on-accept order itself needs a GPU and remains measured-only,
+      not unit-tested.
       behind `--direct` / `OGREQML_DIRECT=1` + the `OGREQML_VULKAN_DIRECT` build option;
       readback stays the default and the fallback for every other render system. The
       component reads Ogre's handles through the plugin's *headers* only - Ogre ships

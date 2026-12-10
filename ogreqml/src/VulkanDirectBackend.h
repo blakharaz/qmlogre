@@ -140,8 +140,10 @@ private:
     /// waitForPendingFrames).
     bool mFenceInFlight = false;
 
-    /// The image the scene graph is currently drawing into (null before the first
-    /// renderTargetForOgreTexture() and after a failed one).
+    /// The image the scene graph is currently drawing into (null until the first
+    /// accepted renderTargetForOgreTexture()). A rejected candidate leaves it alone,
+    /// because the scene graph still holds the old target and the caller rolls back
+    /// to that image; its handed-over identity is tracked in DirectHandover.
     VkImage mImage = VK_NULL_HANDLE;
 
     /// Which half of the ping-pong the image is in and which half-step is due next.
