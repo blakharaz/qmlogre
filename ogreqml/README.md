@@ -82,6 +82,35 @@ nothing about scenes, so a QML file that uses such a name must tolerate it being
 `typeof name === "object"` before using it): that is what lets the same QML run in a minimal
 application that registers nothing.
 
+### Input ownership and keyboard
+
+Both devices belong to the QML overlay by default. The switches are callable at any time —
+before `initApp()` or mid-run (`QmlRenderTarget`, `QmlOverlayHost` and `QmlOverlayApplication`
+all mirror them):
+
+```cpp
+app.setUiMouseEnabled(false);  // scene owns drags/clicks everywhere; overlay keeps drawing
+app.setUiKeysEnabled(false);   // keys no longer reach QML (text fields, etc.)
+```
+
+Mouse off means no mouse event is delivered to the Quick window and `wantsMouse(x, y)` reports
+false at every position, so a camera controller's hit test no longer vetoes a drag over a panel.
+Turning it off clears held-button state; turning the keyboard off releases the Quick window's
+active focus. Switching back on does not restore focus — the user clicks the field again.
+
+Keyboard events are converted from `OgreBites::KeyboardEvent` to `QKeyEvent` and delivered
+synchronously through the same path as mouse events. The sym table accepts both encodings:
+printable ASCII on both hosts, raw `Qt::Key` values for special keys from Bites' Qt bridge, and
+SDL keycodes from its SDL host. Auto-repeat is passed through. Two bridge limitations are
+deliberate and cannot be fixed from the component: `keysym.mod` is commented out in Bites'
+Qt bridge (so modifiers are lost and typed text is unshifted ASCII), and no `TEXTINPUT` event
+is produced (text is synthesized from the key sym). The upstream candidate is to propagate
+`keysym.mod` in that bridge.
+
+**What the switches do not do:** scene key/mouse listeners still receive *every* event — Bites
+fans out to all listeners and ignores their return values. Gating a scene action on the mode is
+the application's decision, exactly like `OrbitInput`'s `wantsMouse()` hit-test opt-out.
+
 ### A panel declared in `.overlay` XML
 
 The programmatic path (`QmlOverlayPanel`, used internally by `QmlOverlayHost`) is not the only way

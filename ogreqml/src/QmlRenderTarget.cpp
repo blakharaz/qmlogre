@@ -1,5 +1,8 @@
 #include "QmlRenderTarget.h"
 
+#include "HeldPressEvents.h"
+#include "InputFocus.h"
+#include "InputOwnership.h"
 #include "InputTranslation.h"
 #include "OverlayScaling.h"
 
@@ -7,6 +10,7 @@
 #include <QDebug>
 #include <QFile>
 #include <QGuiApplication>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QQmlContext>
 #include <QQuickGraphicsConfiguration>
@@ -18,7 +22,7 @@
 #include <format>
 
 QmlRenderTarget::QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback, OverlayRenderPath path)
-    : mWindow(win)
+    : mWindow(win), mPressedEvents(std::make_unique<HeldPressEvents>())
 {
     // The render system is already chosen when the overlay is constructed (after
     // ApplicationContext::initApp), so everything driver-specific is picked here.
@@ -299,7 +303,8 @@ bool QmlRenderTarget::initialize(const QString& qmlFile)
     {
         item->setParentItem(mQuickWindow->contentItem());
         item->setSize(QSizeF(mWidth, mHeight));
-        item->forceActiveFocus();
+        if (UiInputOwnership{mUiMouseEnabled, mUiKeysEnabled}.acceptsKeys())
+            item->forceActiveFocus();
     }
 
     mBackend->doneCurrent();
@@ -615,16 +620,61 @@ static bool itemWantsMouse(const QQuickItem* item, const QPointF& point)
     return false;
 }
 
+void QmlRenderTarget::setUiMouseEnabled(bool on)
+{
+    if (on == mUiMouseEnabled)
+        return;
+    mUiMouseEnabled = on;
+    if (!on)
+    {
+        // A switch mid-drag must not leave held buttons behind: the next
+        // forwarded move would be interpreted as a drag after switching back.
+        // The Quick grab also has to go: MouseArea's own press-and-hold timer
+        // survives our button mask and would fire after the user let go. The
+        // ungrab cancels the interaction without synthesizing a release, so
+        // no clicked() fires on the way out (review round on PR #80).
+        if (mQuickWindow && !mPressedEvents->empty())
+        {
+            // Move the events out before cancelling: ungrabMouse() emits
+            // canceled synchronously, and a callback can re-enter this setter.
+            // The outer cancellation must still own valid events afterwards.
+            const auto presses = mPressedEvents->takeAll();
+            for (const auto& press : presses)
+                cancelQuickMouseGrab(*mQuickWindow, press.get());
+        }
+        mButtons = UiInputOwnership::buttonsAfterMouseOff(mButtons);
+    }
+    qInfo() << "QmlRenderTarget: mouse belongs to" << (on ? "the QML overlay" : "the scene");
+}
+
+void QmlRenderTarget::setUiKeysEnabled(bool on)
+{
+    if (on == mUiKeysEnabled)
+        return;
+    mUiKeysEnabled = on;
+    if (!on && mQuickWindow)
+    {
+        // Nothing in the scene graph should keep a keyboard focus the user can
+        // no longer type into. Qt Quick has no public clearFocus on the window;
+        // clearing only the focused child used to be believed enough, but a
+        // headless test shows the enclosing focus scope (every Controls
+        // TextField has one) keeps the active focus - hence the full chain
+        // release in InputFocus.h.
+        releaseOverlayFocus(*mQuickWindow);
+    }
+    qInfo() << "QmlRenderTarget: keyboard belongs to" << (on ? "the QML overlay" : "the scene");
+}
 bool QmlRenderTarget::wantsMouse(float x, float y) const
 {
-    if (!mInitialized || !mQuickWindow)
+    const UiInputOwnership ownership{mUiMouseEnabled, mUiKeysEnabled};
+    if (!ownership.acceptsMouse() || !mInitialized || !mQuickWindow)
         return false;
 
     const QQuickItem* root = mQuickWindow->contentItem();
     if (!root)
         return false;
 
-    return itemWantsMouse(root, QPointF(x, y));
+    return ownership.wantsMouse(itemWantsMouse(root, QPointF(x, y)));
 }
 
 static QQuickItem* findItemByName(QQuickItem* item, const QString& objectName)
@@ -648,7 +698,7 @@ QQuickItem* QmlRenderTarget::itemByName(const QString& objectName) const
 
 bool QmlRenderTarget::mousePressed(const OgreBites::MouseButtonEvent& evt)
 {
-    if (!mInitialized || !mQuickWindow)
+    if (!UiInputOwnership{mUiMouseEnabled, mUiKeysEnabled}.acceptsMouse() || !mInitialized || !mQuickWindow)
         return false;
 
     Qt::MouseButton btn = ogreButtonToQt(evt.button);
@@ -657,15 +707,29 @@ bool QmlRenderTarget::mousePressed(const OgreBites::MouseButtonEvent& evt)
 
     mButtons |= btn;
 
-    QMouseEvent qEvt(QEvent::MouseButtonPress, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), btn, mButtons,
-                     Qt::NoModifier);
-    deliverToQuick(qEvt);
+    auto qEvt = std::make_unique<QMouseEvent>(QEvent::MouseButtonPress, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y),
+                                              btn, mButtons, Qt::NoModifier);
+    deliverToQuick(*qEvt);
+    if (!mUiMouseEnabled)
+    {
+        // A QML onPressed handler can switch ownership off during delivery.
+        // The first cancellation then ran before Quick installed the implicit
+        // grab and the handler's passive grab, so repeat it now that the whole
+        // event has been delivered (review follow-up on PR #80).
+        cancelQuickMouseGrab(*mQuickWindow, qEvt.get());
+    }
+    else
+    {
+        // PointerHandler grabs live on this event; keep it until the release so
+        // an ownership switch between events can cancel them too.
+        mPressedEvents->press(btn, std::move(qEvt));
+    }
     return true;
 }
 
 bool QmlRenderTarget::mouseReleased(const OgreBites::MouseButtonEvent& evt)
 {
-    if (!mInitialized || !mQuickWindow)
+    if (!UiInputOwnership{mUiMouseEnabled, mUiKeysEnabled}.acceptsMouse() || !mInitialized || !mQuickWindow)
         return false;
 
     Qt::MouseButton btn = ogreButtonToQt(evt.button);
@@ -677,12 +741,13 @@ bool QmlRenderTarget::mouseReleased(const OgreBites::MouseButtonEvent& evt)
     QMouseEvent qEvt(QEvent::MouseButtonRelease, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), btn, mButtons,
                      Qt::NoModifier);
     deliverToQuick(qEvt);
+    mPressedEvents->release(btn);
     return true;
 }
 
 bool QmlRenderTarget::mouseMoved(const OgreBites::MouseMotionEvent& evt) const
 {
-    if (!mInitialized || !mQuickWindow)
+    if (!UiInputOwnership{mUiMouseEnabled, mUiKeysEnabled}.acceptsMouse() || !mInitialized || !mQuickWindow)
         return false;
 
     // Carrying mButtons is what makes drags (slider handles etc.) work;
@@ -693,7 +758,35 @@ bool QmlRenderTarget::mouseMoved(const OgreBites::MouseMotionEvent& evt) const
     return true;
 }
 
-// Deliver an input event to the Quick window. The event is borrowed (stack
+bool QmlRenderTarget::keyPressed(const OgreBites::KeyboardEvent& evt) const
+{
+    return deliverKeyEvent(evt, QEvent::KeyPress);
+}
+
+bool QmlRenderTarget::keyReleased(const OgreBites::KeyboardEvent& evt) const
+{
+    return deliverKeyEvent(evt, QEvent::KeyRelease);
+}
+
+bool QmlRenderTarget::deliverKeyEvent(const OgreBites::KeyboardEvent& evt, QEvent::Type type) const
+{
+    if (const UiInputOwnership ownership{mUiMouseEnabled, mUiKeysEnabled};
+        !ownership.acceptsKeys() || !mInitialized || !mQuickWindow)
+        return false;
+
+    const KeyTranslation translated = ogreKeySymToQt(evt.keysym.sym);
+    if (!translated.isValid())
+        return false;
+
+    // No modifiers cross the Bites bridge (keysym.mod is commented out there),
+    // and auto-repeat is the only bit the KeyboardEvent carries - pass it on so
+    // held-key behaviour in QML matches the SDL convention.
+    QKeyEvent qEvt(type, int(translated.key), Qt::NoModifier, translated.text, evt.repeat != 0);
+    deliverToQuick(qEvt);
+    return true;
+}
+
+// Deliver a mouse or key event to the Quick window. The event is borrowed (stack
 // object at the call site): synchronous delivery means the window is done with
 // it before this call returns.
 //
@@ -707,7 +800,12 @@ bool QmlRenderTarget::mouseMoved(const OgreBites::MouseMotionEvent& evt) const
 // Sending synchronously keeps press and release inside the same point
 // lifetime: the button handles the release, fires clicked() and drops its own
 // grab before the platform's bookkeeping can interfere.
-void QmlRenderTarget::deliverToQuick(QMouseEvent& evt) const
+//
+// Key events ride the same path. Bites' _fireInputEvent filters by winId, so
+// what we deliver to the offscreen QQuickWindow never comes back around into
+// the scene listeners (measured for the mouse in §14, and counted per physical
+// key for the keyboard: one scene dispatch and one QML dispatch per key).
+void QmlRenderTarget::deliverToQuick(QEvent& evt) const
 {
     QCoreApplication::sendEvent(mQuickWindow.get(), &evt);
 }

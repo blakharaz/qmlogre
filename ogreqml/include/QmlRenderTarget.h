@@ -2,6 +2,7 @@
 
 #include "OverlayBackend.h"
 
+#include <QEvent>
 #include <QHash>
 #include <QImage>
 #include <QObject>
@@ -16,6 +17,8 @@
 
 #include <Ogre.h>
 #include <OgreInput.h>
+
+class HeldPressEvents; // internal seam, defined in ogreqml/src/HeldPressEvents.h
 
 // Field/method counts (S1820/S1448): this class is one overlay's state hub - the
 // fields are the three resource groups (Ogre texture, Qt Quick view, backend) and
@@ -141,19 +144,43 @@ public:
     /// must then skip allocation/upload instead of writing through no context.
     bool activateOgreContext();
 
+    /// Per-device input ownership (issue #60). Both default to true - today's
+    /// behaviour. Callable at any time, before initialize() or mid-run:
+    /// turning the mouse off stops mouse delivery and makes wantsMouse() false
+    /// everywhere (the scene owns drags even over the panels); turning the
+    /// keyboard off stops key delivery to QML. Scene listeners always receive
+    /// every event either way - Bites ignores listener return values.
+    void setUiMouseEnabled(bool on);
+    bool uiMouseEnabled() const
+    {
+        return mUiMouseEnabled;
+    }
+    void setUiKeysEnabled(bool on);
+    bool uiKeysEnabled() const
+    {
+        return mUiKeysEnabled;
+    }
+
     /// True when an interactive Qt Quick control is under this window position.
-    /// Used to keep scene-orbiting and UI handling from fighting.
+    /// Used to keep scene-orbiting and UI handling from fighting; always false
+    /// while the mouse belongs to the scene.
     bool wantsMouse(float x, float y) const;
 
     // Input forwarding
     bool mousePressed(const OgreBites::MouseButtonEvent& evt);
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt);
     bool mouseMoved(const OgreBites::MouseMotionEvent& evt) const;
+    bool keyPressed(const OgreBites::KeyboardEvent& evt) const;
+    bool keyReleased(const OgreBites::KeyboardEvent& evt) const;
 
 private:
-    /// Hands a mouse event to the Quick window, see the definition for why
-    /// synchronous delivery is required. The event is borrowed, not owned.
-    void deliverToQuick(QMouseEvent& evt) const;
+    /// Hands an input event (mouse or key) to the Quick window, see the
+    /// definition for why synchronous delivery is required. The event is
+    /// borrowed, not owned.
+    void deliverToQuick(QEvent& evt) const;
+    /// Shared conversion + gated delivery for both key ends; returns false
+    /// when the event was not handed to Quick (off switch, unknown sym).
+    bool deliverKeyEvent(const OgreBites::KeyboardEvent& evt, QEvent::Type type) const;
 
     /// The two halves of a QML frame; only renderIfDirty() calls them, so the
     /// readback can never run against an FBO that was not just redrawn. Each
@@ -236,4 +263,14 @@ private:
     /// Buttons currently held down, needed so that mouse-move events carry
     /// Qt's `buttons` field (Qt Quick uses it to tell drag from hover).
     Qt::MouseButtons mButtons = Qt::NoButton;
+
+    /// Press events whose Quick grabs are still live, one per held button.
+    /// Defined in the src/ seam so the public header stays free of Qt GUI
+    /// event types and internal ownership rules.
+    std::unique_ptr<HeldPressEvents> mPressedEvents;
+
+    /// The rules these two flags drive live in the headless-tested
+    /// UiInputOwnership seam (src/InputOwnership.h).
+    bool mUiMouseEnabled = true;
+    bool mUiKeysEnabled = true;
 };

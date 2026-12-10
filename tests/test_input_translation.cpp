@@ -49,6 +49,99 @@ private slots:
         QCOMPARE(ogreButtonToQt(5), Qt::NoButton); // BUTTON_WHEEL_DOWN
         QCOMPARE(ogreButtonToQt(42), Qt::NoButton);
     }
+
+    void printableKeysBecomeText() const
+    {
+        // The Qt bridge lowercases printable keys; the SDL host sends real
+        // SDL codes (which are ASCII for printable keys). Both encodings have
+        // to land in a QML TextField as unshifted text (issue #61).
+        const KeyTranslation lower = ogreKeySymToQt('a');
+        QVERIFY(lower.isValid());
+        QCOMPARE(lower.key, Qt::Key_A);
+        QCOMPARE(lower.text, QStringLiteral("a"));
+
+        const KeyTranslation upper = ogreKeySymToQt('A');
+        QCOMPARE(upper.key, Qt::Key_A);
+        QCOMPARE(upper.text, QStringLiteral("a"));
+
+        QCOMPARE(ogreKeySymToQt('1').text, QStringLiteral("1"));
+        QCOMPARE(ogreKeySymToQt(' ').key, Qt::Key_Space);
+        QCOMPARE(ogreKeySymToQt(' ').text, QStringLiteral(" "));
+    }
+
+    void controlKeysUseBothEncodings() const
+    {
+        // Escape and Return are special-cased by the Qt bridge; Delete is the
+        // ASCII DEL value in OgreInput.h. None of them produces typed text.
+        QCOMPARE(ogreKeySymToQt(27).key, Qt::Key_Escape);
+        QCOMPARE(ogreKeySymToQt(13).key, Qt::Key_Return);
+        QCOMPARE(ogreKeySymToQt(127).key, Qt::Key_Delete);
+        QVERIFY(ogreKeySymToQt(27).text.isEmpty());
+    }
+
+    void qtBridgeSendsRawQtKeys() const
+    {
+        // Ogre's Qt bridge leaves non-printable keys as raw Qt::Key values:
+        // std::tolower() passes the large values through unchanged (measured
+        // on this toolchain, see PLAN.md §16).
+        QCOMPARE(ogreKeySymToQt(Qt::Key_Left).key, Qt::Key_Left);
+        QCOMPARE(ogreKeySymToQt(Qt::Key_Up).key, Qt::Key_Up);
+        QCOMPARE(ogreKeySymToQt(Qt::Key_F2).key, Qt::Key_F2);
+        QCOMPARE(ogreKeySymToQt(Qt::Key_F3).key, Qt::Key_F3);
+        QVERIFY(ogreKeySymToQt(Qt::Key_Left).text.isEmpty());
+    }
+
+    void sdlHostSendsSdlKeycodes() const
+    {
+        // SDL's F2/F3 and arrow codes are the values the demo's shortcuts and
+        // the QML field see on --windowing=sdl. F1 = (1<<30)|0x3A in OgreInput.h.
+        constexpr int sdlBase = 1 << 30;
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x3B).key, Qt::Key_F2);
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x3C).key, Qt::Key_F3);
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x50).key, Qt::Key_Left);
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x4F).key, Qt::Key_Right);
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x4D).key, Qt::Key_End);
+    }
+
+    void sdlHostSendsKeypadKeycodes() const
+    {
+        // Regression (CodeRabbit review of #61): with --windowing=sdl the
+        // keypad arrives as (1<<30)|scancode - Bites' SDLInputMapping.h copies
+        // keysym.sym verbatim and OgreInput.h's SDL compat enum names the same
+        // values (KP_1 = 0x40000059). They must type into a TextField like the
+        // main-row digits do, not be rejected.
+        constexpr int sdlBase = 1 << 30;
+        const KeyTranslation one = ogreKeySymToQt(sdlBase | 0x59); // SDLK_KP_1
+        QVERIFY(one.isValid());
+        QCOMPARE(one.key, Qt::Key_1);
+        QCOMPARE(one.text, QStringLiteral("1"));
+
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x61).key, Qt::Key_9); // KP_9
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x62).key, Qt::Key_0); // KP_0
+
+        const KeyTranslation period = ogreKeySymToQt(sdlBase | 0x63); // KP_PERIOD
+        QCOMPARE(period.key, Qt::Key_Period);
+        QCOMPARE(period.text, QStringLiteral("."));
+
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x57).text, QStringLiteral("+")); // KP_PLUS
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x56).text, QStringLiteral("-")); // KP_MINUS
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x55).key, Qt::Key_Asterisk);     // KP_MULTIPLY
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x54).key, Qt::Key_Slash);        // KP_DIVIDE
+
+        // Keypad Enter has its own Qt code; it must not be swallowed.
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x58).key, Qt::Key_Enter); // SDLK_KP_ENTER
+        QCOMPARE(ogreKeySymToQt(int(Qt::Key_Enter)).key, Qt::Key_Enter);
+    }
+
+    void unusableKeysAreRejected() const
+    {
+        // Modifiers arrive with no `mod` bits in the bridge, and unknown codes
+        // would inject bogus keys into a text field. Both are skipped.
+        QVERIFY(!ogreKeySymToQt(0).isValid());
+        QVERIFY(!ogreKeySymToQt(Qt::Key_Shift).isValid());
+        QVERIFY(!ogreKeySymToQt((1 << 30) | 0xE1).isValid()); // SDLK_LSHIFT
+        QVERIFY(!ogreKeySymToQt(4242).isValid());
+    }
 };
 
 QTEST_APPLESS_MAIN(TestInputTranslation)
