@@ -1,8 +1,10 @@
 # AGENTS.md — working rules for AI agents
 
 Repository: a hardened prototype + reusable component (`ogreqml/`) that renders
-a Qt Quick (QML) UI offscreen and composites it over an Ogre 3D scene via CPU
-readback into an Ogre texture. Linux/X11 + Ogre 14.5.2 + Qt 6.8+ only, today.
+a Qt Quick (QML) UI offscreen and composites it over an Ogre 3D scene — by
+default via CPU readback into an Ogre texture, zero-copy (`--direct`,
+`VulkanDirectBackend`) on the Vulkan render system. Linux/X11 + Ogre 14.5.2 +
+Qt 6.8+ only, today.
 
 ## Hard rules
 
@@ -14,10 +16,11 @@ readback into an Ogre texture. Linux/X11 + Ogre 14.5.2 + Qt 6.8+ only, today.
    EGL/GLX combination without which the overlay silently dies. Smoke test:
    `timeout 5s ./run.sh --renderer='3+'; echo $?` — exit **124 means only
    "did not crash"**, 134/139 are abort/segfault. A pass also requires the log
-   to contain `Using render system` and no `failed to initialize the QML
-   overlay` line: without a saved `ogre.cfg` or `--renderer`, Bites' config
-   dialog sits waiting (also exit 124), and a dead overlay only logs a warning
-   while the demo keeps running.
+   to contain the readiness line `Overlay path:` (logged once the overlay is
+   initialized — `Using render system` is earlier and not sufficient) and no
+   `failed to initialize the QML overlay` line: without a saved `ogre.cfg` or
+   `--renderer`, Bites' config dialog sits waiting (also exit 124), and a dead
+   overlay only logs a warning while the demo keeps running.
 3. **PLAN.md is the engineering memory.** Runtime facts discovered while
    working go into PLAN.md (with the measurement setup); stale or wrong
    numbers get explicitly corrected, not silently deleted. Code comments here
@@ -41,11 +44,12 @@ readback into an Ogre texture. Linux/X11 + Ogre 14.5.2 + Qt 6.8+ only, today.
 ```sh
 cmake -S . -B build -G Ninja && cmake --build build -j   # demo + ogreqml + tests
 ctest --test-dir build --output-on-failure               # the only automated tests
-./run.sh [--renderer=<frag>] [--ui-scale=…] [--windowing=qt|sdl]
+./run.sh [--renderer=<frag>] [--ui-scale=…] [--windowing=qt|sdl] [--direct]
 scripts/verify-installed-package.sh                      # install + external-consumer chain
 ```
 
-CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`.
+CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`,
+`OGREQML_VULKAN_DIRECT` (ON default).
 Dependencies: Qt via `CMAKE_PREFIX_PATH`; Ogre via pkg-config (default
 `/usr/local/ogre/lib/pkgconfig`, recorded at configure time).
 
@@ -57,13 +61,13 @@ enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
 | Path | Role |
 |---|---|
 | `ogreqml/include/` | public API (the layering + backend contract are documented there) |
-| `ogreqml/src/` | internals; `*Backend.*` are the driver-specific layer |
+| `ogreqml/src/` | internals; `*Backend.*` are the driver-specific layer; `vulkan-shim/` vendors the volk/vk_mem_alloc names Ogre's plugin headers need (excluded from clang-format) |
 | `main.cpp`, `HeavyScene.*`, `overlay.qml`, `*Controls.*`, `FpsCounters.*` | demo app (measurement toggles live here) |
 | `tests/` | headless Qt Test suites (`ctest`) |
 | `examples/consumer/` | minimal external consumer of the installed package |
 | `docs/ARCHITECTURE.md` | pipeline, layers, seam, future Windows/macOS platforms |
 | `docs/CONTRIBUTING.md` | env setup, CI layout, conventions |
-| `PLAN.md` | steps + measured-fact log; §14 bug hunt, §15 ports, §16 input ownership |
+| `PLAN.md` | steps + measured-fact log — reference sections by title, numbers shift as tracks land/close; §14 bug hunt and §15 porting are the stable anchors |
 | `CI_PLAN.md`, `.github/workflows/` | CI design and pipeline (`ci-gate` is the required check) |
 
 ## Gotchas that cost hours if unknown
@@ -72,12 +76,18 @@ enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
   draw the overlay; Bites' own OverlaySystem sits on an internal dummy scene.
 - End apps with `shutdownOverlay()` → `shutdown()`, never `closeApp()`:
   `closeApp()` saves ogre.cfg and makes a one-off `--renderer=` permanent.
-- The QML context never shares with Ogre's; the two stacks meet only via the
-  CPU readback (`readbackInto()`, premultiplied A8R8G8B8). The split pump uses
-  two QTimers but one thread — keep it that way unless a redesign says otherwise.
+- Default path: the QML context never shares with Ogre's — the stacks meet via
+  the CPU readback (`readbackInto()`, premultiplied A8R8G8B8). `--direct`
+  (Vulkan RS only) is the exception: Qt Quick draws into the Ogre texture's
+  own `VkImage` on Ogre's device/queue, and the image-layout handover state
+  machine (fence-in-flight flag, first transition from `UNDEFINED`) is delicate
+  — read `VulkanDirectBackend.h` before touching that area.
+- The split pump uses two QTimers but one thread — keep it that way unless a
+  redesign says otherwise.
 - X11-specific code is exactly one file (`XcbSyncAck.*`, `_NET_WM_SYNC_REQUEST`).
-- Docs-only PRs: CI stays in the fast lane (build matrix skipped) but the
-  Sonar gate still runs and must pass — except on fork PRs, where the scan
-  step is skipped (no secrets) and a green `ci-gate` does not prove a scan ran.
+- Docs-only PRs (markdown under `ogreqml/**` counts as docs) stay in the fast
+  lane (build matrix skipped) but the Sonar gate still runs and must pass —
+  except on fork PRs, where the scan step is skipped (no secrets) and a green
+  `ci-gate` does not prove a scan ran.
 - SDL host quirks: SIGINT swallowed, window close ignored by Bites; stop with
   SIGTERM. Qt host: stop by closing the window.

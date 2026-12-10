@@ -133,6 +133,7 @@ jobs:
               - 'CMakeLists.txt'
               - 'cmake/**'
               - 'ogreqml/**'
+              - '!ogreqml/**/*.md'    # component docs are docs-only: keep the fast lane (CI_PLAN §2.1)
               - '*.cpp'
               - '*.h'
               - '*.qml'

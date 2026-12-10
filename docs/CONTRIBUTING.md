@@ -37,7 +37,9 @@ cmake --build ogre-build --parallel && cmake --install ogre-build
 
 `/usr/local/ogre` is not arbitrary: `CMakeLists.txt` bakes that prefix (or the
 directory that actually supplied `OGRE.pc` at configure time) into the installed
-package config, so consumers need no `PKG_CONFIG_PATH` setup.
+package config, so a consumer needs no `PKG_CONFIG_PATH` setup **as long as the
+recorded path stays valid** — a consumer whose Ogre lives elsewhere must point
+its own `PKG_CONFIG_PATH` at that install's `pkgconfig` dir.
 
 ### Qt
 
@@ -65,8 +67,9 @@ ctest --test-dir build --output-on-failure    # headless unit tests
 
 Useful CMake options: `OGREQML_SHARED=ON` (component as shared library),
 `OGREQML_BUILD_TESTS=OFF`, `OGREQML_COVERAGE=ON` (gcov instrumentation — the CI
-coverage leg). `CMAKE_PREFIX_PATH` must point at Qt; Ogre is found via
-pkg-config.
+coverage leg), `OGREQML_VULKAN_DIRECT` (ON by default; the zero-copy backend
+compiles only when Vulkan headers resolve). `CMAKE_PREFIX_PATH` must point at
+Qt; Ogre is found via pkg-config.
 
 ### Why `run.sh` is required
 
@@ -89,7 +92,7 @@ overlay — but only through the Qt host; keep using `run.sh`.
 
 ```sh
 log=$(timeout 5s ./run.sh --renderer="3+" 2>&1); ec=$?
-echo "exit=$ec"; grep -c 'Using render system' <<<"$log"; grep -c 'failed to initialize the QML overlay' <<<"$log"
+echo "exit=$ec"; grep -c 'Overlay path:' <<<"$log"; grep -c 'failed to initialize the QML overlay' <<<"$log"
 ```
 
 - exit **124** — killed by the timeout while still running: no crash.
@@ -99,8 +102,11 @@ echo "exit=$ec"; grep -c 'Using render system' <<<"$log"; grep -c 'failed to ini
 live process: without a saved `ogre.cfg` **and** without `--renderer=`, Bites'
 config dialog waits for input before the render loop ever starts; and an
 overlay that fails to initialize only logs `failed to initialize the QML
-overlay, continuing without it` while the demo carries on. A pass is: exit 124,
-a `Using render system` line in the log, and no overlay-init failure line.
+overlay, continuing without it` while the demo carries on. A pass is: exit
+124, the readiness line `Overlay path:` in the log (logged by
+`QmlOverlayHost::initialize()` after the overlay is up — `Using render system`
+appears earlier, before the window and the overlay exist), and no
+overlay-init failure line.
 
 Stopping an interactive run: the Qt host ends by closing its window (an
 unclosed Qt run ignores SIGINT/SIGTERM); the SDL host ends cleanly on SIGTERM
@@ -108,9 +114,10 @@ unclosed Qt run ignores SIGINT/SIGTERM); the SDL host ends cleanly on SIGTERM
 ignored by Bites — see PLAN.md §12).
 
 Demo options: `--renderer=<name or unique fragment>`,
-`--ui-scale=none|area|width|height`, `--windowing=qt|sdl`, `--no-vsync`
-(each also an `OGREQML_*` env var — `OGREQML_RENDERER`, `OGREQML_UI_SCALE`,
-`OGREQML_WINDOWING`, `OGREQML_VSYNC=0`; the flag wins).
+`--ui-scale=none|area|width|height`, `--windowing=qt|sdl`, `--no-vsync`,
+`--direct` (each also an `OGREQML_*` env var — `OGREQML_RENDERER`,
+`OGREQML_UI_SCALE`, `OGREQML_WINDOWING`, `OGREQML_VSYNC=0`, `OGREQML_DIRECT=1`;
+the flag wins).
 
 ## Tests
 
@@ -144,7 +151,8 @@ needs which environment.
 - `style` — clang-format + qmllint, always.
 - `changes` — path filter; **docs/plan-only PRs skip the build matrix** (the
   Sonar leg's build/test still runs, failing closed — but see the fork-PR
-  exception under `sonar`).
+  exception under `sonar`). Markdown under `ogreqml/` counts as docs, not
+  build input.
 - `deps` — restores (or builds, or downloads from `toolchain.yml` releases)
   the pinned Qt + Ogre trees, cached per `TOOLCHAIN_REVISION`.
 - `build` — 4-leg matrix (gcc/clang × Release/Debug × static/shared) +

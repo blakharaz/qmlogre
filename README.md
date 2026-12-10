@@ -23,7 +23,9 @@ needs 3.20), SDL2, X11/xcb. The exact setup, including how to build Ogre with
 the right options, is in [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
 
 ```sh
-cmake -S . -B build -G Ninja && cmake --build build -j   # build demo + ogreqml + tests
+# CMAKE_PREFIX_PATH: needed when Qt lives outside CMake's system search paths
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64
+cmake --build build -j
 ctest --test-dir build --output-on-failure               # headless unit tests (no GPU/display)
 ./run.sh                                                 # launch the demo — do NOT run the binary directly
 timeout 5s ./run.sh --renderer="3+"; echo $?             # smoke run (see the exit-code note below)
@@ -49,6 +51,9 @@ Demo options (also available as `OGREQML_*` env vars; the flag wins):
 --windowing=qt|sdl                     Bites' Qt window or an SDL2 window
 --no-vsync                             window without VSync (IMMEDIATE present mode where the
                                        render system takes it at creation — notably Vulkan)
+--direct                               zero-copy overlay: Qt Quick renders into the Ogre texture
+                                       itself (Vulkan render system only; reported fallback to
+                                       readback elsewhere)
 ```
 
 ## What's in the tree
@@ -71,11 +76,13 @@ Demo options (also available as `OGREQML_*` env vars; the flag wins):
 cmake --install build --prefix /your/prefix     # library, headers, OgreQmlConfig.cmake
 ```
 
-The consumer finds it through `CMAKE_PREFIX_PATH` (the package config re-finds
-Qt and the Ogre pkg-config modules itself):
+The consumer finds it through `CMAKE_PREFIX_PATH` — include the install prefix
+**and** the Qt prefix (the package config re-finds Qt6; the Ogre pkg-config
+modules are located through the path recorded at build time, see the caveat in
+[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md#ogre)):
 
 ```sh
-cmake -S myapp -B myapp-build -DCMAKE_PREFIX_PATH=/your/prefix
+cmake -S myapp -B myapp-build -DCMAKE_PREFIX_PATH="/your/prefix;/path/to/Qt/6.12.1/gcc_64"
 ```
 
 ```cmake
@@ -102,7 +109,7 @@ Ogre recipe, then an `ogreqml` recipe) is outlined in
 |---|---|
 | Required | Ogre GL3Plus + Qt `xcb` (through `run.sh`) |
 | Supported | legacy GL, `--renderer=` selection, SDL window host |
-| Experimental | Ogre Vulkan render system; native Wayland; Windows/macOS + D3D11/Metal (planned, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#future-platforms-windowsmacos)) |
+| Experimental | Ogre Vulkan render system (readback, and the opt-in `--direct` zero-copy path), native Wayland; Windows/macOS + D3D11/Metal (planned, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#future-platforms-windowsmacos)) |
 | Unsupported | GLES2 on desktop; Qt platform plugins other than `xcb` with the Qt host — fails at startup with a message, never a crash |
 
 Details, caveats and the measured numbers behind every row:
@@ -118,10 +125,12 @@ aggregates them. Design and rationale: [CI_PLAN.md](CI_PLAN.md).
 
 ## Roadmap
 
-The open tracks live in [PLAN.md](PLAN.md) and the issue tracker:
-zero-copy texture sharing instead of readback (PLAN.md §7-stretch, issues #31/#32),
-input ownership — routing mouse/keyboard per device between overlay and scene
-(PLAN.md §16), and the Windows/macOS port (PLAN.md §15).
+The open tracks live in [PLAN.md](PLAN.md) and the issue tracker: the
+Windows/macOS port (PLAN.md §15), including the D3D11/Metal counterparts of
+the direct render path, and input ownership — routing mouse/keyboard per
+device between overlay and scene (planned, see the issue tracker). Already
+landed: zero-copy Vulkan overlay via `--direct` (#31), panel-material swap on
+texture replacement (#32).
 
 ## License
 

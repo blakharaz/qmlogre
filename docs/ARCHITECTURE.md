@@ -33,14 +33,33 @@ Consequences of this shape, all deliberate:
 
 - **Pixel-exact UI.** No font pixmaps are scaled and the 3D scene is never
   re-rasterised — the QML output lands 1:1 on screen pixels.
-- **The two graphics stacks never share a context.** Qt's context and Ogre's
-  meet only through the CPU copy. That is why `activateOgreContext()` exists in
-  the backend contract and why the copy path must be cheap (see fused readback
-  below), not why it is unavoidable.
+- **On the baseline path, the two graphics stacks never share a context.** Qt's
+  context and Ogre's meet only through the CPU copy. That is why
+  `activateOgreContext()` exists in the backend contract and why the copy path
+  must be cheap (see fused readback below), not why it is unavoidable.
 - **Readback is the portable baseline, not a dead end.** Any platform whose Qt
   can render offscreen and whose Ogre can `blitFromMemory` gets a working
   overlay with no driver-specific trickery. Zero-copy texture sharing is an
-  optimization on the same seam (see *Future platforms*).
+  optimization on the same seam — **implemented for Vulkan** (below), designed
+  but not implemented for D3D11/Metal (see *Future platforms*).
+
+### Direct render path (Vulkan, opt-in)
+
+`--direct` in the demo (`setRenderPath(OverlayRenderPath::Direct)`, also
+`OGREQML_DIRECT=1`) selects `VulkanDirectBackend`: Qt Quick's scene graph draws
+into the **Ogre texture's own `VkImage`**, so a QML frame never travels through
+system memory. Ogre 14.5.2 cannot import external images, so the direction is
+inverted: Qt is handed Ogre's `VkInstance`/`VkDevice`
+(`QVulkanInstance::setVkInstance` + `QQuickGraphicsDevice::fromDeviceObjects`)
+and the texture's image as the scene graph's target
+(`QQuickRenderTarget::fromVulkanImage`). Both sides then draw on **one device
+and — because Qt is handed Ogre's graphics queue family — one queue**, which is
+what makes the per-frame image-layout handover
+(`COLOR_ATTACHMENT_OPTIMAL` ↔ `SHADER_READ_ONLY_OPTIMAL`) order-safe without a
+cross-API semaphore. A render system whose backend cannot share its device is
+reported and falls back to the readback path. Which path a run actually got is
+logged at startup as `Overlay path: direct (…)` or
+`Overlay path: readback (frame copied through memory)`.
 
 ### Fused readback and the split pump
 
@@ -84,23 +103,27 @@ the core may call `setRenderTarget()`), `graphicsDevice()`, `renderTarget()`,
 `makeCurrent()`/`doneCurrent()`, `readback()` / `readbackInto()` /
 `readbackIsBottomUp()`, and `activateOgreContext()`.
 
-`createOverlayBackend(const Ogre::RenderSystem&)` is a factory keyed on
-`RenderSystem::getName()`; adding a driver means adding a backend class plus
-one factory key — never a change inside the core. Combinations that cannot
+`createOverlayBackend(const Ogre::RenderSystem&, BackendFallback,
+OverlayRenderPath)` is a factory keyed on `RenderSystem::getName()` plus the
+requested render path; adding a driver means adding a backend class plus one
+factory key — never a change inside the core. Combinations that cannot
 work at all are rejected before the window exists by
 `overlayUnsupportedReason()` (this is where an OS-specific Qt platform guard
 goes). An unknown-but-plausible renderer **fails loudly and degrades**: the
 factory warns, names the render system, and the application keeps rendering
-its scene without an overlay.
+its scene without an overlay. A `Direct` request that the backend cannot
+provide degrades to readback with a report.
 
 Current backends: `QtGlBackend` (shared Qt-side GL plumbing, base class),
-`Gl3PlusBackend`/`GlLegacyBackend` (both with the fused readback) and
-`VulkanBackend` — note that even on Ogre's Vulkan render system the **Qt Quick
-side stays on OpenGL** (`graphicsApi()` is inherited from `QtGlBackend`); the
-CPU readback is the meeting point, and the only Vulkan-specific part is
-`activateOgreContext()`, because Vulkan has no per-thread context to make
-current before writing to an Ogre texture. The per-API direct-texture path is
-not implemented yet.
+`Gl3PlusBackend`/`GlLegacyBackend` (both with the fused readback),
+`VulkanBackend` — the Vulkan render system on the **readback** path, where the
+Qt Quick side stays on OpenGL (`graphicsApi()` is inherited from `QtGlBackend`)
+and the only Vulkan-specific part is `activateOgreContext()` — and
+`VulkanDirectBackend` for `--direct` (the *Direct render path* above;
+`graphicsApi()` is `Vulkan`). The direct backend compiles when
+`OGREQML_VULKAN_DIRECT` (default ON) finds Vulkan headers; Ogre's plugin
+headers pull in `volk`/`vk_mem_alloc`, which an Ogre install does not ship, so
+`ogreqml/src/vulkan-shim/` provides the handful of names they need.
 
 ## Input and platform-specific corners
 
@@ -122,22 +145,24 @@ PLAN.md §15):
 - Ogre gates D3D11 at CMake level (`WIN32;DirectX11_FOUND`) and Metal
   (`APPLE`, ObjC++/ARC, `-framework Metal`). Qt's RHI is equally OS-bound:
   D3D11/D3D12 on Windows, Metal on macOS. Neither can be tested on Linux.
-- **Vulkan is the bridge**: the same `VulkanBackend` code covers Windows, so
-  that port is mostly build packaging.
-- Sequencing is deliberate: finish the Linux track (including zero-copy,
-  issue #31) so the seam is designed against two *real* backends; then Windows
-  (D3D11 is Qt's default there, where real users land); then macOS (Metal is
-  not a GL variant but a different design and needs Apple hardware).
+- **Vulkan is the bridge**: the same backend code covers Windows, so that port
+  is mostly build packaging (the direct path's device adoption is the part to
+  re-validate there).
+- Sequencing is deliberate: finish the Linux track first — its zero-copy goal,
+  issue #31, has since landed as `VulkanDirectBackend` — so the seam is
+  designed against two *real* backends; then Windows (D3D11 is Qt's default
+  there, where real users land); then macOS (Metal is not a GL variant but a
+  different design and needs Apple hardware).
 - What a new OS backend must do: implement the `OverlayBackend` contract with
   the platform's Qt APIs (`QQuickRenderTarget::fromD3D11Texture`,
   `fromMetalTexture`, …), map it in `createOverlayBackend()`, and add the OS
   guard in `overlayUnsupportedReason()`.
-- Zero-copy per API (design notes, each needing a prototype on the target OS
-  before any estimate is meaningful): Vulkan via `QQuickRenderTarget` on the
-  Ogre texture's own `VkImage` (#31, starts on Linux); D3D11 via shared NT
-  handles / `OpenSharedResource` on the same adapter, one GPU-side copy per
-  frame; Metal via an `IOSurface`-backed texture, because OgreMetal 14.5.2 has
-  no device-injection hook.
+- Zero-copy per API: **Vulkan — landed** (`VulkanDirectBackend`, the design
+  above); still to design on their own OSes: D3D11 via shared NT handles /
+  `OpenSharedResource` on the same adapter, one GPU-side copy per frame; Metal
+  via an `IOSurface`-backed texture, because OgreMetal 14.5.2 has no
+  device-injection hook. Both designs need a prototype on the target OS before
+  any estimate is meaningful.
 - **The rule that keeps ports cheap: the CPU readback path stays the portable
   baseline.** A new OS is brought up with readback first; a zero-copy backend
   is an optimization on the same seam, never the prerequisite.
@@ -174,8 +199,10 @@ outside the manager.
 ## Where the design stands
 
 - Working log and measured facts: [PLAN.md](../PLAN.md) (steps 1–14 done or
-  closed; §7-stretch zero-copy, §15 ports and §16 input ownership open).
+  closed; the §7-stretch zero-copy landed with #31; §15 ports and the later
+  tracks are open).
 - CI design: [CI_PLAN.md](../CI_PLAN.md).
-- Open design questions live as GitHub issues (worker-thread spike #33, Vulkan
-  direct path #31); the texture-replacement material swap (#32) landed on
-  `main`.
+- Landed recently: zero-copy Vulkan overlay (#31), texture-replacement material
+  swap (#32). Open design questions live as GitHub issues (worker-thread
+  spike #33; extending the direct path to D3D11/Metal via the §15 porting
+  track).
