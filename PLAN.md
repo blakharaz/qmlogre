@@ -21,8 +21,9 @@ support the major renderer/platform combinations, so its support matrix (in step
 which portability steps are required rather than optional — it depends on 6, 7, 8 at minimum,
 on 9 and 10 for its "supported" tier, and on parts of 11/12 for its experimental tier.
 Step 16 is the input-ownership track: per-device routing of the mouse and the keyboard between
-the overlay and the scene. Its component half is done (#60 ownership switches, #61 keyboard
-forwarding); the demo half (#62 scene mouse, #63 scene keyboard) is open.
+the overlay and the scene. The component half (#60 ownership switches, #61 keyboard forwarding)
+and the demo's mouse half (#62 scene mouse) are done; only the demo's keyboard half (#63 scene
+keyboard) is open.
 Step 17 is the distribution track (planning note): consumers get the component from the
 standard C++ package managers (vcpkg, Conan, FetchContent) instead of a hand-built prefix.
 
@@ -1240,7 +1241,7 @@ X11-only and must not be carried over.
 Not accepted as port evidence: a Wine-only run, a compile-only build, or a blind backend written
 without the target OS.
 
-### 16. Input ownership: routing the mouse and keyboard (component half done, demo open)
+### 16. Input ownership: routing the mouse and keyboard (component + demo mouse done, demo keyboard open)
 
 Goal: decide **per input device** whether the QML overlay consumes it or the scene does. The
 asks: mouse control for the Ogre scene while the overlay stays visible (drags/clicks land in
@@ -1343,19 +1344,62 @@ error).
 
 Demo design:
 
-- [ ] `InputModeControls` bridge (same pattern as `LoopControls`): `sceneMouse` / `sceneKeys`
+- [x] `InputModeControls` bridge (same pattern as `LoopControls`): `sceneMouse` / `sceneKeys`
       QML properties plus changer callbacks wired to the component switches — one source of
-      truth for the HUD buttons, the CLI flags and the shortcuts.
-- [ ] `--scene-mouse` / `--scene-keys` (+ `OGREQML_*` envs), and always-available scene-side
-      shortcuts (F2/F3, compared against both key encodings). No mode combination can dead-end:
-      the shortcuts live in a scene listener, and scene listeners always receive keys.
-- [ ] Scene-click demo: a `SceneClickInput` — a press/release pair without drag while
-      `sceneMouse` → viewport ray query → a hit on the head toggles its wireframe through
-      `SceneControls` (so the QML checkbox follows), with a click count published to the hud.
+      truth for the HUD buttons, the CLI flags and the shortcuts. `sceneMouse` is implemented;
+      the bridge words it as "the *scene* owns the mouse" and the changer writes the component's
+      inverse switch, so the HUD can never drift from what the component runs. `sceneClicks`
+      publishes the picking counter. Unit-tested headless (`tests/test_input_mode_controls.cpp`
+      compiles `InputModeControls.cpp` straight in — the first suite for a demo *class* rather
+      than a header-only seam).
+- [x] `--scene-mouse` (+ `OGREQML_SCENE_MOUSE`), and an always-available scene-side shortcut
+      (F2, compared against both key encodings — `keySymMatches()` in `ScenePickRules.h`). No
+      mode combination can dead-end: the shortcut lives in a scene listener, and scene listeners
+      always receive keys. `--scene-keys` + F3 come with the keyboard half.
+- [x] Scene-click demo: `SceneClickInput` — a press/release pair without drag while `sceneMouse`
+      → viewport ray query → a hit on the head toggles its wireframe through `SceneControls` (so
+      the QML checkbox follows), with a click count published to the hud. The pure part (click
+      slop, viewport-fraction mapping with the degenerate-size guards, both-encoding sym match)
+      is `ScenePickRules.h`, unit-tested in `tests/test_scene_pick_rules.cpp`.
+- [x] The info panel shows the current mouse ownership plus the shortcut hint, and the controls
+      panel has a "Scene owns mouse" checkbox. (Key ownership joins it with the keyboard half.)
 - [ ] Keyboard demo: a WASD camera dolly/strafe listener gated on `sceneKeys`, `resetView()`
       also restoring the camera pose, and a TextField in the controls panel that receives typed
       text while the keys belong to the UI.
-- [ ] The info panel shows the current mouse/key ownership and the shortcut hints.
+
+Found while building the mouse half, worth keeping in mind for the keyboard half: **a QML control
+cannot leave a mode that stops the overlay from taking that device.** The checkbox can hand the
+mouse to the scene, but once it has, no click reaches it any more — so it renders disabled in that
+mode and the scene-side F2 is the only way back. Same applies to keys: the TextField that would
+turn key ownership off would be unable to receive the click that toggles it, so F3 is the only
+return path there too.
+
+Measured end-to-end for the mouse (Qt host, temporary probe since removed: synthetic
+`OgreBites::MouseButtonEvent` press/release pairs pushed through the real `SceneClickInput`
+listener — no X11 input needed, and the ray query runs on the live scene — plus one real
+`QKeyEvent` F2 sent to the native window so it walks Bites' application-wide filter):
+
+- overlay owns the mouse: the listener's mode gate suppresses the click (counter +0, wireframe
+  unchanged) and `wantsMouse(panel)` is 1 — the orbit is still vetoed by the panel hit test, i.e.
+  today's behaviour is untouched;
+- scene owns the mouse, click at the viewport centre: counter +1 and wireframe 0→1, so the
+  viewport-fraction ray query really struck `ogrehead.mesh` and the toggle went through
+  `SceneControls`; `wantsMouse()` is 0 at the same spot, which is what lets a drag start there;
+- 60 px press→release: counter +0 (the slop rule reads a drag, not a click), wireframe unchanged;
+- click at (3,3), outside the head silhouette: counter +1, wireframe unchanged — every click
+  counts, only hits act on the scene;
+- F2 through the host's own key path: `sceneMouse` 1→0 and `uiMouseEnabled()` back to 1, with the
+  demo logging "Mouse belongs to the QML overlay" — the shortcut listener and the changer both
+  fire on the Qt encoding (`Qt::Key_F2`, which `tolower()` leaves alone);
+- `--scene-mouse` at startup: `sceneMouse=1`, `uiMouseEnabled=0` on **both** hosts (`--windowing=qt`
+  and `--windowing=sdl`), applied after `initApp()` and before any input is pumped.
+
+The probe lived in `runApp()` and was deleted afterwards; what is left is the production wiring.
+After removal: `ctest` 8/8 (two new suites), `clang-format --dry-run --Werror` clean, `qmllint`
+shows only the pre-existing `unqualified` context-property warnings, and the smoke runs are
+unchanged (`--renderer='3+'` exit 124 / 327 lines / `Overlay path:` once / no overlay error;
+`--renderer=vulkan --scene-mouse` and `--windowing=sdl` exit 124 with the readiness line and no
+overlay error).
 
 Decisions: both switches default to "the overlay takes it" — today's mouse behaviour unchanged,
 and keys merely become visible to QML (nothing is taken away from scene listeners). Per-panel

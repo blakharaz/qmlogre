@@ -245,6 +245,11 @@ qt_add_executable(${PROJECT_NAME}
     FpsCounters.cpp
     LoopControls.h
     LoopControls.cpp
+    InputModeControls.h
+    InputModeControls.cpp
+    SceneClickInput.h
+    SceneClickInput.cpp
+    ScenePickRules.h
     HeavyScene.h
     HeavyScene.cpp
     overlay.qml

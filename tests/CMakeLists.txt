@@ -8,13 +8,15 @@
 find_package(Qt6 REQUIRED COMPONENTS Test Gui Quick)
 
 foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_sync_ack test_input_translation
-             test_input_ownership test_direct_handover test_input_focus
-             test_held_press_events)
+             test_input_ownership test_direct_handover test_input_focus test_held_press_events
+             test_scene_pick_rules)
     add_executable(${name} ${name}.cpp)
     set_target_properties(${name} PROPERTIES AUTOMOC ON)
     # The pure helpers are component-internal headers; tests include them from
-    # the same tree (they are not part of the installed package).
-    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ogreqml/src)
+    # the same tree (they are not part of the installed package). The demo-side
+    # seams (ScenePickRules.h) sit in the project root.
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ogreqml/src
+                                               ${CMAKE_CURRENT_SOURCE_DIR}/..)
     target_link_libraries(${name} PRIVATE Qt6::Test Qt6::Gui)
     if(name STREQUAL test_input_focus)
         # The one test that needs a real QQuickWindow (InputFocus.h). The
@@ -34,3 +36,18 @@ foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_sync_ack
     endif()
     add_test(NAME ${name} COMMAND ${name})
 endforeach()
+
+# One suite covers a demo class rather than a header-only seam: compile that one
+# translation unit (Qt-only, no Ogre) straight into the test.
+add_executable(test_input_mode_controls test_input_mode_controls.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../InputModeControls.cpp)
+set_target_properties(test_input_mode_controls PROPERTIES AUTOMOC ON)
+target_include_directories(test_input_mode_controls PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(test_input_mode_controls PRIVATE Qt6::Test Qt6::Gui)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_input_mode_controls PRIVATE -Wall -Wextra)
+endif()
+if(OGREQML_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_input_mode_controls PRIVATE --coverage)
+    target_link_options(test_input_mode_controls PRIVATE --coverage)
+endif()
+add_test(NAME test_input_mode_controls COMMAND test_input_mode_controls)

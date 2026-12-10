@@ -7,10 +7,13 @@
 
 #include "FpsCounters.h"
 #include "HeavyScene.h"
+#include "InputModeControls.h"
 #include "LoopControls.h"
 #include "OgreApp.h"
 #include "QmlOverlayApplication.h"
+#include "SceneClickInput.h"
 #include "SceneControls.h"
+#include "ScenePickRules.h"
 
 /// Demo toggle for the split frame loop (issue #20): 'u' cycles the overlay pump
 /// between the shared loop and its own timer, so the QML UI renders at its own
@@ -40,6 +43,30 @@ public:
 private:
     /// The shared loop-rate bridge; the app owns it for the whole run.
     LoopControls* mControls;
+};
+
+/// Scene-side shortcuts for input ownership (issue #62): F2 hands the mouse to
+/// the scene. It lives in a *scene* listener on purpose - scene listeners
+/// always receive keys whatever the mode switches say, so no mode combination
+/// can lock the user out of toggling back.
+class InputModeToggleInput : public OgreBites::InputListener
+{
+public:
+    explicit InputModeToggleInput(InputModeControls* modes) : mModes(modes)
+    {
+    }
+
+    bool keyPressed(const OgreBites::KeyboardEvent& evt) override
+    {
+        if (!keySymMatches(evt.keysym.sym, Qt::Key_F2, kSdlF2))
+            return false;
+        mModes->toggleSceneMouse();
+        qInfo() << "Mouse belongs to" << (mModes->sceneMouse() ? "the scene" : "the QML overlay");
+        return true;
+    }
+
+private:
+    InputModeControls* mModes;
 };
 
 /// The prototype's application: the ogreqml component plus a demo scene. What is
@@ -80,6 +107,12 @@ public:
         return mOrbit.get();
     }
 
+    /// The input-ownership bridge, also a QML context property ("inputModes").
+    InputModeControls* inputModes()
+    {
+        return mModes.get();
+    }
+
     /// Destroys the objects the app registered - after they were unhooked from
     /// Bites and the QML engine went down, before the context itself unwinds.
     void dropSceneObjects()
@@ -91,7 +124,20 @@ public:
             this->removeWindowInputListener(mPumpToggle.get());
             mPumpToggle.reset();
         }
+        // Same for the input-mode shortcut and the scene click picker: both are
+        // listeners this object owns.
+        if (mModeToggle)
+        {
+            this->removeWindowInputListener(mModeToggle.get());
+            mModeToggle.reset();
+        }
+        if (mSceneClick)
+        {
+            this->removeWindowInputListener(mSceneClick.get());
+            mSceneClick.reset();
+        }
         mOrbit.reset();
+        mModes.reset();
         mFps.reset();
         mHeavy.reset();
         mControls.reset();
@@ -136,10 +182,35 @@ protected:
         mOrbit->setRotateHandler([this](float pitch, float yaw) { mControls->rotateBy(pitch, yaw); });
         this->addInputListener(mOrbit.get());
 
+        // Input ownership (issue #62). The bridge is the single source of truth:
+        // the hud button, --scene-mouse and F2 all end up here, and its changer
+        // (installed in main) is the component's switch.
+        mModes = std::make_unique<InputModeControls>();
+        this->addContextObject(QStringLiteral("inputModes"), mModes.get());
+
+        // Clicks into the scene once the scene owns the mouse: a ray query, and
+        // a head hit toggles wireframe through the pose bridge so the QML
+        // checkbox follows. Every click feeds the hud counter.
+        mSceneClick = std::make_unique<SceneClickInput>(mScene, this->getRenderWindow());
+        mSceneClick->setEnabled([this] { return mModes->sceneMouse(); });
+        mSceneClick->setClickHandler(
+            [this](bool hitHead)
+            {
+                mModes->registerSceneClick();
+                if (hitHead)
+                    mControls->setWireframe(!mControls->wireframe());
+            });
+        this->addInputListener(mSceneClick.get());
+
         // 'u' cycles the overlay pump rate (issue #20) - the demo's way to drive
         // the split the component only exposes as an API.
         mPumpToggle = std::make_unique<PumpToggleInput>(mLoop.get());
         this->addInputListener(mPumpToggle.get());
+
+        // F2 hands the mouse to the scene, from a scene listener so it works in
+        // every mode combination.
+        mModeToggle = std::make_unique<InputModeToggleInput>(mModes.get());
+        this->addInputListener(mModeToggle.get());
     }
 
     /// Media scoping: only what setupScene() uses, not the whole installed media
@@ -161,6 +232,9 @@ private:
     std::unique_ptr<HeavyScene> mHeavy;
     std::unique_ptr<OrbitInput> mOrbit;
     std::unique_ptr<PumpToggleInput> mPumpToggle;
+    std::unique_ptr<InputModeControls> mModes;
+    std::unique_ptr<SceneClickInput> mSceneClick;
+    std::unique_ptr<InputModeToggleInput> mModeToggle;
 };
 
 using QmlProtoApp = QmlProtoAppT<QmlOverlayApplication>;
@@ -183,6 +257,9 @@ struct AppSettings
     /// Zero-copy overlay (--direct / OGREQML_DIRECT): Qt Quick draws into the Ogre
     /// texture itself. Only Ogre's Vulkan render system can do it.
     bool direct = false;
+    /// Start with the scene owning the mouse (--scene-mouse / OGREQML_SCENE_MOUSE):
+    /// the overlay keeps drawing but takes no clicks (issue #62).
+    bool sceneMouse = false;
     /// False when the arguments were rejected (or --help was asked for).
     bool ok = true;
 };
@@ -202,6 +279,9 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
     const QString directEnv = qEnvironmentVariable("OGREQML_DIRECT").toLower();
     settings.direct =
         directEnv == QLatin1String("1") || directEnv == QLatin1String("true") || directEnv == QLatin1String("yes");
+    const QString sceneMouseEnv = qEnvironmentVariable("OGREQML_SCENE_MOUSE").toLower();
+    settings.sceneMouse = sceneMouseEnv == QLatin1String("1") || sceneMouseEnv == QLatin1String("true") ||
+                          sceneMouseEnv == QLatin1String("yes");
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
@@ -229,6 +309,10 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
                                                 "instead of copying each frame through memory. Needs the Vulkan "
                                                 "render system; other render systems stay on the readback path. "
                                                 "Can also be set with OGREQML_DIRECT=1."});
+    parser.addOption({QStringLiteral("scene-mouse"), "Start with the Ogre scene owning the mouse: the QML overlay "
+                                                     "keeps drawing but takes no clicks anywhere on the window. "
+                                                     "The hud button and F2 switch it at runtime. Can also be set "
+                                                     "with OGREQML_SCENE_MOUSE=1."});
 
     parser.process(arguments);
 
@@ -244,6 +328,8 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
         settings.vsync = false;
     if (parser.isSet(QStringLiteral("direct")))
         settings.direct = true;
+    if (parser.isSet(QStringLiteral("scene-mouse")))
+        settings.sceneMouse = true;
 
     if (settings.windowing != QStringLiteral("qt") && settings.windowing != QStringLiteral("sdl"))
     {
@@ -326,6 +412,16 @@ template <typename App> int runApp(const AppSettings& settings)
     // drag when an interactive QML control is under the cursor.
     context.orbit()->setUiHitTest([&context](float x, float y) { return context.wantsMouse(x, y); });
 
+    // Input ownership (issue #62): the demo's bridge is the single source of truth
+    // for who owns the mouse, and its changer is the component's switch - worded
+    // the other way round, since the component says what the *overlay* owns. The
+    // overlay came up inside initApp() with the switch at its default and no input
+    // is pumped before QGuiApplication::exec(), so applying the flag here cannot
+    // let a click through in the wrong mode.
+    context.inputModes()->setMouseChanger([&context](bool sceneOwnsMouse)
+                                          { context.setUiMouseEnabled(!sceneOwnsMouse); });
+    context.inputModes()->setSceneMouse(settings.sceneMouse);
+
     // The overlay's frame counter feeds the hud's UI number; the render-loop
     // number the same object counts through its FrameListener.
     context.fpsCounters()->setOverlayTarget(context.overlay());
@@ -348,6 +444,7 @@ template <typename App> int runApp(const AppSettings& settings)
 
     context.startRenderLoop();
     context.startRenderLoop();
+
     QGuiApplication::exec();
 
     // The controls bridge is exposed to QML: take the overlay (and with it the QML

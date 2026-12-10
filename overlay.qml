@@ -41,6 +41,12 @@ Rectangle {
         id: inertHeavy
         property bool enabled: false
     }
+    QtObject {
+        id: inertModes
+        property bool sceneMouse: false
+        property int sceneClicks: 0
+        function toggleSceneMouse() {}
+    }
     readonly property var scene:
         typeof sceneControls === "object" && sceneControls !== null ? sceneControls : inertScene
 
@@ -56,6 +62,12 @@ Rectangle {
     // The stress scene (HeavyScene in C++): built once, then shown or hidden.
     readonly property var heavy:
         typeof heavyScene === "object" && heavyScene !== null ? heavyScene : inertHeavy
+
+    // Input ownership (InputModeControls in C++): who gets the mouse. Clicking
+    // this button hands the mouse to the scene, and from then on the overlay
+    // takes no clicks at all - the only way back is the scene-side F2.
+    readonly property var modes:
+        typeof inputModes === "object" && inputModes !== null ? inputModes : inertModes
 
     readonly property var config:
         (typeof overlayConfig === "object" && overlayConfig !== null) ? overlayConfig : ({})
@@ -207,7 +219,8 @@ Rectangle {
             margins: 10 * root.uiScale
         }
         width: 260 * root.uiScale
-        height: 130 * root.uiScale
+        // One row per control; the input-ownership checkbox is the fifth one.
+        height: 156 * root.uiScale
         color: Qt.rgba(0, 0, 0, 0.6)
         radius: 8 * root.uiScale
 
@@ -286,6 +299,26 @@ Rectangle {
                     leftPadding: wireframeCheck.indicator.width + wireframeCheck.spacing
                 }
             }
+
+            CheckBox {
+                id: sceneMouseCheck
+                objectName: "sceneMouseCheck"
+                text: "Scene owns mouse"
+                checked: root.modes.sceneMouse
+                font.pixelSize: 12 * root.uiScale
+                // Ticking this takes the overlay's mouse input away, so the box
+                // can never untick itself: F2 is the scene-side way back, and the
+                // disabled look says so before the user tries.
+                enabled: !root.modes.sceneMouse
+                onToggled: root.modes.toggleSceneMouse()
+                contentItem: Text {
+                    text: sceneMouseCheck.text
+                    color: sceneMouseCheck.enabled ? "white" : "#888"
+                    font: sceneMouseCheck.font
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: sceneMouseCheck.indicator.width + sceneMouseCheck.spacing
+                }
+            }
         }
     }
 
@@ -297,8 +330,9 @@ Rectangle {
             right: parent.right
             margins: 10 * root.uiScale
         }
-        width: 160 * root.uiScale
-        height: 60 * root.uiScale
+        width: 170 * root.uiScale
+        // Four lines: orbit hint, who owns the mouse now, how to switch it, OS tag.
+        height: 104 * root.uiScale
         color: Qt.rgba(0, 0, 0, 0.6)
         radius: 8 * root.uiScale
 
@@ -309,6 +343,21 @@ Rectangle {
                 text: "Drag to orbit"
                 color: "#ccc"
                 font.pixelSize: 12 * root.uiScale
+            }
+            Text {
+                // The ownership state is shown rather than inferred: which device
+                // the overlay listens to is exactly what the mode switches say.
+                text: root.modes.sceneMouse ? "Mouse: scene (" + root.modes.sceneClicks + " clicks)"
+                                            : "Mouse: overlay"
+                color: "#aaa"
+                font.pixelSize: 11 * root.uiScale
+            }
+            Text {
+                // The checkbox can only hand the mouse away; getting it back is a
+                // scene-side key, because in that mode no click reaches the QML.
+                text: "F2 hands the mouse over"
+                color: "#888"
+                font.pixelSize: 11 * root.uiScale
             }
             Text {
                 text: "Qt " + Qt.platform.os
