@@ -18,6 +18,10 @@ Step 13 is the reuse track: packaging the result as a reusable component. The co
 support the major renderer/platform combinations, so its support matrix (in step 13) decides
 which portability steps are required rather than optional — it depends on 6, 7, 8 at minimum,
 on 9 and 10 for its "supported" tier, and on parts of 11/12 for its experimental tier.
+Step 16 is the input-ownership track (planned): per-device routing of the mouse and the
+keyboard between the overlay and the scene.
+Step 17 is the distribution track (planning note): consumers get the component from the
+standard C++ package managers (vcpkg, Conan, FetchContent) instead of a hand-built prefix.
 
 ## Baseline / commands
 
@@ -424,17 +428,27 @@ view → `blitFromMemory` (a second full-buffer copy into the texture's staging)
 Not available: damage-region readback - Qt 6's `QQuickRenderControl` exposes no public
 dirty-region API, so partial-frame readback would need damage tracking in the app.
 
-Standing instrumentation for this arc (issue #30, part 1, **pending in #54** - `main` still
-shows a hardcoded `FPS: 60`): the hud shows two real counters - **App** frames (an `Ogre::FrameListener` in the demo's bridge) and **UI** frames
-(`QmlRenderTarget::overlayFrames()`, counted per pumped frame, so a split pump reads as its
-own rate). The Spin toggle that #54 adds is the busy case: a scene-graph animation marks the
-overlay dirty every frame. Measured in #54's tree with a temporary probe (driving
-`setAnimate(true)` and `resetView()` headlessly, then removed): GL3+ idle `App 57-60 / UI 1-2` (the dirty-flag
-gating), spinning `App 60 / UI 60`; SDL idle `App 62 / UI 2`, spinning `App 60 / UI 56-58`.
-The old arc's heavier yardsticks (heavy scene, Tick 60/120, UI 30) are the remaining parts of
-#30, so the pre-extraction numbers (upload wall time 5.0-5.4 → 4.1-4.7 ms light /
-2.7-3.2 → 2.0-2.7 ms heavy, tight-pitch only) have **not** been re-measured on the packaged
-tree yet - re-measure them with those toggles rather than quoting them as current.
+Standing instrumentation for this arc (issue #30, parts 1-3, all merged):
+**part 1 (#54)** - the hud shows two real counters: **App** frames (an `Ogre::FrameListener`
+in the demo's bridge) and **UI** frames (`QmlRenderTarget::overlayFrames()`, counted per
+pumped frame, so a split pump reads as its own rate; counted for frames actually handed over,
+as far as the backend can detect - see `readbackInto()`'s result in #53). The Spin toggle is
+the busy case: a scene-graph animation marks the overlay dirty every frame. Measured in
+#54's tree with a temporary probe (driving `setAnimate(true)` and `resetView()` headlessly,
+then removed): GL3+ idle `App 57-60 / UI 1-2` (the dirty-flag gating), spinning `App 60 / UI 60`;
+SDL idle `App 62 / UI 2`, spinning `App 60 / UI 56-58`.
+**part 2 (#56)** - the Heavy/Light toggle: first enable builds ~1.9k sphere entities + generated
+materials + travelling lights in `frameStarted()` (Ogre's context current), later toggles only
+hide/show, so the hitch stays out of the measurement; failures roll back completely and stay
+retryable (mesh preflight re-indexes the models location, `AttachGuard` cleans unattached
+objects). Measured with a temporary probe: GL3+ `App 60 -> 31-34` with heavy on, SDL `60 ->
+42/31/29`, 0 error lines.
+**part 3 (#57)** - Tick 120 and UI 30 toggles (+ `LoopControls` as the single pump state for
+button and `u`): UI 30 read `UI 32-33` against `App 57-60`, and the 8/16/0 ms keyboard cycle
+re-probed through the same object (`51 -> 32 -> 52 -> 31`).
+The old arc's upload wall-time yardsticks (5.0-5.4 → 4.1-4.7 ms light / 2.7-3.2 → 2.0-2.7 ms
+heavy, tight-pitch only) predate the packaged tree and have **not** been re-measured with
+these toggles yet - they are now measurable on `main` directly; quote them only as history.
 
 ### 8. Portability seam: `OverlayBackend`  (done; no behaviour change)
 - [x] `OverlayBackend.h` — the driver-specific contract: `graphicsApi()`,
@@ -1167,9 +1181,14 @@ mingw-w64 + Qt6 for Windows (`#ifdef` rot, wrong API use), and optional Wine/WAR
 | Renderer | Where it can be tested | Notes |
 |---|---|---|
 | GL3+ / legacy GL | Linux (reference) | already measured here |
-| Vulkan | Linux now, Windows later | same API on both, cheapest port |
+| Vulkan | Linux now, Windows/macOS later | same API on Windows - the cheapest port; on macOS it rides MoltenVK (SPIRV→Metal) under *both* Ogre and Qt |
 | D3D11 | Windows box/VM with a GPU (or WARP), or CI | Qt's default RHI on Windows, so users hit it first |
 | Metal | macOS hardware or Apple-silicon CI | Qt's default on macOS; most different backend |
+
+- Vulkan on macOS means MoltenVK on both sides of the seam. Not a caveat to design around later:
+  Apple's GL drivers are deprecated, so today's reference pairing (Qt's **GL** backend + Ogre's
+  Vulkan RS, which is why `QtGlBackend` exists) is not a viable macOS configuration at all -
+  either both stacks speak Vulkan/MoltenVK or Qt is on Metal.
 
 Sequencing (deliberate, not opportunistic):
 
@@ -1210,7 +1229,119 @@ X11-only and must not be carried over.
 Not accepted as port evidence: a Wine-only run, a compile-only build, or a blind backend written
 without the target OS.
 
+### 16. Input ownership: routing the mouse and keyboard (planned; not started)
+
+Goal: decide **per input device** whether the QML overlay consumes it or the scene does. The
+asks: mouse control for the Ogre scene while the overlay stays visible (drags/clicks land in
+the scene everywhere, including over panels — "click into the Ogre scene"), and a keyboard the
+application can flip between QML input fields and scene controls (WASD) at runtime.
+
+Facts (read from the installed Bites 14.5.2 and the bridge sources):
+
+- The keyboard path is already live: `InputListener::keyPressed(const KeyboardEvent&)` /
+  `keyReleased`, used by the demo's 'u' pump-cycle shortcut (`main.cpp`).
+- The Qt host installs an **application-wide** event filter, and its `convert()` maps
+  `QKeyEvent` to SDL-style events: printable keys carry their ASCII value (same convention as
+  `SDLK_SPACE`), Escape/Return are special-cased, and everything else (F-keys, arrows) passes
+  through as the raw `Qt::Key` value, **not** an SDL code. A shortcut handler must either stay
+  on printable ASCII or compare against both encodings (the SDL host does send real SDL codes).
+- Modifiers are dropped (`out.key.keysym.mod = ...` is commented out in the bridge) and no
+  `textInput` event is produced: Ctrl/Shift combos are invisible to listeners, and QML text
+  fields can only ever see unshifted text unless Bites is patched (one-line upstream fix).
+- Auto-repeat matches SDL: repeat KEYUPs are suppressed and `key.repeat` is set, so WASD via
+  keyPress + autorepeat works without tracking releases.
+- Every event dispatches through `_fireInputEvent(converted, winId)` and the InputManager only
+  fires listeners registered for *that* window — that is why forwarding to the offscreen
+  `QQuickWindow` cannot loop back into scene listeners (proven empirically with mouse events
+  in §14; keys ride the identical path).
+- Bites fans mouse/key events out to *all* registered listeners regardless of the overlay, and
+  the return value is ignored by `ApplicationContext`. So "routing" always means two things:
+  whether the component delivers to the Quick window, **and** whether `wantsMouse()` still
+  vetoes scene controllers (the `OrbitInput` opt-out pattern of §4).
+
+Component design:
+
+- [ ] Per-device switches on `QmlRenderTarget` (mirrored through `QmlOverlayHost` and
+      `QmlOverlayApplication`), settable any time, not only before `initialize()`:
+  - `setUiMouseEnabled(bool)` (default true = today's behaviour): false → the input forwarder
+    delivers no mouse event to the Quick window and `wantsMouse()` always reports false, so
+    orbit/click works everywhere under a still-drawing overlay.
+  - `setUiKeysEnabled(bool)` (default true): `keyPressed`/`keyReleased` are forwarded to the
+    Quick window (new overrides in `QmlInputForwarder`); false → QML never sees the keyboard.
+    Scene listeners are unaffected either way — they always receive keys; this switch only
+    feeds QML.
+- [ ] Keyboard forwarding itself: `QmlRenderTarget::keyPressed/keyReleased` converting
+      `KeyboardEvent` → `QKeyEvent` (sym table covering both the SDL and raw-Qt encodings above,
+      `text` synthesized from printable ASCII, auto-repeat passed through), delivered through
+      the same synchronous `deliverToQuick()` path that fixed the §14 click bug.
+- [ ] Mode-change hygiene: clear the tracked pressed-buttons state (`mButtons`) when the mouse
+      switch turns off, and release the Quick window's active focus when the keyboard switch
+      turns off; leftover hover visuals after a mid-hover switch documented as a limitation.
+- [ ] README: the two switches, what they deliberately do *not* change (scene listeners always
+      see every event — gating a scene action on the mode is the application's job, same as
+      `OrbitInput`'s hit test), plus the no-modifiers/no-`textInput` bridge limits and the
+      one-line upstream candidate (`keysym.mod`).
+
+Demo design:
+
+- [ ] `InputModeControls` bridge (same pattern as `LoopControls`): `sceneMouse` / `sceneKeys`
+      QML properties plus changer callbacks wired to the component switches — one source of
+      truth for the HUD buttons, the CLI flags and the shortcuts.
+- [ ] `--scene-mouse` / `--scene-keys` (+ `OGREQML_*` envs), and always-available scene-side
+      shortcuts (F2/F3, compared against both key encodings). No mode combination can dead-end:
+      the shortcuts live in a scene listener, and scene listeners always receive keys.
+- [ ] Scene-click demo: a `SceneClickInput` — a press/release pair without drag while
+      `sceneMouse` → viewport ray query → a hit on the head toggles its wireframe through
+      `SceneControls` (so the QML checkbox follows), with a click count published to the hud.
+- [ ] Keyboard demo: a WASD camera dolly/strafe listener gated on `sceneKeys`, `resetView()`
+      also restoring the camera pose, and a TextField in the controls panel that receives typed
+      text while the keys belong to the UI.
+- [ ] The info panel shows the current mouse/key ownership and the shortcut hints.
+
+Decisions: both switches default to "the overlay takes it" — today's mouse behaviour unchanged,
+and keys merely become visible to QML (nothing is taken away from scene listeners). Per-panel
+click-through (some panels interactive, the rest click-through) is **not** part of this step;
+the boolean is per device.
+
+### 17. Distribution via C++ package managers (planning note; not started)
+
+Goal: a consumer gets `ogreqml` from the standard C++ ecosystems — **vcpkg** and **Conan**
+package recipes, plus **FetchContent** — instead of a hand-built install prefix. §13's
+`cmake --install` + `find_package(OgreQml)` stays the reference path everything else builds on.
+
+Facts (checked against both registries):
+
+- vcpkg ships `ogre` **14.5.2** — the exact reference build (features `overlay`/`zip`/`assimp`,
+  depends on sdl2). The vcpkg path is **not** blocked on the dependency; the open check is
+  whether its install rules export the `Bites`/`BitesQt` CMake targets this component links.
+- Conan Center carries `ogre` only at **1.10.2** — unusable for 14.5 + Bites. A Conan path needs
+  a self-maintained (or contributed) 14.5.x recipe first; Qt6 is fine in both registries.
+- `OgreQmlConfig.cmake.in` (§13) resolves every dependency with `pkg_check_modules`
+  (OGRE>=14.5, OGRE-Bites, OGRE-BitesQt, OGRE-RTShaderSystem, OGRE-Overlay, sdl2, x11 xext xcb)
+  plus a configure-time-baked `PKG_CONFIG_PATH` — neither package manager's CMake integration
+  works through that. This is the same seam §15 already named for Windows ("`find_package(Ogre)`/
+  imported-target alternative"); one refactor serves Conan, vcpkg and the vcpkg-Windows track.
+- The X11 dependency (`XcbSyncAck`, §14 — x11/xext/xcb) has to become an OS-gated condition in
+  the dependency list, not an unconditional requirement.
+
+Realistic order (each stage independently useful, strictly in this dependency order):
+
+- [ ] Dependency-resolution-agnostic `OgreQmlConfig`: `find_package(Ogre COMPONENTS ...)` /
+      imported targets first, the pkg-config re-run demoted to a fallback; X11 deps OS-gated.
+- [ ] FetchContent / `add_subdirectory`: prove the library builds in place as a subproject —
+      exposes any install-prefix-only assumptions.
+- [ ] vcpkg port: overlay triplet first, upstream PR after; deps `ogre` (14.5.2 exists) + `qt6`;
+      verify what the ogre port actually exports, extend the port if Bites/BitesQt targets miss.
+- [ ] Conan recipe: blocked on the ogre 14.5.x recipe (own first, CCI contribution if it
+      lands); CCI expects ≥1.0 versions, so `ogreqml` itself needs a 1.0 tag before submission.
+- [ ] CI: consumer-project smokes per manager — clean tree, `find_package(OgreQml)`, link, run
+      the demo. That, not a green build in this tree, is the acceptance bar.
+
+Non-goals for now: OS-native packaging (apt / Homebrew); Homebrew only gets interesting when the
+macOS track (§15) turns real.
+
 ## Notes / non-goals
-- Keyboard and double-click forwarding are out of scope for this prototype pass (Ogre's Qt
-  bridge does not deliver double-clicks and only gives SDL keycodes).
+- Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
+  Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there
+  (no modifiers, no `textInput`, SDL-keycode values).
 - HiDPI coordinate scaling is a known limitation; the app is validated at DPR 1.
