@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DirectHandover.h"
 #include "OverlayBackend.h"
 
 // The handles below are the real Vulkan handle types. VK_NO_PROTOTYPES is set the way
@@ -32,19 +33,6 @@ class QVulkanInstance;
 class VulkanDirectBackend final : public OverlayBackend
 {
 public:
-    /// Where the shared image actually is, as far as this backend knows. Neither side
-    /// can be asked to change its expectation: the scene graph was handed the image as
-    /// COLOR_ATTACHMENT_OPTIMAL (fromVulkanImage), and Ogre's texture records
-    /// SHADER_READ_ONLY_OPTIMAL - measured on 14.5.2 with getCurrentLayout(), which
-    /// already says so when the target is created and on every frame afterwards. The
-    /// image therefore ping-pongs between the two, once per frame in each direction,
-    /// and this says which half is due.
-    enum class ImageLayout
-    {
-        ShaderReadOnly,
-        ColorAttachment
-    };
-
     VulkanDirectBackend() = default;
     ~VulkanDirectBackend() override;
 
@@ -107,11 +95,11 @@ private:
     /// Finds Ogre's Vulkan render system and its device/queue handles.
     bool resolveOgreDevice();
 
-    /// The forward half of the handover (sampled -> drawable). Separate from
-    /// submitLayoutBarrier because its source layout, access and stage depend on whether
-    /// this image has been handed over before - a fresh image's real layout is not
-    /// knowable here (see prepareDirectFrame).
-    bool submitPrepareBarrier();
+    /// Submits one step of the handover: maps the layout pair onto driver layouts and
+    /// derives the access masks and stages from the direction (and from whether the
+    /// source layout is known - see DirectHandover.h). False when nothing was submitted,
+    /// so the caller leaves its record where it was.
+    bool submitStep(const HandoverStep& step);
 
     /// Records and submits one layout-transition barrier on Ogre's graphics queue,
     /// reusing the single command buffer. Waits the previous barrier's fence first -
@@ -152,14 +140,21 @@ private:
     /// waitForPendingFrames).
     bool mFenceInFlight = false;
 
-    /// The image the scene graph is currently drawing into (null before the first
-    /// renderTargetForOgreTexture() and after a failed one).
+    /// The image the scene graph is currently drawing into (null until the first
+    /// accepted renderTargetForOgreTexture()). A rejected candidate leaves it alone,
+    /// because the scene graph still holds the old target and the caller rolls back
+    /// to that image; its handed-over identity is tracked in DirectHandover.
     VkImage mImage = VK_NULL_HANDLE;
-    ImageLayout mImageLayout = ImageLayout::ShaderReadOnly;
-    /// True until this image has been handed over once. The first transition of a
-    /// freshly created image starts from VK_IMAGE_LAYOUT_UNDEFINED instead (see
-    /// prepareDirectFrame), so it is legal whatever Ogre has already recorded for it.
-    bool mHandoverIsFirst = true;
+
+    /// Which half of the ping-pong the image is in and which half-step is due next.
+    /// Neither side can be asked to change its expectation: the scene graph was handed the
+    /// image as COLOR_ATTACHMENT_OPTIMAL (fromVulkanImage) and Ogre's texture records
+    /// SHADER_READ_ONLY_OPTIMAL - measured on 14.5.2 with getCurrentLayout(), which already
+    /// says so when the target is created and on every frame afterwards - so the image
+    /// moves between the two once per frame in each direction. The decisions are a tested
+    /// helper (DirectHandover.h, tests/test_direct_handover.cpp); this class only maps them
+    /// onto driver values.
+    DirectHandover mHandover;
     int mWidth = 0;
     int mHeight = 0;
 

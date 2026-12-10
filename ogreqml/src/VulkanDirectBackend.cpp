@@ -17,8 +17,40 @@
 #include <QVulkanFunctions>
 #include <QVulkanInstance>
 
+#include <cstdint>
+
 namespace
 {
+    /// One side of a layout transition: the layout to bind the image in, plus the access
+    /// and stage that say what that side does to it. Direct mode has exactly two of these,
+    /// and a handover step is always one of the two directions between them.
+    struct SideState
+    {
+        VkImageLayout layout;
+        VkAccessFlags access;
+        VkPipelineStageFlags stage;
+    };
+
+    /// Where Ogre keeps a sampled texture - the layout its own texture object records,
+    /// measured with VulkanTextureGpu::getCurrentLayout() - and the sampled read a barrier
+    /// has to order against.
+    constexpr SideState kSamplerSide{VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT};
+
+    /// Where the scene graph needs the image and leaves it: both the layout the render
+    /// target was described as and the one its render pass ends in.
+    constexpr SideState kSceneGraphSide{VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+
+    /// A fresh image's source: its real layout is not knowable here (see
+    /// prepareDirectFrame), nothing of ours ran before the barrier, so there is no access
+    /// to make visible and no stage to order against.
+    constexpr SideState kUnknownSide{VK_IMAGE_LAYOUT_UNDEFINED, VK_ACCESS_NONE, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT};
+
+    constexpr SideState sideOf(ImageHalf half)
+    {
+        return half == ImageHalf::Sampler ? kSamplerSide : kSceneGraphSide;
+    }
 
     /// Same table as Ogre's own VulkanMappings::get(PixelFormat, hwGamma) for the formats
     /// a manual overlay texture can reasonably be created with. Re-implemented rather than
@@ -219,18 +251,21 @@ QQuickRenderTarget VulkanDirectBackend::renderTarget() const
 
 QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture* tex, int w, int h)
 {
-    mTarget = QQuickRenderTarget();
-    mImage = VK_NULL_HANDLE;
-
+    // No state is touched until a candidate has passed every check. A rejected candidate
+    // leaves both the scene graph's target and the handover record as they were: the
+    // caller rolls back to the old image, and re-describing it must find the record it
+    // left (zero is describeImage()'s "nothing was accepted" token).
     if (!mDevice)
     {
         qWarning() << "VulkanDirectBackend: renderTargetForOgreTexture before create()";
-        return mTarget;
+        mHandover.describeImage(0);
+        return {};
     }
     if (!tex)
     {
         qWarning() << "VulkanDirectBackend: no Ogre texture to share";
-        return mTarget;
+        mHandover.describeImage(0);
+        return {};
     }
 
     // Safe because the render system was checked in resolveOgreDevice(): a manual 2D
@@ -242,7 +277,8 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     if (!img)
     {
         qWarning() << "VulkanDirectBackend: texture" << tex->getName() << "has no VkImage to share";
-        return mTarget;
+        mHandover.describeImage(0);
+        return {};
     }
 
     const VkFormat fmt = vkFormatFor(tex->getFormat(), tex->isHardwareGammaEnabled());
@@ -250,7 +286,8 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     {
         qWarning() << "VulkanDirectBackend: pixel format" << tex->getFormat()
                    << "cannot be shared with the scene graph";
-        return mTarget;
+        mHandover.describeImage(0);
+        return {};
     }
 
     // Direct mode has no UV sub-region trick: the texture has to be exactly the window,
@@ -259,34 +296,30 @@ QQuickRenderTarget VulkanDirectBackend::renderTargetForOgreTexture(Ogre::Texture
     {
         qWarning() << "VulkanDirectBackend: texture" << tex->getWidth() << "x" << tex->getHeight()
                    << "does not match the window's" << w << "x" << h;
-        return mTarget;
+        mHandover.describeImage(0);
+        return {};
     }
-
-    // Tracking only changes for an image this backend has not seen yet. resizeDirect()'s
-    // rollback path re-describes the *old* image after a failed handover may have left it
-    // in COLOR_ATTACHMENT_OPTIMAL; resetting the record to Ogre's sampled layout there
-    // would make the next barrier name a layout the image is not in, and no queue wait
-    // repairs that - only a transition does.
-    if (img != mImage)
-    {
-        // A fresh image is where Ogre keeps a sampled texture - measured with
-        // VulkanTextureGpu::getCurrentLayout() right here: SHADER_READ_ONLY_OPTIMAL, both
-        // at creation and on every frame after. So the half that is due first is the one
-        // that makes it drawable for the scene graph.
-        mImageLayout = ImageLayout::ShaderReadOnly;
-        mHandoverIsFirst = true;
-    }
-    mImage = img;
-    mWidth = w;
-    mHeight = h;
 
     // COLOR_ATTACHMENT_OPTIMAL is both what we tell the scene graph the image is in and
     // the layout its render pass leaves it in; finalizeDirectFrame() then moves it to the
     // SHADER_READ_ONLY_OPTIMAL that Ogre's sampler binds it in.
-    mTarget = QQuickRenderTarget::fromVulkanImage(img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, fmt, QSize(w, h));
-    if (mTarget.isNull())
+    QQuickRenderTarget target =
+        QQuickRenderTarget::fromVulkanImage(img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, fmt, QSize(w, h));
+    if (target.isNull())
+    {
         qWarning() << "VulkanDirectBackend: QQuickRenderTarget::fromVulkanImage failed";
+        mHandover.describeImage(0);
+        return {};
+    }
 
+    // The identity decision lives in the tested helper: an image not seen before starts
+    // from the sampled half, and re-describing the one already tracked (resize rollback
+    // after a failed finalize) keeps its record, including the reverse step still owed.
+    mHandover.describeImage(reinterpret_cast<std::uintptr_t>(img));
+    mImage = img;
+    mWidth = w;
+    mHeight = h;
+    mTarget = target;
     return mTarget;
 }
 
@@ -297,15 +330,16 @@ bool VulkanDirectBackend::prepareDirectFrame()
         qWarning() << "VulkanDirectBackend: no shared image to hand to the scene graph";
         return false;
     }
-    if (mImageLayout == ImageLayout::ColorAttachment)
+    const auto step = mHandover.prepareStep();
+    if (!step)
         return true; // already where the scene graph expects it
 
     // The scene graph was handed the image as COLOR_ATTACHMENT_OPTIMAL and emits its own
     // barrier with that as oldLayout, so the image has to be back there before Qt renders
     // - otherwise its barrier names a layout the image is not in.
     //
-    // The first handover of a fresh image starts from UNDEFINED instead of the sampled
-    // layout, because "fresh" is not something this side can verify: Ogre records the new
+    // The first step of a fresh image starts from UNDEFINED instead of the sampled half,
+    // because "fresh" is not something this side can verify: Ogre records the new
     // texture's initialization transition and updates its own record at *record* time
     // (OgreVulkanTextureGpu.cpp:260-272 on 14.5.2 - the component reads the plugin's
     // headers only and has no way to submit that command buffer), so the transition may
@@ -313,13 +347,12 @@ bool VulkanDirectBackend::prepareDirectFrame()
     // makes the barrier legal in either case, and the contents it discards are those of a
     // texture nobody has drawn into yet. What it cannot fix is the content ordering: if
     // Ogre's initialization does land after the first frame here, that frame's contents
-    // can be discarded (one frame, the next one redraws) - but the layout state this side
-    // tracks stays right, and so do the barriers built from it.
-    if (!submitPrepareBarrier())
+    // can be discarded (one frame, the next one redraws) - but the layout state stays
+    // right, and so do the barriers built from it.
+    if (!submitStep(*step))
         return false;
 
-    mImageLayout = ImageLayout::ColorAttachment;
-    mHandoverIsFirst = false;
+    mHandover.stepDone(*step);
     return true;
 }
 
@@ -327,39 +360,29 @@ bool VulkanDirectBackend::finalizeDirectFrame()
 {
     if (!mImage)
         return false; // no shared image: nothing was handed over
-    if (mImageLayout == ImageLayout::ShaderReadOnly)
+    const auto step = mHandover.finalizeStep();
+    if (!step)
         return true; // the scene graph never drew into it this frame
 
-    // A failure leaves the record at ColorAttachment - which is where the image really is,
-    // since the scene graph's render pass put it there. The next frame therefore skips the
-    // prepare (the layout is already the scene graph's) and retries this transition, so the
-    // retry starts from the state the image is actually in.
-    const bool handedOver =
-        submitLayoutBarrier(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                            /* dst: Ogre's sampler must see the frame's writes */ VK_ACCESS_SHADER_READ_BIT,
-                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    if (handedOver)
-        mImageLayout = ImageLayout::ShaderReadOnly;
-    return handedOver;
+    // A failure leaves the record in the scene graph's half - which is where the image
+    // really is, since the render pass put it there. The next frame therefore skips the
+    // forward step and retries this one, so the retry starts from the state the image is
+    // actually in.
+    if (!submitStep(*step))
+        return false;
+
+    mHandover.stepDone(*step);
+    return true;
 }
 
-bool VulkanDirectBackend::submitPrepareBarrier()
+bool VulkanDirectBackend::submitStep(const HandoverStep& step)
 {
-    // The ordinary half of the pair: sampled -> drawable, ordered after the previous
-    // frame's sampled read so the writes below cannot overtake it.
-    if (!mHandoverIsFirst)
-        return submitLayoutBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                                   VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-
-    // A fresh image (see prepareDirectFrame for why the old layout is not knowable):
-    // nothing of ours ran before this barrier, so there is no prior access to make
-    // visible and no prior stage to order against.
-    return submitLayoutBarrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_NONE,
-                               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    // A barrier always orders the side the image comes from against the side it goes to:
+    // the previous frame's sampled read before the scene graph's writes, those writes
+    // before the next sampled read.
+    const SideState from = step.fromUnknown ? kUnknownSide : sideOf(step.from);
+    const SideState to = sideOf(step.to);
+    return submitLayoutBarrier(from.layout, to.layout, from.access, to.access, from.stage, to.stage);
 }
 
 bool VulkanDirectBackend::submitLayoutBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess,
