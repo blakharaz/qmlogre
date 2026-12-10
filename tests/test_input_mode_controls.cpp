@@ -15,7 +15,7 @@ private slots:
     {
         const InputModeControls modes;
         QVERIFY(!modes.sceneMouse());
-        QCOMPARE(modes.sceneClicks(), 0);
+        QCOMPARE(modes.scenePicks(), 0);
     }
 
     void aModeChangeIsForwardedOnce() const
@@ -54,14 +54,18 @@ private slots:
         QCOMPARE(applied, turnedOffThenOn);
     }
 
-    void sceneClicksAreCountedForTheHud() const
+    void onlyPicksThatHitAreCountedForTheHud() const
     {
+        // The hud number is the picking demo's readout: a click that lands next
+        // to the head must leave it alone, or the panel claims the scene acted
+        // when nothing did. (SceneClickInput still reports every click, so the
+        // caller decides what counts - and it counts hits.)
         InputModeControls modes;
-        QSignalSpy clicks(&modes, &InputModeControls::sceneClicksChanged);
-        modes.registerSceneClick();
-        modes.registerSceneClick();
-        QCOMPARE(modes.sceneClicks(), 2);
-        QCOMPARE(clicks.count(), 2);
+        QSignalSpy picks(&modes, &InputModeControls::scenePicksChanged);
+        modes.registerScenePick();
+        modes.registerScenePick();
+        QCOMPARE(modes.scenePicks(), 2);
+        QCOMPARE(picks.count(), 2);
     }
 };
 

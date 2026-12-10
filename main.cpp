@@ -190,15 +190,17 @@ protected:
 
         // Clicks into the scene once the scene owns the mouse: a ray query, and
         // a head hit toggles wireframe through the pose bridge so the QML
-        // checkbox follows. Every click feeds the hud counter.
+        // checkbox follows. Only a hit counts in the hud - the listener reports
+        // every click, so missing the head is visibly a no-op.
         mSceneClick = std::make_unique<SceneClickInput>(mScene, this->getRenderWindow());
         mSceneClick->setEnabled([this] { return mModes->sceneMouse(); });
         mSceneClick->setClickHandler(
             [this](bool hitHead)
             {
-                mModes->registerSceneClick();
-                if (hitHead)
-                    mControls->setWireframe(!mControls->wireframe());
+                if (!hitHead)
+                    return;
+                mModes->registerScenePick();
+                mControls->setWireframe(!mControls->wireframe());
             });
         this->addInputListener(mSceneClick.get());
 

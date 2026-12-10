@@ -44,7 +44,7 @@ Rectangle {
     QtObject {
         id: inertModes
         property bool sceneMouse: false
-        property int sceneClicks: 0
+        property int scenePicks: 0
         function toggleSceneMouse() {}
     }
     readonly property var scene:
@@ -347,7 +347,7 @@ Rectangle {
             Text {
                 // The ownership state is shown rather than inferred: which device
                 // the overlay listens to is exactly what the mode switches say.
-                text: root.modes.sceneMouse ? "Mouse: scene (" + root.modes.sceneClicks + " clicks)"
+                text: root.modes.sceneMouse ? "Mouse: scene (" + root.modes.scenePicks + " picks)"
                                             : "Mouse: overlay"
                 color: "#aaa"
                 font.pixelSize: 11 * root.uiScale

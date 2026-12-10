@@ -19,8 +19,10 @@ class InputModeControls : public QObject
     /// True while the Ogre scene owns the mouse: the overlay keeps drawing but
     /// takes no clicks anywhere on the window.
     Q_PROPERTY(bool sceneMouse READ sceneMouse WRITE setSceneMouse NOTIFY sceneMouseChanged)
-    /// Clicks delivered into the scene since startup (the picking demo's counter).
-    Q_PROPERTY(int sceneClicks READ sceneClicks NOTIFY sceneClicksChanged)
+    /// Clicks that struck the head (the picking demo's counter). A click into
+    /// empty space is deliberately not counted: nothing acted, so the panel
+    /// should not move.
+    Q_PROPERTY(int scenePicks READ scenePicks NOTIFY scenePicksChanged)
 
 public:
     using ModeSetter = std::function<void(bool sceneOwnsMouse)>;
@@ -34,9 +36,9 @@ public:
     {
         return mSceneMouse;
     }
-    int sceneClicks() const
+    int scenePicks() const
     {
-        return mSceneClicks;
+        return mScenePicks;
     }
 
     void setSceneMouse(bool sceneOwnsMouse);
@@ -44,15 +46,15 @@ public:
     /// Shared by the HUD button and the F2 shortcut.
     Q_INVOKABLE void toggleSceneMouse();
 
-    /// One click landed in the scene (hit or not) - the hud counter.
-    void registerSceneClick();
+    /// One click struck the head - the hud counter.
+    void registerScenePick();
 
 signals:
     void sceneMouseChanged();
-    void sceneClicksChanged();
+    void scenePicksChanged();
 
 private:
     ModeSetter mSetSceneMouse;
     bool mSceneMouse = false;
-    int mSceneClicks = 0;
+    int mScenePicks = 0;
 };

@@ -1358,7 +1358,8 @@ Demo design:
       always receive keys. `--scene-keys` + F3 come with the keyboard half.
 - [x] Scene-click demo: `SceneClickInput` — a press/release pair without drag while `sceneMouse`
       → viewport ray query → a hit on the head toggles its wireframe through `SceneControls` (so
-      the QML checkbox follows), with a click count published to the hud. The pure part (click
+      the QML checkbox follows), and the hit is the only thing the hud counts (the listener reports
+      every click; the demo counts picks). The pure part (click
       slop, viewport-fraction mapping with the degenerate-size guards, both-encoding sym match)
       is `ScenePickRules.h`, unit-tested in `tests/test_scene_pick_rules.cpp`.
 - [x] The info panel shows the current mouse ownership plus the shortcut hint, and the controls
@@ -1386,8 +1387,12 @@ listener — no X11 input needed, and the ray query runs on the live scene — p
   viewport-fraction ray query really struck `ogrehead.mesh` and the toggle went through
   `SceneControls`; `wantsMouse()` is 0 at the same spot, which is what lets a drag start there;
 - 60 px press→release: counter +0 (the slop rule reads a drag, not a click), wireframe unchanged;
-- click at (3,3), outside the head silhouette: counter +1, wireframe unchanged — every click
-  counts, only hits act on the scene;
+- click at (3,3), outside the head silhouette: counter +1, wireframe unchanged — at that point the
+  counter counted **every** click into the scene, hits and misses alike. Corrected after the user's
+  visual pass: a click next to the head should look like the no-op it is. `registerSceneClick()`
+  became `registerScenePick()` and the demo counts hits only (`SceneClickInput` still reports every
+  click, so the caller decides); re-measured — empty corner `picks+0` with wireframe unchanged,
+  head centre `picks+1` + wireframe on, head again `picks+1` + wireframe off;
 - F2 through the host's own key path: `sceneMouse` 1→0 and `uiMouseEnabled()` back to 1, with the
   demo logging "Mouse belongs to the QML overlay" — the shortcut listener and the changer both
   fire on the Qt encoding (`Qt::Key_F2`, which `tolower()` leaves alone);

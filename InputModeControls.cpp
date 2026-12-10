@@ -27,8 +27,8 @@ void InputModeControls::toggleSceneMouse()
     setSceneMouse(!mSceneMouse);
 }
 
-void InputModeControls::registerSceneClick()
+void InputModeControls::registerScenePick()
 {
-    ++mSceneClicks;
-    emit sceneClicksChanged();
+    ++mScenePicks;
+    emit scenePicksChanged();
 }
