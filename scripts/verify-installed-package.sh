@@ -4,6 +4,10 @@
 # the consumer sees nothing from this tree except the package config.
 #
 #   scripts/verify-installed-package.sh [prefix]      (default: a fresh mktemp dir)
+#
+# When Qt lives outside CMake's system search paths, export CMAKE_PREFIX_PATH
+# pointing at it: the fresh consumer build needs it for the package config's
+# find_dependency(Qt6), and the project configure picks the variable up too.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 # Never use a predictable shared path by default: another local user could own
@@ -44,8 +48,12 @@ config_dir=$(dirname "$config_file")
 # A stale cache can keep OgreQml_DIR from an earlier prefix, making a later run
 # test the old install instead of the one just built here.
 rm -rf "$here/examples/consumer/build"
+# The explicit -D shadows an environment CMAKE_PREFIX_PATH (CMake consults the
+# env var only when the cache entry is absent), so a caller-provided Qt prefix
+# has to be appended here or the consumer's find_dependency(Qt6) misses it.
 cmake -S "$here/examples/consumer" -B "$here/examples/consumer/build" -G Ninja \
-      -DCMAKE_PREFIX_PATH="$prefix" -DOgreQml_DIR="$config_dir"
+      -DCMAKE_PREFIX_PATH="$prefix${CMAKE_PREFIX_PATH:+;$CMAKE_PREFIX_PATH}" \
+      -DOgreQml_DIR="$config_dir"
 
 configured=$(sed -n 's/^OgreQml_DIR:[^=]*=//p' "$here/examples/consumer/build/CMakeCache.txt" | head -1)
 if [ "$configured" != "$config_dir" ]; then
