@@ -122,10 +122,8 @@ Details, caveats and the measured numbers behind every row:
 Every PR runs a fast lane (workflow lint, clang-format, qmllint) and, for source
 changes, a 4-leg build matrix (gcc/clang × Release/Debug × static/shared) on a
 pinned Qt + Ogre toolchain, headless `ctest` in each leg, and a SonarQube Cloud
-analysis with gcov coverage as a merge gate. Exception: PRs from forks get no
-Sonar scan (GitHub hides the secrets there), so a green gate on a fork PR does
-not imply a quality-gate result. A single required check, `ci-gate`, aggregates
-them. Design and rationale: [CI_PLAN.md](CI_PLAN.md).
+analysis with gcov coverage as a merge gate. A single required check, `ci-gate`,
+aggregates them. Design and rationale: [CI_PLAN.md](CI_PLAN.md).
 
 ## Roadmap
 
