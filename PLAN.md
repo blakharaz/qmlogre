@@ -5,15 +5,17 @@ Ogre texture → `PanelOverlayElement`) but make it correct, stable and resize/i
 Every step ends with a build; runtime checks are done with a short `timeout` run. Any step
 that needs a human visual check stops and asks for verification.
 
-Steps 1-7 (plus 7b and the §14 bug hunt) are the hardening pass — **complete**, with one
-deliberate exception left in §14: the §7 "direct texture sharing instead of readback" stretch
-(not started, ask first). The first-drag window-resize stall is fixed (`XcbSyncAck`) and the
-real drag was confirmed by the user on the step-13 build.
-Step 13 (reuse) is complete apart from its optional `QmlPanelOverlayElement`.
-Steps 8-12 are the portability track:
-supporting other Ogre render systems and other platforms. 8-10 are cheap and done; 11-12 need
-external work (an Ogre rebuild, or an upstream Wayland fix) and are optional *for the
-prototype*.
+Steps 1-7 (plus 7b and the §14 bug hunt) are the hardening pass — **complete**. The former
+§7 "direct texture sharing instead of readback" stretch is no longer open: it landed on the
+Vulkan render system as `--direct` (issue #31, §7; readback stays the default/portable path).
+The first-drag window-resize stall is fixed (`XcbSyncAck`) and the real drag was confirmed by
+the user on the step-13 build.
+Step 13 (reuse) is complete, including its optional `QmlPanelOverlayElement` (issue #28); only
+the loadable-plugin form was deliberately skipped in favour of static factory registration.
+Steps 8-12 are the portability track: supporting other Ogre render systems and platforms.
+8-11 are done, including the Vulkan readback path and the GLSLang rebuild it needed; §12 is
+partly blocked externally (native Wayland still needs Ogre's Wayland EGL windowing, #65) and
+stays optional *for the prototype*.
 Step 13 is the reuse track: packaging the result as a reusable component. The component must
 support the major renderer/platform combinations, so its support matrix (in step 13) decides
 which portability steps are required rather than optional — it depends on 6, 7, 8 at minimum,
@@ -561,7 +563,10 @@ these toggles yet - they are now measurable on `main` directly; quote them only 
       desktop** = unsupported, loud startup error; no other render systems are installed, so
       there is nothing else to classify yet.
 
-### 11. Vulkan render system (optional; needs an Ogre rebuild)
+### 11. Vulkan render system (readback path done; Ogre rebuild included)
+
+Status correction: this section used to be headed "optional; needs an Ogre rebuild". That
+prerequisite is gone — the GLSLang plugin was built and installed below, and issue #25 closed.
 - Facts (updated): the local install (`/usr/local/ogre`, Ogre 14.5.2 built from
   `~/Projects/rl/deps/ogre`) was configured with `OGRE_BUILD_RENDERSYSTEM_VULKAN=ON` - the
   plugin, the headers and `Plugin=RenderSystem_Vulkan` in `plugins.cfg` are all there, so
@@ -610,10 +615,11 @@ these toggles yet - they are now measurable on `main` directly; quote them only 
       resizes 1024x768 -> 1200x800 -> 900x700 (applied, confirmed via X geometry): 0 swapchain
       lines, 23 normal Ogre lines and 39 error lines still present. GL3+ and the SDL host
       unchanged (22 normal / 7 error lines on the GL run).
-- [ ] **Ask before starting** the Qt-Vulkan half: `QQuickRenderTarget::fromVulkanImage` and
-      `QQuickGraphicsDevice::{fromPhysicalDevice, fromDeviceObjects}` exist in Qt 6.12, but
-      `QQuickVulkanRenderControl` is *not* in the installed private headers, so driving
-      `QQuickRenderControl` over Vulkan means hand-written QRhi command-buffer plumbing.
+- [x] Qt-Vulkan half — was "ask before starting", now landed as the direct path (§7, issue #31):
+      `QVulkanInstance::setVkInstance` + `QQuickGraphicsDevice::fromDeviceObjects` +
+      `QQuickRenderTarget::fromVulkanImage` are in `VulkanDirectBackend`. The old finding that
+      `QQuickVulkanRenderControl` is absent from the installed private headers is still true, but
+      no longer blocks anything: the direct path never needed it.
 
 ### 12. Platform axis (optional)
 - Bites already abstracts windowing: `ApplicationContextQt` (ours), `ApplicationContextSDL`,
@@ -794,7 +800,7 @@ these toggles yet - they are now measurable on `main` directly; quote them only 
   |---|---|---|
   | **Required** (must pass, tested in every smoke run) | Ogre GL3Plus + Qt `xcb`, readback path | today's path; steps 1-8 |
   | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12; stop it with `SIGTERM` - that reaches the ordered teardown, `SIGINT`/Ctrl-C is swallowed by SDL) | required for a 1.0 component |
-  | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | a native Wayland window (impossible with these X11-only GL plugins - `--windowing=sdl` is the Wayland-session workaround), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (needs the §7-stretch per-API texture path) | track per item, not release-blocking |
+  | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | a native Wayland window (impossible with these X11-only GL plugins - `--windowing=sdl` is the Wayland-session workaround), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (need their own per-API texture paths: Vulkan's zero-copy path landed in §7/#31, D3D11/Metal are #66/#67) | track per item, not release-blocking |
   | **Unsupported** | GLES2 on desktop (no X11 windowing, step 10); any Qt platform plugin but `xcb` with `--windowing=qt` (step 12) | implemented: `overlayUnsupportedReason()` + the platform check in `runApp()` → clear startup error |
   Verification of the rows above, on the step-13 build: all four configurations (GL3Plus + Qt,
   Vulkan + Qt, legacy GL + Qt, GL3Plus + SDL) were each smoke-run (`timeout 8`, log line counts
