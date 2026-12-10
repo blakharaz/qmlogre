@@ -91,10 +91,12 @@ target_link_libraries(myapp PRIVATE OgreQml::ogreqml)
 ```
 
 The minimal consumer lives in `examples/consumer/`, and
-`scripts/verify-installed-package.sh` proves the whole chain. The short form of
-the API (derive from `QmlOverlayApplication`, implement `createScene()`,
-`attachSceneManager()`, `setQmlSource()`) plus the full support matrix is in
-[ogreqml/README.md](ogreqml/README.md).
+`scripts/verify-installed-package.sh` proves the whole chain (export
+`CMAKE_PREFIX_PATH` for it when Qt lives outside CMake's system search paths —
+the fresh consumer build needs it for the package config's `find_dependency(Qt6)`).
+The short form of the API (derive from `QmlOverlayApplication`, implement
+`createScene()`, `attachSceneManager()`, `setQmlSource()`) plus the full support
+matrix is in [ogreqml/README.md](ogreqml/README.md).
 
 **Packaging status:** the CMake package above is the only supported packaging
 path today. There is **no Conan (or vcpkg) support**: the package config resolves

@@ -46,6 +46,7 @@ cmake -S . -B build -G Ninja && cmake --build build -j   # demo + ogreqml + test
 ctest --test-dir build --output-on-failure               # the only automated tests
 ./run.sh [--renderer=<frag>] [--ui-scale=…] [--windowing=qt|sdl] [--direct]
 scripts/verify-installed-package.sh                      # install + external-consumer chain
+                                                         # (export CMAKE_PREFIX_PATH when Qt is outside system paths)
 ```
 
 CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`,
@@ -84,7 +85,12 @@ enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
   — read `VulkanDirectBackend.h` before touching that area.
 - The split pump uses two QTimers but one thread — keep it that way unless a
   redesign says otherwise.
-- X11-specific code is exactly one file (`XcbSyncAck.*`, `_NET_WM_SYNC_REQUEST`).
+- X11-specific code inside the **component** is exactly one file
+  (`XcbSyncAck.*`, `_NET_WM_SYNC_REQUEST`). Porting to another OS is still
+  more than that file: the component also links `x11 xext xcb` via
+  `pkg_check_modules` in `CMakeLists.txt` (OS-gate it), and the demo's
+  platform checks in `main.cpp` (Qt `xcb` plugin, SDL's x11 video driver,
+  X11-display presence) are X11 assumptions too.
 - Docs-only PRs (markdown under `ogreqml/**` counts as docs) stay in the fast
   lane (build matrix skipped) but the Sonar gate still runs and must pass —
   except on fork PRs, where the scan step is skipped (no secrets) and a green

@@ -97,11 +97,23 @@ for `QOpenGL` or `OgreGLContext` in `QmlRenderTarget.cpp` is empty by design.
 
 ## The `OverlayBackend` seam
 
-A backend implements exactly: `graphicsApi()`, `create()` (leaves its device
-current on success), `resize()` (returns the new `QQuickRenderTarget` — only
-the core may call `setRenderTarget()`), `graphicsDevice()`, `renderTarget()`,
-`makeCurrent()`/`doneCurrent()`, `readback()` / `readbackInto()` /
-`readbackIsBottomUp()`, and `activateOgreContext()`.
+Every backend implements the base contract: `graphicsApi()`, `create()`
+(leaves its device current on success), `resize()` (returns the new
+`QQuickRenderTarget` — only the core may call `setRenderTarget()`),
+`graphicsDevice()`, `renderTarget()`, `makeCurrent()`/`doneCurrent()`,
+`readback()` / `readbackInto()` / `readbackIsBottomUp()`, and
+`activateOgreContext()`.
+
+Direct-path backends additionally implement the direct half of the interface —
+`isDirect()` (the marker; the factory only honours a `Direct` request when the
+chosen backend reports it), `renderTargetForOgreTexture()` (the target *is* the
+Ogre texture's storage, so the caller creates the texture before the Quick
+resources, and `resize()` is unused — it warns and returns null: a new size is
+a new texture), `prepareDirectFrame()`/`finalizeDirectFrame()` (the
+image-layout handover around each scene-graph render),
+`waitForPendingFrames()` and `vulkanInstance()`. Their `readback()` is a stub
+that warns and returns an empty image — in direct mode a frame never travels
+through memory.
 
 `createOverlayBackend(const Ogre::RenderSystem&, BackendFallback,
 OverlayRenderPath)` is a factory keyed on `RenderSystem::getName()` plus the
@@ -111,8 +123,13 @@ work at all are rejected before the window exists by
 `overlayUnsupportedReason()` (this is where an OS-specific Qt platform guard
 goes). An unknown-but-plausible renderer **fails loudly and degrades**: the
 factory warns, names the render system, and the application keeps rendering
-its scene without an overlay. A `Direct` request that the backend cannot
-provide degrades to readback with a report.
+its scene without an overlay. A `Direct` request that the backend cannot provide degrades to readback with a
+report — **at selection time only**: the factory decides from the render system
+and the compile configuration, before any device is touched. A direct backend
+that fails later (e.g. cannot adopt Ogre's device in `create()`) does **not**
+fall back: the overlay initialization fails, is reported, and the overlay stays
+off. Which path a run actually got is logged at startup as
+`Overlay path: direct (…)` or `Overlay path: readback (frame copied through memory)`.
 
 Current backends: `QtGlBackend` (shared Qt-side GL plumbing, base class),
 `Gl3PlusBackend`/`GlLegacyBackend` (both with the fused readback),

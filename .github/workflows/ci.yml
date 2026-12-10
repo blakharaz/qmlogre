@@ -128,6 +128,11 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3 (node24)
         id: filter
         with:
+          # 'some-with-excludes': a file counts when it matches at least one pattern
+          # and no '!' pattern. The default 'some' ignores exclusions and lets a
+          # negated pattern match on its own (measured on this PR: a docs-only head
+          # ran all four matrix legs with the plain '!' rule).
+          predicate-quantifier: 'some-with-excludes'
           filters: |
             build:
               - 'CMakeLists.txt'
