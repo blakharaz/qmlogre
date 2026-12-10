@@ -446,11 +446,15 @@ retryable (mesh preflight re-indexes the models location, `AttachGuard` cleans u
 objects). Measured with a temporary probe: GL3+ `App 60 -> 31-34` with heavy on, SDL `60 ->
 42/31/29`, 0 error lines.
 **part 3 (#57)** - Tick 120 and UI 30 toggles (+ `LoopControls` as the single pump state for
-button and `u`): UI 30 read `UI 32-33` against `App 57-60`, and the 8/16/0 ms keyboard cycle
-re-probed through the same object (`51 -> 32 -> 52 -> 31`).
+button and `u`): UI 30 read `UI 32-33` against `App 57-60`. Correction (PR #79 review): the
+`u` shortcut cycles the **pump** through 0/33/16 ms (`LoopControls::kPumpIntervals`), not
+8/16/0 - the 8 ms belongs to Tick 120's render-loop interval; re-probed through the same
+object (`51 -> 32 -> 52 -> 31`).
 The old arc's upload wall-time yardsticks (5.0-5.4 → 4.1-4.7 ms light / 2.7-3.2 → 2.0-2.7 ms
 heavy, tight-pitch only) predate the packaged tree and have **not** been re-measured with
-these toggles yet - they are now measurable on `main` directly; quote them only as history.
+these toggles yet. Correction (PR #79 review): the HUD counts App/UI **frame rates**, not upload
+time, and `QmlRenderTarget` has no upload timer - a temporary probe at the upload handoff is
+needed to re-measure the millisecond figures. Quote the old numbers only as history.
 
 ### 8. Portability seam: `OverlayBackend`  (done; no behaviour change)
 - [x] `OverlayBackend.h` — the driver-specific contract: `graphicsApi()`,
