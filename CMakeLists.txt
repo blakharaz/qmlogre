@@ -256,6 +256,8 @@ qt_add_executable(${PROJECT_NAME}
     SceneInputRules.h
     SceneLookInput.h
     SceneLookInput.cpp
+    CameraMoveInput.h
+    CameraMoveInput.cpp
     HeavyScene.h
     HeavyScene.cpp
     overlay.qml
