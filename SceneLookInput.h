@@ -1,0 +1,76 @@
+#pragma once
+
+#include <functional>
+
+#include <Ogre.h>
+#include <OgreInput.h>
+
+#include "HostPointer.h"
+#include "OgreApp.h"
+#include "SceneInputRules.h"
+
+/// Mouse-look for the scene-mouse mode (issue #62): pointer motion turns the
+/// camera, no button held, cursor hidden by HostPointer.
+///
+/// Two things make this more than "add the deltas":
+///
+///   - the pointer is a finite object. Hidden or not, it stops producing motion
+///     when it hits the window edge, so near an edge the demo puts it back in the
+///     middle (SceneInputRules.h: pointerNeedsRecenter);
+///   - the step is therefore measured from delivered positions rather than from
+///     the delta the host reports (`lookStepFor`): Bites seeds its delta from
+///     (0,0), a warp's jump can survive in the next delta when Qt coalesces the
+///     warp's own event, and events queued before a warp still report the old
+///     position. SDL's relative mode has no position to measure and nothing to
+///     warp, which is why recenter() reports "not warped" there.
+///
+/// Pitch is clamped (clampedLookPitch): the camera must not end up upside down.
+class SceneLookInput : public OgreBites::InputListener
+{
+public:
+    SceneLookInput(const Scene& scene, HostPointer& pointer);
+    /// Turns only while the scene owns the mouse; the overlay owns it otherwise
+    /// and pointer motion in the scene does nothing at all.
+    void setEnabled(std::function<bool()> enabled);
+
+    /// Reports the live pitch in degrees - the hud's proof that look is running.
+    void setPitchHandler(std::function<void(double)> handler);
+
+    /// Back to the orientation setupScene() created, next to the reset button that
+    /// also restores the head pose and the camera position.
+    void resetLook();
+
+    bool mouseMoved(const OgreBites::MouseMotionEvent& evt) override;
+
+    double pitchDeg() const
+    {
+        return mPitchDeg;
+    }
+    double yawDeg() const
+    {
+        return mYawDeg;
+    }
+
+private:
+    Ogre::Camera* mCamera;
+    /// What actually turns. Ogre 14 puts the camera's orientation on the node it is
+    /// attached to (`camNode`), the camera's own yaw/pitch being deprecated away.
+    Ogre::Node* mPivot;
+    Ogre::Quaternion mHomeOrientation;
+    HostPointer& mPointer;
+    std::function<bool()> mEnabled;
+    std::function<void(double)> mOnPitch;
+    /// Accumulated look, in degrees: pitch is what the clamp needs, yaw is only
+    /// published so the hud can show the view state.
+    double mPitchDeg = 0.0;
+    double mYawDeg = 0.0;
+    /// Qt look bookkeeping (see `lookStepFor`): where the last event landed or the
+    /// centre a warp moved the pointer to, the centre of the outstanding warp, and
+    /// whether either exists yet - `mHaveReference` is false until the first event
+    /// after the scene took the mouse, `mWarpPending` until a position delivered
+    /// after the warp shows up.
+    QPointF mReference;
+    QPointF mWarpCentre;
+    bool mHaveReference = false;
+    bool mWarpPending = false;
+};

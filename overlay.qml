@@ -12,7 +12,9 @@ import QtQuick.Layouts
 // The controls write straight into the "sceneControls" context property
 // (SceneControls in C++), which owns the head pose and the wireframe flag.
 // Their `value`/`checked` are bound to it, and the changed handlers write back,
-// so a mouse orbit moves the sliders and a slider moves the scene.
+// so a slider moves the head. The *camera* is a separate story: mouse-look
+// turns it while the scene owns the pointer (SceneLookInput in C++), and the
+// "Reset View" button restores both.
 Rectangle {
     id: root
     objectName: "root"
@@ -45,6 +47,9 @@ Rectangle {
         id: inertModes
         property bool sceneMouse: false
         property int scenePicks: 0
+        property int shots: 0
+        property int liveParticles: 0
+        property int cameraPitch: 0
         function toggleSceneMouse() {}
     }
     readonly property var scene:
@@ -330,9 +335,10 @@ Rectangle {
             right: parent.right
             margins: 10 * root.uiScale
         }
-        width: 170 * root.uiScale
-        // Four lines: orbit hint, who owns the mouse now, how to switch it, OS tag.
-        height: 104 * root.uiScale
+        width: 196 * root.uiScale
+        // Six lines: who owns the pointer, what that means right now, its
+        // counters, the view angle, the shortcut legend, OS tag.
+        height: 142 * root.uiScale
         color: Qt.rgba(0, 0, 0, 0.6)
         radius: 8 * root.uiScale
 
@@ -340,22 +346,45 @@ Rectangle {
             anchors.centerIn: parent
             spacing: 4 * root.uiScale
             Text {
-                text: "Drag to orbit"
+                objectName: "modeLine"
+                // The ownership state is shown rather than inferred: which device
+                // the overlay listens to is exactly what the mode switch says.
+                text: root.modes.sceneMouse ? "Mouse: scene" : "Mouse: overlay"
                 color: "#ccc"
                 font.pixelSize: 12 * root.uiScale
+                font.bold: true
             }
             Text {
-                // The ownership state is shown rather than inferred: which device
-                // the overlay listens to is exactly what the mode switches say.
-                text: root.modes.sceneMouse ? "Mouse: scene (" + root.modes.scenePicks + " picks)"
-                                            : "Mouse: overlay"
+                objectName: "behaviourLine"
+                // What the pointer does in this mode, so the user never has to
+                // guess whether a click picks or fires.
+                text: root.modes.sceneMouse ? "move = look, click = fire" : "drag = panels, click head = wireframe"
+                color: "#ccc"
+                font.pixelSize: 11 * root.uiScale
+            }
+            Text {
+                objectName: "counterLine"
+                // Counted, not watched: the demo's proof that the mode is doing
+                // something runs through these numbers (InputModeControls in C++).
+                text: root.modes.sceneMouse
+                      ? root.modes.shots + " shots, " + root.modes.liveParticles + " marks in the air"
+                      : root.modes.scenePicks + " picks"
                 color: "#aaa"
                 font.pixelSize: 11 * root.uiScale
             }
             Text {
-                // The checkbox can only hand the mouse away; getting it back is a
-                // scene-side key, because in that mode no click reaches the QML.
-                text: "F2 hands the mouse over"
+                objectName: "pitchLine"
+                // Mouse-look turns the camera, which no counter otherwise shows.
+                text: "View pitch " + root.modes.cameraPitch + "\u00b0"
+                color: "#aaa"
+                font.pixelSize: 11 * root.uiScale
+            }
+            Text {
+                objectName: "shortcutLine"
+                // The keys the demo listens for, always on show: the checkbox can
+                // only hand the mouse away, and in that mode no click reaches QML,
+                // so getting it back is a scene-side key.
+                text: "F2 switches the mouse"
                 color: "#888"
                 font.pixelSize: 11 * root.uiScale
             }

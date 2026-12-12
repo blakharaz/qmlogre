@@ -247,9 +247,15 @@ qt_add_executable(${PROJECT_NAME}
     LoopControls.cpp
     InputModeControls.h
     InputModeControls.cpp
+    HostPointer.h
+    HostPointer.cpp
     SceneClickInput.h
     SceneClickInput.cpp
-    ScenePickRules.h
+    SceneFireInput.h
+    SceneFireInput.cpp
+    SceneInputRules.h
+    SceneLookInput.h
+    SceneLookInput.cpp
     HeavyScene.h
     HeavyScene.cpp
     overlay.qml

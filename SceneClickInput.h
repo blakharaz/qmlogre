@@ -7,38 +7,54 @@
 
 #include "OgreApp.h"
 
-/// Clicks that land in the Ogre scene while the scene owns the mouse
-/// (issue #62). The demo still gets the same press/release pair it would
-/// normally see; what makes it a *click* rather than an orbit drag is that the
-/// pointer barely travelled (ScenePickRules.h). The pair becomes a viewport
-/// ray query, and a hit on the head is reported through the handler so the
-/// wireframe state stays in SceneControls - which is what the QML checkbox is
-/// bound to.
+/// Picks that land in the Ogre scene while the **overlay** owns the mouse
+/// (issue #62). In that mode the panels still work as usual, and a click into
+/// the viewport is the demo's one scene interaction: a ray query, and a hit on
+/// the head toggles its wireframe through SceneControls - which is what the QML
+/// checkbox is bound to. A click into empty scene space does nothing.
+///
+/// Two things keep that honest:
+///
+///   - a press that lands on a QML control is the control's, not the scene's.
+///     The veto is the component's own `wantsMouse(x, y)` (wired in main.cpp),
+///     so the panel geometry - margins, anchors, which control is where - is
+///     never duplicated here;
+///   - press and release have to stay within a few pixels (SceneInputRules.h:
+///     `kClickSlopPx`), otherwise it was a drag and the viewport is full of
+///     drags already - the QML flickable.
+///
+/// While the scene owns the mouse this listener stands down entirely: there the
+/// same press fires a particle burst (SceneFireInput) and the pointer position
+/// is meaningless. The mode decision is `mouseActionFor()` in both listeners.
 class SceneClickInput : public OgreBites::InputListener
 {
 public:
     SceneClickInput(const Scene& scene, Ogre::RenderWindow* win);
 
-    /// The demo acts on clicks only while the scene owns the mouse; the query
-    /// reads the demo's mode state so the button, the flag and F2 stay in step.
-    void setEnabled(std::function<bool()> enabled);
+    /// Reads the demo's mode state, so the QML switch, the CLI flag and F2 all
+    /// decide what a press means without this listener keeping a copy.
+    void setMode(std::function<bool()> sceneOwnsMouse);
 
-    /// Called for every click into the scene (`hitHead` says whether the ray
-    /// struck the head) - the hud counter and the wireframe toggle.
+    /// True when a QML control would take the pointer at this window position
+    /// (the component's `wantsMouse`).
+    void setControlAtPoint(std::function<bool(float x, float y)> controlAtPoint);
+
+    /// Called for a click that reached the viewport (`hitHead` says whether the
+    /// ray struck the head) - the hud counter and the wireframe toggle.
     void setClickHandler(std::function<void(bool hitHead)> handler);
 
     bool mousePressed(const OgreBites::MouseButtonEvent& evt) override;
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt) override;
 
 private:
-    /// Ray query through the viewport fractions for one window position.
+    /// Viewport ray at a window position, matched against the head entity.
     bool hitsHead(int x, int y) const;
 
     Scene mScene;
-    Ogre::RenderWindow* mWindow;
-    std::function<bool()> mEnabled;
-    std::function<void(bool hitHead)> mOnClick;
-
+    Ogre::RenderWindow* mWindow = nullptr;
+    std::function<bool()> mSceneOwnsMouse;
+    std::function<bool(float, float)> mControlAtPoint;
+    std::function<void(bool)> mOnClick;
     bool mDown = false;
     int mDownX = 0;
     int mDownY = 0;

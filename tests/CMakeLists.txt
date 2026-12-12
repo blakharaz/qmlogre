@@ -9,12 +9,12 @@ find_package(Qt6 REQUIRED COMPONENTS Test Gui Quick)
 
 foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_sync_ack test_input_translation
              test_input_ownership test_direct_handover test_input_focus test_held_press_events
-             test_scene_pick_rules)
+             test_scene_input_rules)
     add_executable(${name} ${name}.cpp)
     set_target_properties(${name} PROPERTIES AUTOMOC ON)
     # The pure helpers are component-internal headers; tests include them from
     # the same tree (they are not part of the installed package). The demo-side
-    # seams (ScenePickRules.h) sit in the project root.
+    # seams (SceneInputRules.h) sit in the project root.
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ogreqml/src
                                                ${CMAKE_CURRENT_SOURCE_DIR}/..)
     target_link_libraries(${name} PRIVATE Qt6::Test Qt6::Gui)

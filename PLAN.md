@@ -1353,17 +1353,40 @@ Demo design:
       compiles `InputModeControls.cpp` straight in — the first suite for a demo *class* rather
       than a header-only seam).
 - [x] `--scene-mouse` (+ `OGREQML_SCENE_MOUSE`), and an always-available scene-side shortcut
-      (F2, compared against both key encodings — `keySymMatches()` in `ScenePickRules.h`). No
-      mode combination can dead-end: the shortcut lives in a scene listener, and scene listeners
+      (F2, compared against both key encodings — `keySymMatches()` in `SceneInputRules.h`,
+      renamed from `ScenePickRules.h` once it also held the look and shot rules). No mode
+      combination can dead-end: the shortcut lives in a scene listener, and scene listeners
       always receive keys. `--scene-keys` + F3 come with the keyboard half.
-- [x] Scene-click demo: `SceneClickInput` — a press/release pair without drag while `sceneMouse`
-      → viewport ray query → a hit on the head toggles its wireframe through `SceneControls` (so
-      the QML checkbox follows), and the hit is the only thing the hud counts (the listener reports
-      every click; the demo counts picks). The pure part (click
-      slop, viewport-fraction mapping with the degenerate-size guards, both-encoding sym match)
-      is `ScenePickRules.h`, unit-tested in `tests/test_scene_pick_rules.cpp`.
-- [x] The info panel shows the current mouse ownership plus the shortcut hint, and the controls
-      panel has a "Scene owns mouse" checkbox. (Key ownership joins it with the keyboard half.)
+- [x] The shortcuts the demo listens for are **shown in the overlay** (the info panel's
+      shortcut line, always visible, plus what the pointer does in the current mode). A mode
+      the overlay cannot leave on its own has to say so on screen, not in a README.
+- [x] Picking: `SceneClickInput` — while the **overlay** owns the pointer, a press/release
+      pair inside the viewport becomes a viewport ray query; a hit on the head toggles its
+      wireframe through `SceneControls` (so the QML checkbox follows), a miss does nothing,
+      and a press over a QML control never reaches the scene (`setControlAtPoint` is wired to
+      the component's `wantsMouse`, so no panel geometry is duplicated on the demo side). The
+      hit is the only thing the hud counts. The pure part (click slop, viewport-fraction
+      mapping with the degenerate-size guards, both-encoding sym match) is `SceneInputRules.h`,
+      unit-tested in `tests/test_scene_input_rules.cpp`.
+- [x] Mouse-look: `SceneLookInput` — pointer motion turns the camera's node (Ogre 14 put the
+      camera's orientation there; its own `yaw`/`pitch` are gone), yaw around the world Y and
+      pitch around the local X like Ogre's own camera framework, pitch clamped to
+      ±`kMaxLookPitchDeg`. `resetView()` puts the view back too through the new
+      `SceneControls::setResetHandler` seam (that class stays pose-only).
+- [x] Firing: `SceneFireInput` — a scene-mode click emits `kBurstParticlesPerShot` marks from
+      the camera along its view direction, spread over a `kShotSpreadDeg` cone.
+- [x] Cursor per host in one place: `HostPointer` (demo side — the component does not own the
+      window). Qt: blank cursor plus a warp back to the centre when the pointer nears an edge
+      (Qt offers no relative-motion API for a window, and a warp comes back as a motion event
+      the listener recognises). SDL: Bites' own three grab calls (`SDL_SetWindowGrab`,
+      `SDL_SetRelativeMouseMode`, `SDL_ShowCursor`), which hide the cursor *and* make motion
+      relative, so there is nothing to warp — `HostPointer::recenter()` says "not warped"
+      instead of pretending the hosts match. `apply()` logs what the host ended up in
+      (`Pointer hidden on the Qt window` / `Pointer relative, hidden on the SDL window`), read
+      back from `cursor().shape()` / `SDL_GetRelativeMouseMode()` rather than echoed.
+- [x] The info panel shows who owns the pointer, what the pointer does in that mode, the
+      counters (picks in overlay mode, shots and marks in the air in scene mode), the camera
+      pitch, and the shortcut line.
 - [ ] Keyboard demo: a WASD camera dolly/strafe listener gated on `sceneKeys`, `resetView()`
       also restoring the camera pose, and a TextField in the controls panel that receives typed
       text while the keys belong to the UI.
@@ -1375,10 +1398,53 @@ mode and the scene-side F2 is the only way back. Same applies to keys: the TextF
 turn key ownership off would be unable to receive the click that toggles it, so F3 is the only
 return path there too.
 
+Mouse semantics, re-specified after the user's first visual pass. This **supersedes** what the
+paragraphs above describe (a scene-mode click picking the head, and drag-to-orbit from §4):
+
+- **Scene owns the pointer**: the cursor disappears, moving the mouse turns the camera, and a
+  click fires a particle burst away from the camera. The overlay gets no mouse at all, so a QML
+  control under the cursor is irrelevant there.
+- **Overlay owns the pointer**: the cursor is visible and the panels behave as usual; inside the
+  viewport a click picks (head → wireframe, empty space → nothing), and **pointer motion in the
+  scene does nothing** — drag-to-orbit is gone by design, `OrbitInput` deleted with it.
+- The whole policy is one function: `mouseActionFor(device, sceneOwnsMouse, controlUnderCursor)`
+  in `SceneInputRules.h`, unit-tested headless (`None` / `Pick` / `Look` / `Fire`). The listeners
+  read the mode and the component's veto, ask that function, and execute the answer — which is
+  why the two listeners cannot disagree about who owns the pointer.
+- Counters are part of the feature, not decoration: `InputModeControls` publishes shots fired and
+  marks in the air (from `frameRendered`, published only when the number changes) next to the pick
+  count, because "the burst exists and died on its lifetime" has to be readable without looking at
+  pixels. The camera pitch goes out the same way (`setCameraPitch`, whole degrees only — a per-frame
+  signal would fire every frame).
+- Ogre 14.5's particles are not usable here: the installed OgreMain exports the
+  `ParticleEmitter`/`ParticleAffector` bases and `ParticleSystem::addEmitter(name)`, but registers
+  **no** emitter or affector factory (checked with `nm -D`/`strings` on `libOgreMain.so` — no
+  `Point`/`Direction`/`LinearVelocity` names, and no `.particles` script ships in
+  `/usr/local/ogre/share/OGRE-14.5/Media`). So the burst is a pooled `BillboardSet` of
+  camera-facing marks driven by the listener: fixed quota (`kShotQuotaParticles`, oldest mark
+  recycled when full, so a slot pointer is never invalidated), unlit additive pass built in code
+  the way `createQmlPanelMaterial` builds the panel's, and the fade lives in the colour channel —
+  pure add blending means no alpha handling.
+- Reusing the pointer instead of a raw-device API: near a window edge the Qt host warps the
+  pointer to the centre (`pointerNeedsRecenter`, the outer quarter of the window). **Corrected
+  during review (see the review round below): the look step is measured from delivered
+  positions** (`pointerMotionFor` / `nextLookReference`), so the warp's own event contributes
+  nothing by construction and the reference simply moves to the centre. The earlier design —
+  remember the warp, throw away the one event that lands within ±3 px of the centre
+  (`isPointerWarpArtifact`) — was removed: it could not cover a warp event Qt coalesces away,
+  nor the first event of a session.
+  Click slop stays an overlay-mode rule and only needs stating once: `SceneFireInput` acts on the
+  **press** (a shot does not care where a hidden, warped pointer happened to be), so the
+  press→release travel that separates a click from a drag is checked by the picking listener
+  alone. An earlier version of this rule (`requiresClickSlop(mode)`) became dead the moment the
+  picking listener stopped running in scene mode, and was removed with its test.
+
 Measured end-to-end for the mouse (Qt host, temporary probe since removed: synthetic
 `OgreBites::MouseButtonEvent` press/release pairs pushed through the real `SceneClickInput`
 listener — no X11 input needed, and the ray query runs on the live scene — plus one real
-`QKeyEvent` F2 sent to the native window so it walks Bites' application-wide filter):
+`QKeyEvent` F2 sent to the native window so it walks Bites' application-wide filter).
+**Kept for the record, but these numbers are the pre-re-specification behaviour**: the clicks
+below were scene-mode picks and the overlay mode still orbited by drag.
 
 - overlay owns the mouse: the listener's mode gate suppresses the click (counter +0, wireframe
   unchanged) and `wantsMouse(panel)` is 1 — the orbit is still vetoed by the panel hit test, i.e.
@@ -1406,7 +1472,118 @@ unchanged (`--renderer='3+'` exit 124 / 327 lines / `Overlay path:` once / no ov
 `--renderer=vulkan --scene-mouse` and `--windowing=sdl` exit 124 with the readiness line and no
 overlay error).
 
+Measured end-to-end for the re-specified mouse (Qt host, `--renderer='3+'`, temporary probe since
+removed: `QMouseEvent`s `sendEvent`ed to the **native** window — the same path a physical pointer
+takes through Bites' Qt filter, and the bridge derives `xrel`/`yrel` from the position it saw last,
+so the first move is primed in overlay mode — plus `QKeyEvent` F2, reading `SceneLookInput`,
+`InputModeControls`, the QML text through `itemByName()`, and a temporary `[look]` trace inside the
+listener):
+
+- cursor: `cursor().shape()` 10 (`Qt::BlankCursor`) with the scene owning the pointer, 0 (arrow)
+  with the overlay, one `Pointer …` line per switch;
+- look: a +40/-20 px step is exactly +10.00° yaw / +5.00° pitch — `kLookDegPerPointerPx` =
+  0.25°/px end to end — and the hud's `View pitch 5°` reads the same number the listener holds.
+  **That number measured the magnitude only, and its yaw sign was wrong**: it turned the view
+  *left* for a rightward pointer. Corrected in the review round below (yaw is now negated);
+  the 0.25°/px scale and the pitch sign stand;
+- pitch clamp: a 294 px up sweep stops at exactly **85.00°**, and further motion at the limit
+  turns nothing (the applied delta is what is left before the clamp, not the requested one);
+- recenter: near an edge the pointer really is back at the centre — `cursor=(960,539)` equals
+  `window center=(960,539)` in global coords — and a pending warp does **not** swallow ordinary
+  motion: the next event (`xrel=48 yrel=70`) still moved the view to pitch 67.5 / yaw 22. The
+  synthetic path generated **no** motion event for `QCursor::setPos()` at all, so the
+  artefact-eating branch (`isPointerWarpArtifact`) was never reached here; it stays as the guard
+  for a physical pointer, whose warp X11 does report — that half is on the visual checklist.
+  **Superseded by the review round**: the artefact branch is gone, and the two cases it was meant
+  to cover (a reported delta seeded from `(0,0)`, and a warp jump left in the delta when Qt
+  coalesces the warp event) are now both measured and both handled by the position-reference rule
+  (numbers below);
+- shot: `shots=1` on the scene-mode click, `liveParticles=40` (= `kBurstParticlesPerShot`) 300 ms
+  later, back to 0 at 1.7 s — inside the 1.2 s lifetime, published from `frameRendered`;
+- pick in overlay mode: click at the head centre → `picks=1` and wireframe 0→1; a click on the
+  wireframe checkbox is vetoed first (`wantsMouse(70,706)=1`) → `picks` unchanged **and** the
+  checkbox itself toggled (1→0), i.e. the panel really did receive that click;
+- a 250 px press→move→release in overlay mode changes nothing anywhere: no look, no pick, head
+  pose unchanged — the deleted orbit is a measured no-op, not a silent behaviour change;
+- `--scene-mouse` at startup hides the pointer on **both** hosts, and the SDL host's readback
+  says which mode it actually got: `Pointer relative, hidden on the SDL window`.
+
+After the re-specification (probes removed): `ctest` 8/8 — the two demo suites are 15 and 10 cases;
+`clang-format --dry-run --Werror` clean; `qmllint` still 12 `unqualified` context-property warnings,
+identical to the previous commit on this branch; and the smoke matrix is
+`--renderer='3+'`, `--renderer=vulkan`, `--windowing=sdl`, and both of the last two with
+`--scene-mouse` — all exit 124 with exactly one `Overlay path:` line and no
+`failed to initialize the QML overlay`, with the pointer readback lines above present.
+
+### 16b. Review round on the mouse branch (PR #81) — three findings, each measured
+
+All three were real. Fixes went in test-first where the logic is headless (the rules header went
+from 12 to 19 cases), and the two that need a scene were measured with temporary in-app probes
+(removed afterwards) rather than by looking at the window.
+
+- **`BillboardSet` bounds vs. frustum culling (the one that was invisible in the counters).**
+  The class' own `@note` says it: bounds are only computed at creation, and moving billboards need
+  `_updateBounds()` (`OgreBillboardSet.h:110-116`, and `Billboard::setPosition` is documented as
+  setting a member and nothing else). `SceneFireInput` never called it. Probe in
+  `SceneFireInput::frameRendered`, toggled by env var, camera yawed 90° away from the origin, one
+  40-mark burst, then asking Ogre's own cull test (`Camera::isVisible(node._getWorldAABB())`,
+  which is exactly what `OgreSceneNode.cpp:228` uses):
+  - without the call: every frame of the burst reads `live=40`, set box stuck at the creation box
+    `(-1.2,-1.2,-1.2)..(1.2,1.2,1.2)`, **`culled=1` (by the top plane)** — the marks fly, the
+    counters move, nothing is drawn;
+  - with `_updateBounds()` after spawn and after each advance: the box follows the marks (e.g.
+    `(-3.2,-1.2,-1.2)..(1.2,1.3,101.3)`) and the same test reads **`culled=0`** from the next
+    frame on. Cost at this pool size (160 billboards) is not measurable in the frame log.
+- **Mouse-look turned the wrong way.** Only the magnitude had ever been measured here (the
+  "+40 px → +10.00° yaw" line above), which is why the sign went unnoticed: with Ogre's camera
+  looking down local **-Z** (`OgreCamera.cpp:222` "Direction points down -Z"), `yaw(+10°,
+  TS_PARENT)` moves the view direction **-0.174 along the old screen-right axis** — a rightward
+  pointer turned the view left. Measured offline against the linked OgreMain (camera node at +Z,
+  identity orientation, i.e. `setupScene`'s rig), and it matches Bites' own freelook using
+  `-evt.xrel` (`OgreCameraMan.cpp:206-209`). Pitch was already right: `pitch(+5°, TS_LOCAL)` moved
+  the view +0.087 along world up. The rule is now `lookTurnFor` returning `{-dx, -dy}`, with these
+  numbers in its comment and the sign pinned by a test.
+- **The look step is measured from delivered positions, not from the host's delta.** Three wrong
+  readings in one, all from Bites deriving `xrel` from the position it last saw
+  (`OgreApplicationContextQt.cpp:86-90`):
+  1. the first event of a session is seeded from **(0,0)** — starting `--scene-mouse` with the
+     pointer at (600,400) would have applied a 150° yaw the user never made;
+  2. after a centre warp, Qt's xcb plugin can coalesce the warp's own motion event away, leaving
+     the next event's delta carrying the whole warp jump;
+  3. events queued **before** the warp are delivered after it and still report the old near-edge
+     position — measured from the centre, one of those reads the warp distance as user motion.
+  One rule now covers all three (`lookStepFor`): no reference yet → prime, no turn; warp pending →
+  measure from the warp centre, and drop any delivered position still outside the middle of the
+  window until a trusted one arrives; otherwise → measure from the last delivered position. The
+  reference and the pending flag are dropped whenever the scene does not own the pointer, so the
+  first event of a session always primes. Measured by driving `SceneLookInput` with the events
+  Bites' Qt bridge would deliver (1024x768 window), reading the camera back as
+  `getDerivedDirection() - before` projected on the node's own screen-right axis:
+  - first event at (600,400) carrying a host delta of (600,400): applied turn **0.0000**, view
+    unmoved;
+  - +10 px horizontally: yaw −2.50°, **`dDotRight=+0.0436`** (toward screen right);
+  - −10 px vertically: pitch +2.50°, `dDotUp=+0.0436`;
+  - delivered position at the edge (984 of 1024): 374 px of real motion applied (93.5°) and the
+    warp armed;
+  - the stale pre-warp event that follows it (990,392): **`dDotRight=+0.0000`** — dropped, view
+    unmoved;
+  - the first post-warp position, centre+8 px, whose host delta is still `(-464, 2)`: applied
+    **2.00°** of yaw (8 px × 0.25°/px) and `dDotRight=+0.0349`, i.e. only the 8 px counted.
+  `isPointerWarpArtifact` and its ±3 px tolerance are gone with this — the position rule covers both
+  cases it was trying to guess at, and tests replaced its cases with the four `lookStepFor` ones.
+- **Held shortcuts toggled once per repeat.** Bites forwards auto-repeat as further press events
+  with `repeat` set (`OgreApplicationContextQt.cpp:44`), so holding F2 flipped the mouse owner back
+  and forth for as long as the key stayed down. One rule now covers both shortcuts
+  (`isShortcutPress(sym, qtKey, sdlKey, repeat)`), tested for both encodings and for
+  `repeat == 1`.
+- Review also asked for the burst maths to leave the Ogre-dependent .cpp: `nextSpreadUnit`,
+  `shotConeFor` and `spreadBasisUsesWorldUp` are in `SceneInputRules.h` now and tested headless
+  (cone bounds, sequence determinism, the near-vertical reference-axis fallback); only the basis
+  transform stays in `SceneFireInput.cpp`.
+
 Decisions: both switches default to "the overlay takes it" — today's mouse behaviour unchanged,
+
+
 and keys merely become visible to QML (nothing is taken away from scene listeners). Per-panel
 click-through (some panels interactive, the rest click-through) is **not** part of this step;
 the boolean is per device.

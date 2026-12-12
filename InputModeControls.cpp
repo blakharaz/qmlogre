@@ -1,5 +1,7 @@
 #include "InputModeControls.h"
 
+#include <cmath>
+
 InputModeControls::InputModeControls(QObject* parent) : QObject(parent)
 {
 }
@@ -31,4 +33,27 @@ void InputModeControls::registerScenePick()
 {
     ++mScenePicks;
     emit scenePicksChanged();
+}
+
+void InputModeControls::registerShot()
+{
+    ++mShots;
+    emit shotsChanged();
+}
+
+void InputModeControls::setLiveParticles(int count)
+{
+    if (count == mLiveParticles)
+        return;
+    mLiveParticles = count;
+    emit liveParticlesChanged();
+}
+
+void InputModeControls::setCameraPitch(double degrees)
+{
+    const auto whole = int(std::lround(degrees));
+    if (whole == mCameraPitch)
+        return;
+    mCameraPitch = whole;
+    emit cameraPitchChanged();
 }

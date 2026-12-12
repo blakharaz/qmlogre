@@ -23,6 +23,16 @@ class InputModeControls : public QObject
     /// empty space is deliberately not counted: nothing acted, so the panel
     /// should not move.
     Q_PROPERTY(int scenePicks READ scenePicks NOTIFY scenePicksChanged)
+    /// Shots fired while the scene owns the mouse.
+    Q_PROPERTY(int shots READ shots NOTIFY shotsChanged)
+    /// Particles alive right now - proof that a burst was emitted and has died.
+    Q_PROPERTY(int liveParticles READ liveParticles NOTIFY liveParticlesChanged)
+    /// Whether the host window should hide the pointer and drive it from relative
+    /// motion. Derived from the mode switch, so the pointer state and the mode can
+    /// never disagree.
+    Q_PROPERTY(bool pointerHidden READ pointerHidden NOTIFY sceneMouseChanged)
+    /// Camera pitch from mouse-look (the look demo's readout).
+    Q_PROPERTY(int cameraPitch READ cameraPitch NOTIFY cameraPitchChanged)
 
 public:
     using ModeSetter = std::function<void(bool sceneOwnsMouse)>;
@@ -40,6 +50,22 @@ public:
     {
         return mScenePicks;
     }
+    int shots() const
+    {
+        return mShots;
+    }
+    int liveParticles() const
+    {
+        return mLiveParticles;
+    }
+    bool pointerHidden() const
+    {
+        return mSceneMouse;
+    }
+    int cameraPitch() const
+    {
+        return mCameraPitch;
+    }
 
     void setSceneMouse(bool sceneOwnsMouse);
 
@@ -49,12 +75,27 @@ public:
     /// One click struck the head - the hud counter.
     void registerScenePick();
 
+    /// One burst was fired into the scene.
+    void registerShot();
+
+    /// Current particle count of the shot system, published for the hud.
+    void setLiveParticles(int count);
+
+    /// Camera pitch from mouse-look, in degrees; the hud shows whole degrees.
+    void setCameraPitch(double degrees);
+
 signals:
     void sceneMouseChanged();
     void scenePicksChanged();
+    void shotsChanged();
+    void liveParticlesChanged();
+    void cameraPitchChanged();
 
 private:
     ModeSetter mSetSceneMouse;
     bool mSceneMouse = false;
     int mScenePicks = 0;
+    int mShots = 0;
+    int mLiveParticles = 0;
+    int mCameraPitch = 0;
 };

@@ -1,14 +1,19 @@
 #include "SceneClickInput.h"
 
-#include "ScenePickRules.h"
+#include "SceneInputRules.h"
 
 SceneClickInput::SceneClickInput(const Scene& scene, Ogre::RenderWindow* win) : mScene(scene), mWindow(win)
 {
 }
 
-void SceneClickInput::setEnabled(std::function<bool()> enabled)
+void SceneClickInput::setMode(std::function<bool()> sceneOwnsMouse)
 {
-    mEnabled = std::move(enabled);
+    mSceneOwnsMouse = std::move(sceneOwnsMouse);
+}
+
+void SceneClickInput::setControlAtPoint(std::function<bool(float x, float y)> controlAtPoint)
+{
+    mControlAtPoint = std::move(controlAtPoint);
 }
 
 void SceneClickInput::setClickHandler(std::function<void(bool hitHead)> handler)
@@ -18,9 +23,15 @@ void SceneClickInput::setClickHandler(std::function<void(bool hitHead)> handler)
 
 bool SceneClickInput::mousePressed(const OgreBites::MouseButtonEvent& evt)
 {
-    // Every button counts as a press; only the left one is treated as a click
-    // below, and the return value is ignored by Bites either way, so the orbit
-    // controller still sees the same event.
+    mDown = false;
+    if (evt.button != OgreBites::BUTTON_LEFT)
+        return false; // the demo's picking is a left-button gesture
+
+    const bool sceneOwns = mSceneOwnsMouse ? mSceneOwnsMouse() : false;
+    if (const bool control = mControlAtPoint ? mControlAtPoint(float(evt.x), float(evt.y)) : false;
+        mouseActionFor(MouseDevice::Press, sceneOwns, control) != MouseAction::Pick)
+        return false; // a control's press, or a scene-mode press for SceneFireInput
+
     mDown = true;
     mDownX = evt.x;
     mDownY = evt.y;
@@ -33,14 +44,16 @@ bool SceneClickInput::mouseReleased(const OgreBites::MouseButtonEvent& evt)
     mDown = false;
     if (!wasDown || evt.button != OgreBites::BUTTON_LEFT)
         return false;
-    if (mEnabled && !mEnabled())
-        return false;
+
+    // Only a press this listener claimed gets here, so the mode question is
+    // already answered - the release completes the gesture for whoever got the
+    // press. Press and release still have to stay within a few pixels, otherwise
+    // it was a drag, and drags belong to the QML controls.
     if (!isSceneClick(evt.x - mDownX, evt.y - mDownY))
-        return false; // an orbit drag, not a click
+        return false;
 
     const int w = mWindow ? mWindow->getWidth() : 0;
-    const int h = mWindow ? mWindow->getHeight() : 0;
-    if (!isInsideViewport(evt.x, evt.y, w, h))
+    if (const int h = mWindow ? mWindow->getHeight() : 0; !isInsideViewport(evt.x, evt.y, w, h))
         return false;
 
     if (mOnClick)
@@ -54,8 +67,11 @@ bool SceneClickInput::hitsHead(int x, int y) const
         return false;
 
     const QPointF uv = viewportFraction(x, y, mWindow->getWidth(), mWindow->getHeight());
-    Ogre::RaySceneQuery* query = mScene.smgr->createRayQuery(mScene.camera->getCameraToViewportRay(uv.x(), uv.y()));
-    Ogre::RaySceneQueryResult& result = query->execute();
+    // getCameraToViewportRay takes Ogre's own float type, so the viewport
+    // fractions are converted rather than silently narrowed.
+    Ogre::RaySceneQuery* query =
+        mScene.smgr->createRayQuery(mScene.camera->getCameraToViewportRay(Ogre::Real(uv.x()), Ogre::Real(uv.y())));
+    const auto& result = query->execute();
 
     // No query mask: the scene is small, and comparing the movable against the
     // head entity is what "the head was hit" means here. Entries whose movable
