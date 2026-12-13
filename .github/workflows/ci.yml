@@ -559,8 +559,13 @@ jobs:
       # missing capture is not an error. The run is started in the background because
       # the grab has to happen while the window is mapped: the log's readiness line
       # comes before the render loop, so the script waits for it, lets the overlay draw
-      # a few frames, grabs the root window, and then lets the run finish at its budget
-      # (`--frames 200 --exit`, a bigger budget than the gate's so the grab has room).
+      # a few frames, grabs the root window, and then lets the run finish at its budget.
+      # The budget has to be well past the grab: the render loop runs at ~58 fps (measured:
+      # 60 frames = 1.29 s, 600 frames = 10.59 s wall), so a 200-frame budget would end at
+      # ~3.7 s - inside the readiness poll + `sleep 3` - and the grab would photograph an
+      # empty root window. 600 frames ends at ~10.6 s, i.e. ~7 s after the grab, and under
+      # software GL the loop is slower still, which only widens that margin. The timeout is
+      # the outer bound (it also bounds the wait if llvmpipe draws this at a few fps).
       - name: Capture one composited frame
         if: always()
         run: |
@@ -584,6 +589,8 @@ jobs:
           # frame is not an error either - the log artifact carries the verdict.
           timeout 20s import -window root "$out/screenshot.png" 2>/dev/null ||
             timeout 20s sh -c 'xwd -root -silent | convert xwd:- png:-' > "$out/screenshot.png" 2>/dev/null || true
+          # No `kill`: the run ends itself at its budget, which is also what makes the
+          # ordered teardown and the `Smoke run` verdict line appear in this log.
           wait "$app" || true
           grep -E 'Using render system|Overlay path|Smoke run' "$out/app.log" || true
           if [ ! -s "$out/screenshot.png" ]; then
@@ -592,7 +599,7 @@ jobs:
           fi
           EOS
           chmod +x "$RUNNER_TEMP/capture.sh"
-          xvfb-run -a "$RUNNER_TEMP/capture.sh" "$out" ./run.sh --renderer=3+ --no-media --frames=200 --exit
+          xvfb-run -a "$RUNNER_TEMP/capture.sh" "$out" ./run.sh --renderer=3+ --no-media --frames=600 --exit
 
       - name: Upload smoke artifacts
         if: always()
