@@ -341,9 +341,10 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
                           sceneMouseEnv == QLatin1String("yes");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(
-        "Ogre 3D + Qt Quick (QML) overlay prototype.\n"
-        "Drag the head with the left mouse button; the QML panel on top takes its own clicks.");
+    parser.setApplicationDescription("Ogre 3D + Qt Quick (QML) overlay prototype.\n"
+                                     "The QML panel on top takes its own clicks; dragging over the scene does nothing. "
+                                     "F2 or --scene-mouse hands the mouse to the scene: moving turns the camera, "
+                                     "click fires, middle click resets the view.");
     parser.addHelpOption();
     parser.addOption({{QStringLiteral("u"), QStringLiteral("ui-scale")},
                       "Overlay scaling: none (reflow, fixed text), area, width, height. "
