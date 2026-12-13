@@ -1,10 +1,14 @@
 #include <QCommandLineParser>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QString>
+#include <QWindow>
 
 #include <array>
+#include <functional>
 #include <memory>
 
+#include "CameraMoveInput.h"
 #include "FpsCounters.h"
 #include "HeavyScene.h"
 #include "HostPointer.h"
@@ -48,10 +52,10 @@ private:
     LoopControls* mControls;
 };
 
-/// Scene-side shortcuts for input ownership (issue #62): F2 hands the mouse to
-/// the scene. It lives in a *scene* listener on purpose - scene listeners
-/// always receive keys whatever the mode switches say, so no mode combination
-/// can lock the user out of toggling back.
+/// Scene-side shortcuts for input ownership (issues #62, #63): F2 hands the mouse
+/// to the scene, F3 the keyboard. They live in a *scene* listener on purpose -
+/// scene listeners always receive keys whatever the mode switches say, so no mode
+/// combination can lock the user out of toggling back.
 class InputModeToggleInput : public OgreBites::InputListener
 {
 public:
@@ -61,18 +65,71 @@ public:
 
     bool keyPressed(const OgreBites::KeyboardEvent& evt) override
     {
-        // Holding F2 makes Bites repeat the press; answering every repeat would
-        // leave the mouse with whoever the key was held longest, not with the
-        // user's intent.
-        if (!isShortcutPress(evt.keysym.sym, Qt::Key_F2, kSdlF2, evt.repeat))
-            return false;
-        mModes->toggleSceneMouse();
-        qInfo() << "Mouse belongs to" << (mModes->sceneMouse() ? "the scene" : "the QML overlay");
-        return true;
+        // Holding a shortcut makes Bites repeat the press (it forwards every
+        // repeat with `repeat` set); answering them all would leave the device
+        // with whoever the key was held longest, not with the user's intent.
+        if (isShortcutPress(evt.keysym.sym, Qt::Key_F2, kSdlF2, evt.repeat))
+        {
+            mModes->toggleSceneMouse();
+            qInfo() << "Mouse belongs to" << (mModes->sceneMouse() ? "the scene" : "the QML overlay");
+            return true;
+        }
+        if (isShortcutPress(evt.keysym.sym, Qt::Key_F3, kSdlF3, evt.repeat))
+        {
+            mModes->toggleSceneKeys();
+            qInfo() << "Keyboard belongs to" << (mModes->sceneKeys() ? "the scene" : "the QML overlay");
+            return true;
+        }
+        return false;
     }
 
 private:
     InputModeControls* mModes;
+};
+
+/// Watches the native window for "the user went to another application" (issue
+/// #63, review on PR #82). A deactivated window never delivers the key release of
+/// a key the user is still holding, and neither host tells its input listeners
+/// about the focus change: the Qt bridge's filter only forwards input and resize
+/// events, and Bites' SDL loop drops every window event that is not a resize
+/// (measured: `OgreApplicationContextSDL.cpp:159-160`). So the window itself is
+/// watched here, on the Qt host, and the listener is told to forget what it holds.
+class WindowFocusInput : public QObject
+{
+public:
+    WindowFocusInput(QWindow* window, std::function<void()> onFocusLost) : mOnFocusLost(std::move(onFocusLost))
+    {
+        if (!window)
+            return;
+        mWindow = window;
+        // Bites' own filter stays in front: this one never eats an event, it only
+        // reads the activation change off the top of the queue.
+        mWindow->installEventFilter(this);
+    }
+
+    ~WindowFocusInput() override
+    {
+        if (mWindow)
+            mWindow->removeEventFilter(this);
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        // A top-level QWindow gets FocusOut when keyboard focus leaves it;
+        // ActivationChange is what Qt posts when the window's active state
+        // changes (QWindow docs: focusOutEvent, active/isActive). Take either
+        // one, and let isActive() decide: a FocusOut while focus merely moves
+        // inside the window keeps the camera moving. No Bites listener sees
+        // either event, which is why this filter exists at all.
+        if (watched == mWindow && (event->type() == QEvent::FocusOut || event->type() == QEvent::ActivationChange) &&
+            !mWindow->isActive())
+            mOnFocusLost();
+        return false;
+    }
+
+private:
+    QWindow* mWindow = nullptr;
+    std::function<void()> mOnFocusLost;
 };
 
 /// The prototype's application: the ogreqml component plus a demo scene. What is
@@ -147,6 +204,11 @@ public:
         {
             this->removeWindowInputListener(mSceneClick.get());
             mSceneClick.reset();
+        }
+        if (mCameraMove)
+        {
+            this->removeWindowInputListener(mCameraMove.get());
+            mCameraMove.reset();
         }
         if (mModeToggle)
         {
@@ -257,6 +319,47 @@ protected:
             });
         this->addInputListener(mSceneClick.get());
 
+        // WASD drives the camera once the scene owns the keyboard (issue #63).
+        // The listener is registered either way and gates on the mode, because
+        // Bites delivers keys to every listener regardless of what the component
+        // forwards to QML.
+        mCameraMove = std::make_unique<CameraMoveInput>(mScene);
+        mCameraMove->setEnabled([this] { return mModes->sceneKeys(); });
+        mCameraMove->setTravelHandler([this](double units) { mModes->addCameraTravel(units); });
+        this->addInputListener(mCameraMove.get());
+        // The keyboard going back to the overlay is an edge, not a level: the
+        // per-frame check inside the listener only sees it if the mode stays off
+        // for a whole frame, and a scene -> overlay -> scene round trip can
+        // complete between two frames. The bridge knows exactly when it happens.
+        // Context is the bridge itself: the switch and the camera listener are
+        // both the app's, and this wiring must work on both hosts (Bites' SDL
+        // context is not a QObject, so it cannot be the receiver).
+        // Connected through QObject::connect (not this->): Bites' SDL context is
+        // not a QObject, so only the bridge is.
+        QObject::connect(mModes.get(), &InputModeControls::sceneKeysChanged, mModes.get(),
+                         [this]
+                         {
+                             if (mCameraMove)
+                                 mCameraMove->stopMovement();
+                         });
+        if constexpr (Base::kQtWindow)
+        {
+            // Same story for the window losing the user: no release arrives for a
+            // key that is still held, so the held key has to be dropped at the
+            // activation change (see WindowFocusInput for why only here).
+            mWindowFocus =
+                std::make_unique<WindowFocusInput>(this->nativeWindow(), [this] { mCameraMove->stopMovement(); });
+        }
+        // One reset button restores the head pose (SceneControls) and both halves
+        // of the camera pose: the orientation mouse-look turned and the position
+        // the WASD glide moved. The handler is installed after both listeners.
+        mControls->setResetHandler(
+            [this]
+            {
+                mLook->resetLook();
+                mCameraMove->resetPose();
+            });
+
         // 'u' cycles the overlay pump rate (issue #20) - the demo's way to drive
         // the split the component only exposes as an API.
         mPumpToggle = std::make_unique<PumpToggleInput>(mLoop.get());
@@ -290,6 +393,9 @@ private:
     std::unique_ptr<SceneLookInput> mLook;
     std::unique_ptr<SceneFireInput> mFire;
     std::unique_ptr<SceneClickInput> mSceneClick;
+    std::unique_ptr<CameraMoveInput> mCameraMove;
+    /// Declared after the listener it clears, so it is gone before that one is.
+    std::unique_ptr<WindowFocusInput> mWindowFocus;
     std::unique_ptr<PumpToggleInput> mPumpToggle;
     std::unique_ptr<InputModeToggleInput> mModeToggle;
 };
@@ -317,6 +423,9 @@ struct AppSettings
     /// Start with the scene owning the mouse (--scene-mouse / OGREQML_SCENE_MOUSE):
     /// the overlay keeps drawing but takes no clicks (issue #62).
     bool sceneMouse = false;
+    /// Start with the scene owning the keyboard (--scene-keys / OGREQML_SCENE_KEYS):
+    /// WASD drives the camera and no QML field can be typed in (issue #63).
+    bool sceneKeys = false;
     /// False when the arguments were rejected (or --help was asked for).
     bool ok = true;
 };
@@ -339,6 +448,9 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
     const QString sceneMouseEnv = qEnvironmentVariable("OGREQML_SCENE_MOUSE").toLower();
     settings.sceneMouse = sceneMouseEnv == QLatin1String("1") || sceneMouseEnv == QLatin1String("true") ||
                           sceneMouseEnv == QLatin1String("yes");
+    const QString sceneKeysEnv = qEnvironmentVariable("OGREQML_SCENE_KEYS").toLower();
+    settings.sceneKeys = sceneKeysEnv == QLatin1String("1") || sceneKeysEnv == QLatin1String("true") ||
+                         sceneKeysEnv == QLatin1String("yes");
 
     QCommandLineParser parser;
     parser.setApplicationDescription("Ogre 3D + Qt Quick (QML) overlay prototype.\n"
@@ -371,6 +483,10 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
                                                      "keeps drawing but takes no clicks anywhere on the window. "
                                                      "The hud button and F2 switch it at runtime. Can also be set "
                                                      "with OGREQML_SCENE_MOUSE=1."});
+    parser.addOption({QStringLiteral("scene-keys"),
+                      "Start with the Ogre scene owning the keyboard: WASD dollies and "
+                      "strafes the camera and no QML field can be typed in. The F3 key "
+                      "switches it at runtime. Can also be set with OGREQML_SCENE_KEYS=1."});
 
     parser.process(arguments);
 
@@ -388,6 +504,8 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
         settings.direct = true;
     if (parser.isSet(QStringLiteral("scene-mouse")))
         settings.sceneMouse = true;
+    if (parser.isSet(QStringLiteral("scene-keys")))
+        settings.sceneKeys = true;
 
     if (settings.windowing != QStringLiteral("qt") && settings.windowing != QStringLiteral("sdl"))
     {
@@ -484,6 +602,10 @@ template <typename App> int runApp(const AppSettings& settings)
                              pointer->setHidden(context.inputModes()->pointerHidden());
                      });
     context.inputModes()->setSceneMouse(settings.sceneMouse);
+    // Same for the keyboard (issue #63): the component's switch says whether QML
+    // receives keys, the demo's mode says whether the scene does.
+    context.inputModes()->setKeyChanger([&context](bool sceneOwnsKeys) { context.setUiKeysEnabled(!sceneOwnsKeys); });
+    context.inputModes()->setSceneKeys(settings.sceneKeys);
 
     // The overlay's frame counter feeds the hud's UI number; the render-loop
     // number the same object counts through its FrameListener.

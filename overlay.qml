@@ -46,11 +46,14 @@ Rectangle {
     QtObject {
         id: inertModes
         property bool sceneMouse: false
+        property bool sceneKeys: false
         property int scenePicks: 0
         property int shots: 0
         property int liveParticles: 0
         property int cameraPitch: 0
+        property int cameraTravel: 0
         function toggleSceneMouse() {}
+        function toggleSceneKeys() {}
     }
     readonly property var scene:
         typeof sceneControls === "object" && sceneControls !== null ? sceneControls : inertScene
@@ -68,9 +71,11 @@ Rectangle {
     readonly property var heavy:
         typeof heavyScene === "object" && heavyScene !== null ? heavyScene : inertHeavy
 
-    // Input ownership (InputModeControls in C++): who gets the mouse. Clicking
-    // this button hands the mouse to the scene, and from then on the overlay
-    // takes no clicks at all - the only way back is the scene-side F2.
+    // Input ownership (InputModeControls in C++): who gets the mouse and the
+    // keyboard. Handing the mouse to the scene also takes back the control that
+    // did it - no click reaches the overlay any more, so only F2 reverses that.
+    // Keys are independent: WASD can drive the camera while the panels still
+    // take clicks.
     readonly property var modes:
         typeof inputModes === "object" && inputModes !== null ? inputModes : inertModes
 
@@ -224,8 +229,9 @@ Rectangle {
             margins: 10 * root.uiScale
         }
         width: 260 * root.uiScale
-        // One row per control; the input-ownership checkbox is the fifth one.
-        height: 156 * root.uiScale
+        // One row per control: two sliders, three checkboxes (pose, mouse, keys)
+        // and the input field that shows the keyboard mode.
+        height: 232 * root.uiScale
         color: Qt.rgba(0, 0, 0, 0.6)
         radius: 8 * root.uiScale
 
@@ -324,6 +330,47 @@ Rectangle {
                     leftPadding: sceneMouseCheck.indicator.width + sceneMouseCheck.spacing
                 }
             }
+
+            CheckBox {
+                id: sceneKeysCheck
+                objectName: "sceneKeysCheck"
+                text: "Scene owns keys (WASD)"
+                checked: root.modes.sceneKeys
+                font.pixelSize: 12 * root.uiScale
+                // Unlike the mouse box this one stays clickable in both modes:
+                // handing over the keyboard leaves the mouse with the overlay.
+                onToggled: root.modes.toggleSceneKeys()
+                contentItem: Text {
+                    text: sceneKeysCheck.text
+                    color: "white"
+                    font: sceneKeysCheck.font
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: sceneKeysCheck.indicator.width + sceneKeysCheck.spacing
+                }
+            }
+
+            RowLayout {
+                spacing: 8 * root.uiScale
+
+                Text {
+                    text: "Type here"
+                    color: "#aaa"
+                    font.pixelSize: 12 * root.uiScale
+                }
+
+                // The keyboard demo: typed text lands here while the keys belong
+                // to the UI, and WASD stops moving the camera. Clicking the field
+                // gives it the focus the component releases when keys go to the
+                // scene (switching back does not restore it).
+                TextField {
+                    id: uiKeysField
+                    objectName: "uiKeysField"
+                    Layout.fillWidth: true
+                    placeholderText: "click, then type"
+                    font.pixelSize: 12 * root.uiScale
+                    selectByMouse: true
+                }
+            }
         }
     }
 
@@ -335,10 +382,11 @@ Rectangle {
             right: parent.right
             margins: 10 * root.uiScale
         }
-        width: 196 * root.uiScale
-        // Six lines: who owns the pointer, what that means right now, its
-        // counters, the view angle, the shortcut legend, OS tag.
-        height: 142 * root.uiScale
+        width: 210 * root.uiScale
+        // Ownership of both devices, what the pointer does, the in-app counters,
+        // the view angle, and both function-key shortcuts — the state is shown
+        // rather than inferred, because it is exactly what the switches say.
+        height: 160 * root.uiScale
         color: Qt.rgba(0, 0, 0, 0.6)
         radius: 8 * root.uiScale
 
@@ -380,11 +428,21 @@ Rectangle {
                 font.pixelSize: 11 * root.uiScale
             }
             Text {
+                objectName: "keysLine"
+                // Both counters are in-app instruments: the click count says the
+                // scene got that click, and a travel number that freezes the
+                // moment a key comes up says the glide stopped on its own.
+                text: root.modes.sceneKeys ? "Keys: scene (WASD, " + root.modes.cameraTravel + " u)"
+                                           : "Keys: overlay"
+                color: "#aaa"
+                font.pixelSize: 11 * root.uiScale
+            }
+            Text {
                 objectName: "shortcutLine"
-                // The keys the demo listens for, always on show: the checkbox can
-                // only hand the mouse away, and in that mode no click reaches QML,
-                // so getting it back is a scene-side key.
-                text: "F2 switches the mouse"
+                // Every function key the demo listens for, always on show: the
+                // checkboxes can only hand a device away, and in those modes no
+                // click reaches QML, so F2/F3 are the only way back.
+                text: "F2 switches the mouse, F3 the keys"
                 color: "#888"
                 font.pixelSize: 11 * root.uiScale
             }
