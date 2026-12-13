@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QString>
+
 /// The pure rule behind the demo's headless smoke run (issue #4), free of Ogre and
 /// Qt types so it can be unit tested without a display or a GPU. `--frames N` arms a
 /// frame budget; the run composites render-loop frames and, once the budget is
@@ -29,6 +31,31 @@ namespace SmokeRules
     constexpr bool armed(int framesRequested)
     {
         return framesRequested > 0;
+    }
+
+    /// Reads a frame budget from text - `--frames <count>` and `OGREQML_FRAMES` share
+    /// this, so both reject the same nonsense. An empty string means "not given" (0,
+    /// not an error); anything else has to be a positive integer. Without the check a
+    /// typo (`--frames=abc`) silently becomes an unbounded run, which in CI is a job
+    /// that times out instead of one that says what was wrong.
+    inline int parseFrameBudget(const QString& text, bool& ok)
+    {
+        if (text.isEmpty())
+        {
+            ok = true;
+            return 0;
+        }
+
+        bool isNumber = false;
+        const int frames = text.toInt(&isNumber);
+        if (!isNumber || frames <= 0)
+        {
+            ok = false;
+            return 0;
+        }
+
+        ok = true;
+        return frames;
     }
 
     /// Decide the smoke outcome from the two frame counters.

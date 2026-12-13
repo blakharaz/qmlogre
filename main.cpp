@@ -550,7 +550,15 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
     const QString sceneKeysEnv = qEnvironmentVariable("OGREQML_SCENE_KEYS").toLower();
     settings.sceneKeys = sceneKeysEnv == QLatin1String("1") || sceneKeysEnv == QLatin1String("true") ||
                          sceneKeysEnv == QLatin1String("yes");
-    settings.frames = qEnvironmentVariable("OGREQML_FRAMES").toInt();
+    bool framesEnvOk = true;
+    settings.frames = SmokeRules::parseFrameBudget(qEnvironmentVariable("OGREQML_FRAMES"), framesEnvOk);
+    if (!framesEnvOk)
+    {
+        qCritical().noquote() << "OGREQML_FRAMES expects a positive frame count, got"
+                              << qEnvironmentVariable("OGREQML_FRAMES");
+        settings.ok = false;
+        return settings;
+    }
     const QString mediaFreeEnv = qEnvironmentVariable("OGREQML_MEDIA_FREE").toLower();
     settings.mediaFree = mediaFreeEnv == QLatin1String("1") || mediaFreeEnv == QLatin1String("true") ||
                          mediaFreeEnv == QLatin1String("yes");
@@ -625,16 +633,15 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
 
     if (parser.isSet(QStringLiteral("frames")))
     {
-        bool framesOk = false;
-        const int frames = parser.value(QStringLiteral("frames")).toInt(&framesOk);
-        if (!framesOk || frames <= 0)
+        bool framesOk = true;
+        const QString requested = parser.value(QStringLiteral("frames"));
+        settings.frames = SmokeRules::parseFrameBudget(requested, framesOk);
+        if (!framesOk)
         {
-            qCritical().noquote() << "--frames expects a positive frame count, got"
-                                  << parser.value(QStringLiteral("frames"));
+            qCritical().noquote() << "--frames expects a positive frame count, got" << requested;
             settings.ok = false;
             return settings;
         }
-        settings.frames = frames;
     }
     if (parser.isSet(QStringLiteral("no-media")))
         settings.mediaFree = true;

@@ -1838,6 +1838,14 @@ Measured (dev machine, X11 + GL3+ on a real GPU — **not** the CI runner):
   branch shows no remnant.
 - Argument validation: `--exit` without `--frames`, and `--frames=abc`, both exit 1 with a
   message before any window is created.
+- `--frames` and `OGREQML_FRAMES` go through one seam function, `SmokeRules::parseFrameBudget`
+  (written test-first; the red run was measured as `'parseFrameBudget' is not a member of
+  'SmokeRules'`, the green one inside the same 12-suite `ctest`). Empty means "not given",
+  anything that is not a positive integer is rejected before a window exists — otherwise a
+  typo silently becomes an unbounded run, i.e. a CI job that times out instead of one that
+  says what was wrong. Measured through `run.sh`: `--frames=abc`, `--frames=0` and
+  `OGREQML_FRAMES=abc` each exit 1 with the message; `OGREQML_FRAMES=60 --exit` exits 0 with
+  the `Smoke run PASSED` line.
 - Both windowing hosts end *in order* from the budget (`frameEnded` → `queueEndRendering()`):
   the Qt host and `--windowing=sdl` each log `Render loop ended by a quit request, quitting`
   followed by the ordered ResourceManager teardown, then exit 0. No signal needed, so the CI

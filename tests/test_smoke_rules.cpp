@@ -53,6 +53,29 @@ private slots:
         QCOMPARE(SmokeRules::evaluate(1, 1, 0), SmokeRules::Decision::Fail);
     }
 
+    void budgetParserAcceptsOnlyAPositiveCount() const
+    {
+        // `--frames` and OGREQML_FRAMES share one parser, so a typo cannot silently
+        // turn a smoke run into an endless one: an empty value means "not given",
+        // anything that is not a positive integer is an error.
+        bool ok = false;
+        QCOMPARE(SmokeRules::parseFrameBudget(QString(), ok), 0);
+        QVERIFY(ok);
+
+        ok = false;
+        QCOMPARE(SmokeRules::parseFrameBudget(QStringLiteral("60"), ok), 60);
+        QVERIFY(ok);
+
+        const QStringList rejected{QStringLiteral("abc"), QStringLiteral("0"), QStringLiteral("-5"),
+                                   QStringLiteral("60x"), QStringLiteral("1e3")};
+        for (const QString& text : rejected)
+        {
+            ok = true;
+            QCOMPARE(SmokeRules::parseFrameBudget(text, ok), 0);
+            QVERIFY2(!ok, qPrintable(QStringLiteral("<<%1>> must be rejected").arg(text)));
+        }
+    }
+
     void onlyPassExitsZero() const
     {
         // The smoke job's exit status is a direct function of the decision: a Pass
