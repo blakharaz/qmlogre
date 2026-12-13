@@ -46,7 +46,14 @@ public:
     /// before any other QQuickWindow exists).
     QSGRendererInterface::GraphicsApi graphicsApi() const;
 
-    bool initialize(const QString& qmlFile);
+    /// Build the overlay: backend + Qt resources, the QML component, and the
+    /// Ogre texture it feeds. `winW`/`winH` are the window's **logical** size -
+    /// the size the QML layout and the forwarded input work in. Pass them when
+    /// the render window does not report logical pixels (the Qt host's window
+    /// is re-described in physical ones at DPR > 1, and the Vulkan RS already
+    /// reports the physical surface extent); without them the current window
+    /// extent is used, which is right while both spaces coincide.
+    bool initialize(const QString& qmlFile, int winW = 0, int winH = 0);
 
     /// The per-frame entry point: renders the QML scene into the FBO and copies
     /// it into the Ogre texture, but only when the scene graph actually asked
@@ -63,6 +70,13 @@ public:
     }
 
     void resize(int w, int h);
+
+    /// True when an interactive Qt Quick control is under this window position.
+    /// The position is a Bites event coordinate (window logical pixels, measured
+    /// per host in PLAN.md §19) - the same space the QML layout and the
+    /// forwarded input live in. Used to keep scene-orbiting and UI handling from
+    /// fighting; always false while the mouse belongs to the scene.
+    bool wantsMouse(float x, float y) const;
 
     /// How the QML UI scales with the window: "none" (fixed pixel design),
     /// "area", "width" or "height". Must be set before initialize(); it is
@@ -117,8 +131,10 @@ public:
         return mBackend && mBackend->isDirect();
     }
 
-    /// The overlay's current pixel size - the window size it renders and lays the
-    /// QML out at. Valid after initialize(); follows resize().
+    /// The overlay's current size in the QML layout / input space (window
+    /// logical pixels; at devicePixelRatio > 1 the render target and texture are
+    /// larger, see pixelWidth()/pixelHeight()). Valid after initialize();
+    /// follows resize().
     int width() const
     {
         return mWidth;
@@ -126,6 +142,30 @@ public:
     int height() const
     {
         return mHeight;
+    }
+
+    /// The physical size the render target and the Ogre texture work at: the
+    /// window size times the device pixel ratio, rounded to the framebuffer
+    /// (HiDpiScaling.h; issue #64). Equals width()/height() at ratio 1.
+    int pixelWidth() const
+    {
+        return mPixelW;
+    }
+    int pixelHeight() const
+    {
+        return mPixelH;
+    }
+
+    /// The window's device pixel ratio: 1 (the default) keeps every space
+    /// identical; > 1 renders the QML scene at `ratio x` the layout size, so the
+    /// overlay is physically right-sized and the text crisp on HiDPI displays.
+    /// The host supplies it from its own window (the component never inspects
+    /// the platform window); callable before initialize() or mid-run - a change
+    /// re-runs the resize with the new geometry.
+    void setDevicePixelRatio(qreal dpr);
+    qreal devicePixelRatio() const
+    {
+        return mDpr;
     }
 
     /// Look up a QML item by its objectName (used to wire controls from C++).
@@ -161,12 +201,9 @@ public:
         return mUiKeysEnabled;
     }
 
-    /// True when an interactive Qt Quick control is under this window position.
-    /// Used to keep scene-orbiting and UI handling from fighting; always false
-    /// while the mouse belongs to the scene.
-    bool wantsMouse(float x, float y) const;
-
-    // Input forwarding
+    // Input forwarding. Event positions are window logical pixels, like
+    // wantsMouse(); the Quick window carries the device pixel ratio, so they
+    // need no rescale on the way in (measured per host, PLAN.md §19).
     bool mousePressed(const OgreBites::MouseButtonEvent& evt);
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt);
     bool mouseMoved(const OgreBites::MouseMotionEvent& evt) const;
@@ -243,6 +280,11 @@ private:
 
     int mWidth = 0;
     int mHeight = 0;
+    /// The physical size last applied to target and texture (HiDpiScaling.h).
+    int mPixelW = 0;
+    int mPixelH = 0;
+    /// The window's device pixel ratio, see setDevicePixelRatio(); 1 = no scaling.
+    qreal mDpr = 1.0;
     bool mInitialized = false;
 
     /// Set whenever the scene graph needs a new frame (Qt's

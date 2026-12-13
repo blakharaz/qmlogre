@@ -64,6 +64,10 @@ bool SceneLookInput::mouseMoved(const OgreBites::MouseMotionEvent& evt)
         mHaveReference = true;
     }
 
+    // Bites' deltas live in logical pixels; the turn is calibrated per physical
+    // on-screen pixel, so undo the ratio (issue #64; 1 on the SDL host).
+    motion *= mDpr;
+
     if (const LookTurn turn = lookTurnFor(motion.x(), motion.y()); turn != LookTurn{} && mPivot)
     {
         // Yaw around the world Y, pitch around the pivot's own X - the same pair

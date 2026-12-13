@@ -26,6 +26,9 @@ void installSdlCloseWatch();
 void installXcbSyncAck(const QWindow* window);
 void installSwapchainLogFilter();
 Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested, QStringList& matches);
+/// Re-describes the render window to the render system at the framebuffer's
+/// physical size (Qt host; see `windowResized` and PLAN.md §19).
+void resizeOgreWindowToPixels(Ogre::RenderWindow* win, const QWindow* qtWindow, qreal dpr);
 
 /// Bites application context with a QML overlay on top - the "new Bite" of
 /// PLAN.md §13.
@@ -176,6 +179,14 @@ public:
         return mHost.overlay();
     }
 
+    /// The window's device pixel ratio as the component last saw it (the Qt
+    /// host reads it from the QWindow, the SDL host is always 1). Applications
+    /// whose own listeners convert event coordinates need it (issue #64).
+    qreal devicePixelRatio() const
+    {
+        return mHost.devicePixelRatio();
+    }
+
     /// True when an interactive QML control is under this window position - what a
     /// camera controller should check so dragging the UI does not move the scene.
     bool wantsMouse(float x, float y) const
@@ -288,7 +299,26 @@ public:
     void windowResized(Ogre::RenderWindow* win) override
     {
         Base::windowResized(win);
-        if (win)
+        if (!win)
+            return;
+
+        if constexpr (kQtWindow)
+        {
+            // HiDPI (issue #64): the Qt host's framebuffer is physical while
+            // Bites describes the window and its events in the QWindow's logical
+            // pixels (measured, PLAN.md §19). Re-read the ratio (a move to a
+            // differently scaled screen changes it), put the render window back
+            // at the drawable's physical size, and hand the overlay the logical
+            // size - the space its layout and forwarded input live in.
+            const QWindow* qt = nativeWindow();
+            mHost.setDevicePixelRatio(qt ? qt->devicePixelRatio() : 1.0);
+            resizeOgreWindowToPixels(win, qt, mHost.devicePixelRatio());
+            if (qt)
+                mHost.resize(qt->width(), qt->height());
+            else
+                mHost.resize(int(win->getWidth()), int(win->getHeight()));
+        }
+        else
             mHost.resize(int(win->getWidth()), int(win->getHeight()));
     }
 
@@ -358,19 +388,45 @@ protected:
     {
         Base::setup();
 
+        if constexpr (kQtWindow)
+        {
+            // The device pixel ratio has to reach the host before the overlay is
+            // built - its texture and render target are allocated at the
+            // physical size from the first frame (issue #64). The render window
+            // itself is only re-described afterwards: the overlay reads its
+            // logical size from the window during initialize().
+            if (const QWindow* qt = nativeWindow())
+                mHost.setDevicePixelRatio(qt->devicePixelRatio());
+        }
+
         createScene();
 
-        mHost.initialize(this->getRenderWindow(),
-                         [this](OgreBites::InputListener* listener) { this->addInputListener(listener); });
+        // The overlay lays out at the window's *logical* size: on the Qt host
+        // that is the QWindow's, not the render window's (the latter is
+        // physical at DPR > 1 - the Vulkan RS even reports physical pixels
+        // before any re-description; issue #64).
+        if constexpr (kQtWindow)
+        {
+            const QWindow* qt = nativeWindow();
+            mHost.initialize(
+                this->getRenderWindow(), [this](OgreBites::InputListener* listener)
+                { this->addInputListener(listener); }, qt ? qt->width() : 0, qt ? qt->height() : 0);
+        }
+        else
+            mHost.initialize(this->getRenderWindow(),
+                             [this](OgreBites::InputListener* listener) { this->addInputListener(listener); });
 
         if constexpr (kQtWindow)
         {
-            // Answer KWin's _NET_WM_SYNC_REQUEST ourselves: Qt only drives the
-            // window's XSync counter from the QWidget paint path, which a bare
-            // QWindow does not have, so the first drag-resize would stall for 10 s
-            // (PLAN.md §14).
             if (const QWindow* win = nativeWindow())
+            {
+                resizeOgreWindowToPixels(this->getRenderWindow(), win, mHost.devicePixelRatio());
+                // Answer KWin's _NET_WM_SYNC_REQUEST ourselves: Qt only drives the
+                // window's XSync counter from the QWidget paint path, which a bare
+                // QWindow does not have, so the first drag-resize would stall for
+                // 10 s (PLAN.md §14).
                 installXcbSyncAck(win);
+            }
         }
         else
         {

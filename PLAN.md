@@ -1994,8 +1994,70 @@ image filename") and `import -window ""` **hangs** waiting for an interactive wi
 which is why both CI grabbers are wrapped in `timeout 20s` and a missing screenshot is a
 warning, never a red job.
 
+### 19. HiDPI: correct rendering and input at `devicePixelRatio > 1` (issue #64, landed)
+
+Measured coordinate spaces (XWayland session, `QT_SCALE_FACTOR=1.5` to force the ratio,
+XTEST warp probe via `/tmp/opencode/winprobe` + window-geometry dump):
+
+- Qt host: a 1024x768 `QWindow` at DPR 1.5 has a **1536x1022 X11 drawable** — Qt resizes
+  the native window to physical pixels (the 1022 is the WM-clamped 681 logical:
+  `qRound(681*1.5) = 1022`, so physical = round(logical × dpr), not a round product).
+  Bites meanwhile keeps the render window at the **logical** size (its event filter calls
+  `win->resize(w->width(), ...)` and `windowMovedOrResized` is never called for an
+  external window) — every Ogre viewport is therefore a logical-sized rectangle over a
+  physical framebuffer. That is the root of the issue's "UI physically wrong-sized":
+  the GL3+ scene draws into part of the window, and picking fractions are computed
+  against the wrong extent.
+- Bites' Qt bridge event coordinates are **logical** (a warp to window-relative
+  physical (1200,600) arrives as event (800,400); (300,200) arrives as (200,133)).
+- The Vulkan RS differs: its external window already reports the **physical** surface
+  extent (1536x1152 for a 1024x768 @1.5 window), so the overlay must not derive the
+  logical size from `RenderWindow::getWidth()` there either.
+- SDL host: the ratio is always 1 — Bites does not set `SDL_WINDOW_ALLOW_HIGHDPI`, and
+  SDL2 has no fractional-scaling support. Under compositor scaling its output is
+  sampled (blurry); left as is.
+
+Design — two spaces, math in the tested seam `ogreqml/src/HiDpiScaling.h`
+(`tests/test_hidpi_scaling.cpp`):
+
+- **window-logical**: the QML layout, the design size and every forwarded input
+  position stay here (unchanged from DPR 1);
+- **window-pixel**: the render target, the Ogre texture, the panel UV and the Ogre
+  viewport's extent move to `qRound(logical × dpr)`.
+- The ratio rides on the **`QQuickRenderTarget`** (`setDevicePixelRatio`) — that is
+  Qt's supported route for an offscreen render-control window: `QWindow` has no public
+  DPR setter and an offscreen window is always DPR 1, while the target's ratio makes
+  the scene graph lay out and rasterize at the physical scale (crisp text at 2.0).
+- The app adapter re-describes the render window at the drawable size
+  (`resizeOgreWindowToPixels`; `RenderWindow::resize` is pure bookkeeping — extent +
+  viewport dimensions, it never touches the native window, which stays Qt's) once
+  after the overlay is created and on every `windowResized`, and hands the overlay the
+  `QWindow`'s logical size instead — `QmlOverlayHost/Target::initialize()` gained
+  explicit logical size parameters (required by the Vulkan RS, see above).
+- Demo side: `SceneClickInput` converts the event point with `windowPointToPixel`
+  before the viewport/ray math, `SceneLookInput` multiplies the turn's motion by the
+  ratio (so `kLookDegPerPointerPx` stays calibrated per physical on-screen pixel).
+
+Measured results (not eyeballed):
+
+- `Overlay geometry: W x H at DPR r -> render target W' x H'` (permanent log line in
+  `QmlRenderTarget::initialize`): all four configs (GL3+/Vulkan × qt/sdl) × DPR
+  {1, 1.25, 1.5, 2.0} come up with the expected physical sizes, exit 124 + `Overlay
+  path:` line; SDL stays at DPR 1 in all of them.
+- Pixel-exact click hit-test at DPR 1.5 (the §14 XTEST-warp method, with temporary
+  probes since removed): a warp to window-relative physical (768,511) → event
+  (512,341) logical → converted viewport point (768,512) of 1536x1022 → head ray hit
+  `true`; the QML marker (resetButton center, 693.5x36 logical → physical 1040,54) →
+  event (693,36) → QML `resetView` reached, and the scene pick stayed vetoed on that
+  press (the `wantsMouse` veto works in the logical space unchanged).
+- Text crispness at DPR 2 is the user's visual check (see the PR checklist); the
+  measured part is that the render target really is 2048x1536 for a 1024x768 window.
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there
   (no modifiers, no `textInput`, SDL-keycode values).
-- HiDPI coordinate scaling is a known limitation; the app is validated at DPR 1.
+- HiDPI is handled since §19: on the Qt host the overlay, the scene viewport and the
+  input all follow the window's `devicePixelRatio`. The SDL host stays at DPR 1 (SDL2
+  is not HiDPI-aware), so under a scaled display its output is sampled by the
+  compositor - documented, not fixed.

@@ -1,5 +1,6 @@
 #include "SceneClickInput.h"
 
+#include "HiDpiScaling.h"
 #include "SceneInputRules.h"
 
 SceneClickInput::SceneClickInput(const Scene& scene, Ogre::RenderWindow* win) : mScene(scene), mWindow(win)
@@ -52,12 +53,19 @@ bool SceneClickInput::mouseReleased(const OgreBites::MouseButtonEvent& evt)
     if (!isSceneClick(evt.x - mDownX, evt.y - mDownY))
         return false;
 
+    // The render window speaks physical pixels at DPR > 1 (the app adapter
+    // re-describes it at the framebuffer size, issue #64) while Bites delivers
+    // this event in logical ones - convert before any viewport arithmetic.
+    const QPointF pixel = windowPointToPixel(evt.x, evt.y, mDpr);
+    const int px = qRound(pixel.x());
+    const int py = qRound(pixel.y());
+
     const int w = mWindow ? mWindow->getWidth() : 0;
-    if (const int h = mWindow ? mWindow->getHeight() : 0; !isInsideViewport(evt.x, evt.y, w, h))
+    if (const int h = mWindow ? mWindow->getHeight() : 0; !isInsideViewport(px, py, w, h))
         return false;
 
     if (mOnClick)
-        mOnClick(hitsHead(evt.x, evt.y));
+        mOnClick(hitsHead(px, py));
     return false;
 }
 

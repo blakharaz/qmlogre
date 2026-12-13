@@ -160,7 +160,9 @@ void QmlPanelOverlayElement::_update()
             // A texture-object swap moves the handle to a fresh clone; the destructor
             // removes by mAutoMaterialName, so keep it on the material this class
             // created - it is also what marks that material as ours to remove.
-            if (const Ogre::String name = mapQmlPanelTexture(this, tex, mTarget->width(), mTarget->height(),
+            // The sampled region is the physical-pixel extent (issue #64) - the
+            // frame the render target produced, not the logical window size.
+            if (const Ogre::String name = mapQmlPanelTexture(this, tex, mTarget->pixelWidth(), mTarget->pixelHeight(),
                                                              mTarget->textureIsBottomUp(), mAutoMaterialName);
                 !name.empty())
                 mAutoMaterialName = name;

@@ -367,6 +367,9 @@ protected:
         // checked from a log any other way.
         mLook = std::make_unique<SceneLookInput>(mScene, *mPointer);
         mLook->setQtHost(Base::kQtWindow);
+        // At DPR > 1 Bites' deltas are logical pixels of a physically larger
+        // sweep (issue #64); the look calibration is per on-screen pixel.
+        mLook->setDevicePixelRatio(this->devicePixelRatio());
         mLook->setEnabled([this] { return mModes->sceneMouse(); });
         mLook->setPitchHandler([this](double degrees) { mModes->setCameraPitch(degrees); });
         // "Reset View" is one reset for both halves of the scene: the head pose
@@ -394,6 +397,10 @@ protected:
         // counts in the hud, so missing the head is visibly a no-op.
         mSceneClick = std::make_unique<SceneClickInput>(mScene, this->getRenderWindow());
         mSceneClick->setMode([this] { return mModes->sceneMouse(); });
+        // The render window speaks physical pixels at DPR > 1 (the component
+        // re-describes it at the framebuffer size); the pick point from Bites
+        // is logical and has to be converted before the ray query (issue #64).
+        mSceneClick->setDevicePixelRatio(this->devicePixelRatio());
         mSceneClick->setControlAtPoint([this](float x, float y) { return this->wantsMouse(x, y); });
         mSceneClick->setClickHandler(
             [this](bool hitHead)

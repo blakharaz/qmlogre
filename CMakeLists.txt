@@ -270,6 +270,12 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     Qt6::QuickControls2
 )
 
+# The demo's HiDPI input conversion reuses the component's tested seam (it links
+# the component from this tree, not the installed package, so the component-
+# internal header directory is available to it - tests/CMakeLists.txt does the
+# same for the headless suites).
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/src)
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra)
 endif()

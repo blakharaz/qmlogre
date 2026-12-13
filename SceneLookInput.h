@@ -46,6 +46,16 @@ public:
         mQtHost = qtHost;
     }
 
+    /// The window's device pixel ratio (issue #64). Bites' deltas are logical,
+    /// so at ratio > 1 a sweep across the screen reports `1/ratio` of the
+    /// pointer's physical travel; multiplying the turn's input by the ratio
+    /// keeps "kLookDegPerPointerPx per on-screen pixel" true at any scale. The
+    /// SDL host is always 1 - its deltas are physical already.
+    void setDevicePixelRatio(qreal dpr)
+    {
+        mDpr = dpr;
+    }
+
     /// Back to the orientation setupScene() created, next to the reset button that
     /// also restores the head pose and the camera position.
     void resetLook();
@@ -73,6 +83,8 @@ private:
     std::function<void(double)> mOnPitch;
     std::function<void()> mOnReset;
     bool mQtHost = false;
+    /// Pointer-space ratio for the look turn, see setDevicePixelRatio().
+    qreal mDpr = 1.0;
     /// Accumulated look, in degrees: pitch is what the clamp needs, yaw is only
     /// published so the hud can show the view state.
     double mPitchDeg = 0.0;

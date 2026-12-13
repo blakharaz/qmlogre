@@ -1,9 +1,11 @@
 #include "QmlOverlayApplication.h"
 
+#include "HiDpiScaling.h"
 #include "RendererSelection.h"
 #include "XcbSyncAck.h"
 
 #include <OgreLogManager.h>
+#include <OgreRenderWindow.h>
 #include <OgreRoot.h>
 
 #include <SDL.h>
@@ -114,4 +116,26 @@ void installXcbSyncAck(const QWindow* window)
         return filter;
     }();
     (void)ack;
+}
+
+void resizeOgreWindowToPixels(Ogre::RenderWindow* win, const QWindow* qtWindow, qreal dpr)
+{
+    if (!win || !qtWindow)
+        return;
+
+    // Measured (PLAN.md §19): the Qt/X11 window's X11 drawable is
+    // qRound(QWindow::size() * devicePixelRatio) - Qt resizes the native window
+    // to physical pixels - while Bites describes that same window to the render
+    // system at the QWindow's logical size. Every viewport Ogre computes is then
+    // a logical-sized rectangle over a physical framebuffer: at ratio 1.5 the
+    // scene draws into two thirds of the window, and picking reads the wrong
+    // viewport fractions. Re-describe the window at the drawable size; the
+    // overlay keeps working in logical pixels (QmlRenderTarget's own geometry).
+    const OverlayGeometry geom = overlayGeometry(qtWindow->width(), qtWindow->height(), dpr);
+    if (geom.pixelW == int(win->getWidth()) && geom.pixelH == int(win->getHeight()))
+        return;
+
+    // Pure bookkeeping (extent + viewport dimensions) - RenderWindow::resize
+    // never touches the native window, which stays Qt's.
+    win->resize(unsigned(geom.pixelW), unsigned(geom.pixelH));
 }

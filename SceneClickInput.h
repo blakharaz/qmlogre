@@ -4,6 +4,7 @@
 
 #include <Ogre.h>
 #include <OgreInput.h>
+#include <QtGlobal>
 
 #include "OgreApp.h"
 
@@ -43,6 +44,15 @@ public:
     /// ray struck the head) - the hud counter and the wireframe toggle.
     void setClickHandler(std::function<void(bool hitHead)> handler);
 
+    /// The window's device pixel ratio (issue #64). Event coordinates are window
+    /// logical pixels while the render window - and with it the viewport the ray
+    /// is cast against - is described in physical pixels at ratio > 1, so the
+    /// pick point is converted before the ray query.
+    void setDevicePixelRatio(qreal dpr)
+    {
+        mDpr = dpr;
+    }
+
     bool mousePressed(const OgreBites::MouseButtonEvent& evt) override;
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt) override;
 
@@ -55,6 +65,7 @@ private:
     std::function<bool()> mSceneOwnsMouse;
     std::function<bool(float, float)> mControlAtPoint;
     std::function<void(bool)> mOnClick;
+    qreal mDpr = 1.0;
     bool mDown = false;
     int mDownX = 0;
     int mDownY = 0;

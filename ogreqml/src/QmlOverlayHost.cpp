@@ -76,7 +76,14 @@ void QmlOverlayHost::setUiKeysEnabled(bool on)
         mTarget->setUiKeysEnabled(on);
 }
 
-bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener& addInputListener)
+void QmlOverlayHost::setDevicePixelRatio(qreal dpr)
+{
+    mDpr = dpr;
+    if (mTarget)
+        mTarget->setDevicePixelRatio(dpr);
+}
+
+bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener& addInputListener, int winW, int winH)
 {
     if (mTarget)
     {
@@ -101,6 +108,7 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
 
     mTarget->setUiScaleMode(mUiScaleMode);
     mTarget->setDesignSize(mDesignW, mDesignH);
+    mTarget->setDevicePixelRatio(mDpr);
     // Cached switches also have to apply when they were set before initialize():
     // the keyboard one decides whether the QML root gets active focus at all.
     mTarget->setUiMouseEnabled(mUiMouseEnabled);
@@ -108,14 +116,17 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
     for (auto it = mContextObjects.cbegin(); it != mContextObjects.cend(); ++it)
         mTarget->setContextObject(it.key(), it.value());
 
-    if (!mTarget->initialize(mQmlSource))
+    if (!mTarget->initialize(mQmlSource, winW, winH))
     {
         qWarning() << "QmlOverlayHost: failed to initialize the QML overlay, continuing without it";
         mTarget.reset();
         return false;
     }
 
-    mPanel.show(mTarget->getOgreTexture(), mTarget->width(), mTarget->height(), mTarget->textureIsBottomUp());
+    // The panel samples the physical-pixel region of the texture (issue #64):
+    // at DPR > 1 that is larger than the window Bites reports, and it matches
+    // the frame the render target produced.
+    mPanel.show(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(), mTarget->textureIsBottomUp());
 
     qInfo().noquote() << "Overlay path:"
                       << (mTarget->isDirect() ? "direct (Qt Quick draws into the Ogre texture)"
@@ -152,9 +163,10 @@ void QmlOverlayHost::resize(int w, int h)
 
     mTarget->resize(w, h);
     // Map the dimensions the target actually kept, not the requested ones: a
-    // failed resize leaves the old FBO/texture in place and width()/height()
-    // report that state.
-    mPanel.resize(mTarget->getOgreTexture(), mTarget->width(), mTarget->height(), mTarget->textureIsBottomUp());
+    // failed resize leaves the old FBO/texture in place and pixelWidth()/
+    // pixelHeight() report that state (physical pixels, see above).
+    mPanel.resize(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(),
+                  mTarget->textureIsBottomUp());
 }
 
 void QmlOverlayHost::renderFrame(Ogre::Root* root)
