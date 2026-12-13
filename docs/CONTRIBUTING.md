@@ -63,6 +63,7 @@ cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64 \
   && cmake --build build -j
 ctest --test-dir build --output-on-failure    # headless unit tests
 ./run.sh                                      # the demo app
+./run.sh --renderer=3+ --no-media --frames 60 --exit   # the smoke run, by hand
 ```
 
 Useful CMake options: `OGREQML_SHARED=ON` (component as shared library),
@@ -126,10 +127,14 @@ The GPU-independent logic lives in small inline headers
 counter layout in `XcbSyncAck.h`) and is covered by headless **Qt Test**
 suites under `tests/` — Qt only, no Ogre, no display, no GPU, run by `ctest`
 in every CI matrix leg. **When you add or change logic in that category, add a
-test.** Visual/rendering behaviour stays outside `ctest`:
-`scripts/verify-installed-package.sh` smoke-runs a real window, and the support
-matrix in [ogreqml/README.md](../ogreqml/README.md#support-matrix) records what
-needs which environment.
+test.** Beyond those, one CTest case drives the real binary — `smoke_overlay_gl`,
+registered only when `xvfb-run` exists (see the CI `smoke` job below; on a machine
+without a virtual display `ctest` simply does not list it). Under `xvfb-run` it runs
+the binary with `--renderer=3+ --no-media --frames 60 --exit` and the env `run.sh`
+exports, and its exit status is the verdict: 0 only if the QML overlay pumped a frame. Everything else about rendered output stays
+outside `ctest`: `scripts/verify-installed-package.sh` smoke-runs a real window, and
+the support matrix in [ogreqml/README.md](../ogreqml/README.md#support-matrix) records
+what needs which environment.
 
 ## Style and lint (enforced by CI)
 
@@ -157,6 +162,11 @@ needs which environment.
   the pinned Qt + Ogre trees, cached per `TOOLCHAIN_REVISION`.
 - `build` — 4-leg matrix (gcc/clang × Release/Debug × static/shared) +
   `ctest` in each leg.
+- `smoke` — one gcc/Release build, then `ctest -R '^smoke_overlay_gl$'` under Xvfb
+  with Mesa software GL (llvmpipe): the real binary composites 60 frames and the run
+  is green only if the overlay pump produced a frame. Also grabs one frame and uploads
+  log + frame as artifacts (the capture never gates). Needs the XCB runtime set the
+  build legs never install, because they never start the app.
 - `sonar` — one gcc/Release build with `OGREQML_COVERAGE=ON`, gcovr → Sonar
   Cloud, quality gate waits. A merge gate on every same-repo PR or push.
   **Fork PRs are the exception**: GitHub hides the secrets, so the scan step is

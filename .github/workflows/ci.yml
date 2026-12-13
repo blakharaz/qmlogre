@@ -399,6 +399,152 @@ jobs:
             || { echo "OGREQML_VULKAN_DIRECT was not enabled - toolchain is incomplete"; \
                  grep -i vulkan build/CMakeFiles/CMakeConfigureLog.yaml || true; exit 1; }
 
+  # Headless smoke run (issue #4): the real binary on a virtual X server with Mesa
+  # software GL (llvmpipe), so the thing no unit test can reach - the QML overlay pump
+  # compositing into an Ogre texture (PLAN.md §7c) - is asserted automatically. The
+  # case itself is registered by CMake (`smoke_overlay_gl`: xvfb-run + `--frames 60
+  # --exit`, exit 0 only when the overlay produced a frame); this job supplies what the
+  # build legs deliberately do not: xvfb, the software GL stack, Qt's XCB runtime libs.
+  # A separate job rather than a step in the matrix: software GL has no place in four
+  # legs, and the log + frame artifacts belong to one run.
+  smoke:
+    runs-on: ubuntu-26.04
+    needs: [deps, validate, changes]
+    if: >-
+      always() && (needs.deps.result == 'success' || needs.deps.result == 'skipped') &&
+      needs.validate.outputs.needs_ogre_qt == 'true' &&
+      needs.validate.outputs.has_sources == 'true' &&
+      needs.changes.outputs.build == 'true'
+    steps:
+      - uses: actions/checkout@v5
+
+      # Two sets: what a build leg already installs, plus the display/GL runtime
+      # (xvfb for the virtual X server, imagemagick + x11-utils for the screenshot
+      # grabbers). The XCB list is the `ldd` output of Qt's xcb platform plugin - aqt's
+      # Qt loads the system's XCB libraries, and the build legs never start the app, so
+      # they never needed any of it. libegl-mesa0 + libglx-mesa0 + libgl1-mesa-dri are
+      # the EGL/GLX vendor libraries and the llvmpipe driver (`swrast_dri.so`); CI_PLAN
+      # §4 still names `libegl1-mesa`, which Ubuntu dropped after 22.04 (measured: it
+      # exists only in jammy, while resolute ships libegl-mesa0 instead).
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config ccache \
+            libglvnd-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxcb1-dev \
+            libvulkan-dev \
+            libfreetype6-dev \
+            libsdl2-dev \
+            xvfb x11-utils imagemagick \
+            libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xinput0 \
+            libxcb-xkb1 libx11-xcb1 libxkbcommon0 libxkbcommon-x11-0
+
+      - name: Prepare install directories
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
+
+      - name: Cache Qt
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Cache Ogre
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      # Same key as the gcc/Release/static build leg: the smoke run needs the same
+      # configuration the dev machine uses, so it reuses those compiled objects.
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-gcc-Release-v1
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      - name: Build
+        run: cmake --build build --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      # The gate. ctest's exit status is the app's verdict (`--exit` makes the process
+      # exit 0 only when the overlay pumped a frame), and the grep below guards the
+      # other way this could silently go green: a regex matching no test at all.
+      - name: Headless smoke run (CTest)
+        run: |
+          set -o pipefail
+          ctest --test-dir build -R '^smoke_overlay_gl$' --output-on-failure 2>&1 |
+            tee "$RUNNER_TEMP/smoke.log"
+          grep -q '100% tests passed' "$RUNNER_TEMP/smoke.log" ||
+            { echo "::error::the smoke_overlay_gl case did not run or did not pass"; exit 1; }
+
+      # One frame with the overlay up, as an artifact for a human to look at - no
+      # automated check ever reads it, and it is not the gate (the step above is), so a
+      # missing capture is not an error. The run is started in the background because
+      # the grab has to happen while the window is mapped: the log's readiness line
+      # comes before the render loop, so the script waits for it, lets the overlay draw
+      # a few frames, grabs the root window, and then lets the run finish at its budget
+      # (`--frames 200 --exit`, a bigger budget than the gate's so the grab has room).
+      - name: Capture one composited frame
+        if: always()
+        run: |
+          out="$RUNNER_TEMP/smoke-artifacts"
+          mkdir -p "$out"
+          cat > "$RUNNER_TEMP/capture.sh" <<'EOS'
+          #!/bin/sh
+          out=$1
+          shift
+          timeout 180s "$@" > "$out/app.log" 2>&1 &
+          app=$!
+          i=0
+          while [ "$i" -lt 120 ] && ! grep -q 'Overlay path:' "$out/app.log" 2>/dev/null; do
+            i=$((i + 1))
+            sleep 1
+          done
+          sleep 3
+          # Two grabbers, both bounded by a timeout: ImageMagick's `import` waits for an
+          # interactive window pick when its -window argument does not resolve (measured:
+          # it hangs), so a grab that cannot work must never stall the job. A missing
+          # frame is not an error either - the log artifact carries the verdict.
+          timeout 20s import -window root "$out/screenshot.png" 2>/dev/null ||
+            timeout 20s sh -c 'xwd -root -silent | convert xwd:- png:-' > "$out/screenshot.png" 2>/dev/null || true
+          wait "$app" || true
+          grep -E 'Using render system|Overlay path|Smoke run' "$out/app.log" || true
+          if [ ! -s "$out/screenshot.png" ]; then
+            rm -f "$out/screenshot.png" # a failed grab leaves an empty file behind
+            echo "::warning::no screenshot captured - the log artifact still tells the story"
+          fi
+          EOS
+          chmod +x "$RUNNER_TEMP/capture.sh"
+          xvfb-run -a "$RUNNER_TEMP/capture.sh" "$out" ./run.sh --renderer=3+ --no-media --frames=200 --exit
+
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-run
+          path: |
+            ${{ runner.temp }}/smoke.log
+            ${{ runner.temp }}/smoke-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
 
   # SonarQube Cloud analysis runs on EVERY PR/push, independent of the source
   # path filter: it is a merge gate and must fail closed even on a docs-only PR.
@@ -572,7 +718,7 @@ jobs:
   # is fragile. This gate aggregates every job's result under a fixed name.
   ci-gate:
     runs-on: ubuntu-26.04
-    needs: [validate, style, changes, deps, build, sonar]
+    needs: [validate, style, changes, deps, build, smoke, sonar]
     if: always()
     env:
       VALIDATE: ${{ needs.validate.result }}
@@ -580,12 +726,13 @@ jobs:
       CHANGES: ${{ needs.changes.result }}
       DEPS: ${{ needs.deps.result }}
       BUILD: ${{ needs.build.result }}
+      SMOKE: ${{ needs.smoke.result }}
       SONAR: ${{ needs.sonar.result }}
     steps:
       - name: Verify all required jobs passed or were skipped
         run: |
           failed=0
-          for job in VALIDATE STYLE CHANGES DEPS BUILD SONAR; do
+          for job in VALIDATE STYLE CHANGES DEPS BUILD SMOKE SONAR; do
             result="${!job}"
             echo "$job=$result"
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then

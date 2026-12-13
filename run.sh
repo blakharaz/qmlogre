@@ -18,6 +18,15 @@
 # (X11) window; SDL_VIDEODRIVER below pins that pairing (the app rejects any other
 # SDL video driver, as Ogre here only has X11 windowing).
 #
+# Headless smoke run (issue #4): a frame budget plus a verdict, for CI on a virtual
+# display (Xvfb + Mesa software GL):
+#   ./run.sh --renderer=3+ --no-media --frames=60 --exit
+# exits 0 only if the QML overlay pumped at least one frame within the budget, 1 if the
+# render loop drew and the overlay never did. --no-media builds a scene without
+# ogrehead.mesh (the CI toolchain installs no sample media, and the overlay needs none);
+# --frames N on its own logs the verdict but leaves the window open. Also settable with
+# OGREQML_FRAMES / OGREQML_MEDIA_FREE.
+#
 # Stopping a run: the Qt host is stopped by closing its window (an unclosed Qt run
 # ignores SIGINT and SIGTERM - they kill it without ordered teardown). The SDL host
 # ends cleanly on SIGTERM (SDL queues SDL_QUIT, the render loop notices and tears

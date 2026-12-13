@@ -251,22 +251,33 @@ Phase 2 adds real tests, in this order:
    the renderer-name fragment rule; `XcbSyncAck.h`: the `_NET_WM_SYNC_REQUEST` counter layout),
    so the suites link Qt only - no Ogre, no X11, no display, no GPU. Acceptance measured:
    swapping the UV fraction operands makes `ctest` fail.
-2. **Headless smoke test** — one CTest case that runs the real binary under
-   `xvfb-run`, llvmpipe (Mesa software GL, OpenGL 4.5 — above Ogre GL3+'s 3.3 floor):
-   `xvfb-run -a ./build/OgreQmlProto --renderer "3+" --frames 60 --exit`.
-   Requires small production work: an `--frames N --exit` (or `--self-test`) flag in
-   `main.cpp` that quits after N composited frames and fails if the QML overlay's
-   first frame never got pumped (PLAN §7c's whole point — the pump — becomes an
-   assertion). Env: `QT_QPA_PLATFORM=xcb EGL_PLATFORM=x11 QT_XCB_GL_INTEGRATION=xcb_egl`
-   from `run.sh`, which works on a container with `xvfb`, `libegl1-mesa`,
-   `libgl1-mesa-dri` installed.
+2. **Headless smoke test** — *shipped with issue #4 (this PR)*. Production work: `main.cpp`
+   takes `--frames N` (frame budget), `--exit` (end the process at the budget) and
+   `--no-media` (scene without `ogrehead.mesh` — the toolchain is built with
+   `OGRE_BUILD_SAMPLES=OFF` and the overlay needs no Ogre media). The verdict is the process
+   exit status: 0 only if the QML overlay pumped at least one frame within the budget (PLAN
+   §7c's whole point — the pump — becomes an assertion; the dirty flag decouples the two
+   rates, so the rule is "at least one", measured at 4-7 overlay frames per 60 composited).
+   One CTest case, `smoke_overlay_gl`, is registered by CMake **only when `xvfb-run` exists**:
+   `xvfb-run -a ./build/OgreQmlProto --renderer=3+ --no-media --frames=60 --exit`, with the
+   env from `run.sh` (`QT_QPA_PLATFORM=xcb EGL_PLATFORM=x11 QT_XCB_GL_INTEGRATION=xcb_egl`)
+   as a test property. The CI job `smoke` (Xvfb + Mesa software GL, one leg, gcc/Release —
+   not four) runs `ctest -R '^smoke_overlay_gl$'`, uploads the log and one grabbed frame, and
+   is part of `ci-gate`. Package-name correction to §3 and to this item's earlier version:
+   26.04 has no `libegl1-mesa` (transitional dummy, last present in 22.04) — the EGL vendor
+   library comes from `libegl-mesa0`, with `libglx-mesa0` and `libgl1-mesa-dri`
+   (`swrast_dri.so` = llvmpipe) beside it, plus Qt's XCB runtime set. Measured on the dev
+   machine; the Xvfb/llvmpipe leg is measured by the first `smoke` run — see PLAN.md §18.
 3. **Optional / non-gating:** nightly job running the Vulkan path under lavapipe
    (`VK_ICD_FILENAMES` → `lvp_icd.json`), since software Vulkan on runners is
-   flakier than llvmpipe GL. Also screenshot artifacts per smoke run — free visual
-   regression eyeballing for a rendering prototype.
+   flakier than llvmpipe GL. Screenshot artifacts per smoke run *shipped* with the `smoke`
+   job — free visual regression eyeballing for a rendering prototype — captured by two
+   `timeout`-bounded grabbers and never gating: a session that will not hand over its root
+   pixels must not stall the pipeline (measured locally: ImageMagick 7's `import -window`
+   errors out, and with an unresolvable window argument it *hangs* waiting for a pick).
 
-Gate rule: a PR touching `ogreqml/src/OverlayBackend|Gl*|Vulkan*|QmlRenderTarget`
-should attach the smoke-test log/screenshot to the PR (artifact upload already does it).
+Gate rule: a PR touching `ogreqml/src/OverlayBackend|Gl*|Vulkan*|QmlRenderTarget` gets the
+smoke log and the grabbed frame automatically — the `smoke` job uploads both as artifacts.
 
 ## 5. SonarQube
 
@@ -376,7 +387,7 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 |---|---|---|
 | D1 | Repo public or private? (drives SonarCloud free tier) | **resolved: public → SonarCloud** |
 | D2 | `-Werror` in CI now or later? | later — report warnings first, fatal once the tree is clean per compiler |
-| D3 | Smoke test in the PR gate, or nightly only? | PR gate once it exists — it's ~seconds under llvmpipe at a small window size |
+| D3 | Smoke test in the PR gate, or nightly only? | **resolved: PR gate** — the `smoke` job (issue #4) is a `ci-gate` requirement; one leg, not four |
 | D4 | GHCR image or per-job cache (§1 A vs B)? | GHCR image |
 | D5 | `.clang-format` file — introduce one or skip format enforcement? | **resolved: Ogre-based config added; tree already conformed** |
 

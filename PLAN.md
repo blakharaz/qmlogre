@@ -1795,6 +1795,66 @@ Realistic order (each stage independently useful, strictly in this dependency or
 Non-goals for now: OS-native packaging (apt / Homebrew); Homebrew only gets interesting when the
 macOS track (§15) turns real.
 
+### 18. CI: headless smoke run (issue #4, landed)
+
+Goal: make §7c's pump — QML drawing into the Ogre texture — a CI assertion instead of a
+manual eyeball. The demo gained a frame budget plus a verdict, and CI runs it under a
+virtual X server with software GL.
+
+Flags (demo-side, `main.cpp`): `--frames N` (budget, also `OGREQML_FRAMES`), `--exit` (end
+the process at the budget; without it the verdict is only logged and the window stays open)
+and `--no-media` (`OGREQML_MEDIA_FREE=1`, scene without `ogrehead.mesh`). `SmokeWatch`
+(main.cpp) counts `frameEnded` and reads `QmlRenderTarget::overlayFrames()`; the decision
+itself is `SmokeRules::evaluate` (`SmokeRules.h`, headless-tested in
+`tests/test_smoke_rules.cpp`). Exit status *is* the verdict: 0 = the budget was reached and
+the overlay pumped at least one frame, 1 = budget reached with zero overlay frames, and also
+1 when the run ended before the budget (window closed early).
+
+Media question from #4 (options a/b/c): answered with **(c)**. The CI toolchain is built with
+`OGRE_BUILD_SAMPLES=OFF`, so `ogrehead.mesh` is not installed at all; the overlay under test
+needs no Ogre media, so `--no-media` keeps camera + lights + viewport and drops the entity.
+`SceneClickInput` already early-returns on a null `headEntity`, so no input path had to change.
+
+Measured (dev machine, X11 + GL3+ on a real GPU — **not** the CI runner):
+
+- `./run.sh --renderer=3+ --frames 60 --exit` → exit 0,
+  `Smoke run PASSED : 60 composited frames, 4 overlay frames (budget 60)`; identical with
+  `--no-media` (5 overlay frames on a repeat). The pump runs far below the scene rate
+  because of the dirty flag, which is exactly why the rule asserts **≥ 1** pumped frame
+  rather than one per composited frame.
+- #4's acceptance criterion: freezing the counter (`if (false && drew && handedOver)` in
+  `QmlRenderTarget::renderIfDirty`) → `Smoke run FAILED : 60 composited frames, 0 overlay
+  frames` + exit 1. The scratch edit was reverted in the same session; `git diff` over the
+  branch shows no remnant.
+- Argument validation: `--exit` without `--frames`, and `--frames=abc`, both exit 1 with a
+  message before any window is created.
+- Both windowing hosts end *in order* from the budget (`frameEnded` → `queueEndRendering()`):
+  the Qt host and `--windowing=sdl` each log `Render loop ended by a quit request, quitting`
+  followed by the ordered ResourceManager teardown, then exit 0. No signal needed, so the CI
+  job never has to kill a run.
+- The CTest case `smoke_overlay_gl` (`xvfb-run -a` + `$<TARGET_FILE:OgreQmlProto>
+  --renderer=3+ --no-media --frames=60 --exit`) is registered only when `xvfb-run` exists.
+  On this box the configure step logs `no xvfb-run found - the headless smoke case is not
+  registered` and `ctest -N` lists the 11 Qt-only suites — i.e. a missing virtual display
+  never turns into a red test.
+
+Left to CI deliberately: the Xvfb + llvmpipe leg itself (this machine has neither `Xvfb` nor
+`xvfb-run`, and no software DRI to substitute) and the screenshot grab.
+
+Corrected package facts (CI_PLAN §3/§4 named `libegl1-mesa`, which does not exist on the
+runner image): Ubuntu 26.04 *resolute* has no `libegl1-mesa` — it was a transitional dummy,
+last present in 22.04. The EGL vendor library plus `/usr/share/glvnd/egl_vendor.d/50_mesa.json`
+come from **`libegl-mesa0`**; llvmpipe is `swrast_dri.so` from **`libgl1-mesa-dri`**; the GLX
+vendor library is **`libglx-mesa0`**. Qt's xcb platform plugin additionally pulls in the system
+XCB runtime set (`ldd` of `libqxcb.so`: `libxcb-cursor0 -icccm4 -image0 -keysyms1 -randr0
+-render-util0 -shape0 -shm0 -sync1 -util1 -xfixes0 -xinput0 -xkb1`, `libx11-xcb1`,
+`libxkbcommon0`, `libxkbcommon-x11-0`) — the build legs never load any of it, because they
+never start the app.
+Also measured: ImageMagick 7's `import -window root out.png` fails on this box ("missing an
+image filename") and `import -window ""` **hangs** waiting for an interactive window pick —
+which is why both CI grabbers are wrapped in `timeout 20s` and a missing screenshot is a
+warning, never a red job.
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there
