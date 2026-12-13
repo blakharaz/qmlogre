@@ -116,6 +116,27 @@ public:
         mHost.setRenderPath(path);
     }
 
+    /// Per-device input ownership (issue #60). Callable before initApp() or at
+    /// runtime: false hands the device to the scene while the overlay keeps
+    /// drawing. Scene key/mouse listeners still get every event - only QML
+    /// delivery and the overlay's mouse hit test are gated.
+    void setUiMouseEnabled(bool on)
+    {
+        mHost.setUiMouseEnabled(on);
+    }
+    bool uiMouseEnabled() const
+    {
+        return mHost.uiMouseEnabled();
+    }
+    void setUiKeysEnabled(bool on)
+    {
+        mHost.setUiKeysEnabled(on);
+    }
+    bool uiKeysEnabled() const
+    {
+        return mHost.uiKeysEnabled();
+    }
+
     /// Exposes a QObject to the QML file under `name`.
     void addContextObject(const QString& name, QObject* object)
     {
