@@ -1,0 +1,66 @@
+// The frame-budget rule behind the headless smoke run (issue #4): `--frames N`
+// makes the app composite N render-loop frames and then end, and the run passes
+// only if the QML overlay pump produced at least one frame. §7c's whole point is
+// that pump, so "N composited but zero overlay frames" is the failure the CI job
+// exists to catch. Pure arithmetic over counters - no Ogre, no display, no GPU.
+#include <QtTest>
+
+#include "SmokeRules.h"
+
+class TestSmokeRules : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void disabledWhenNoFrameBudget() const
+    {
+        // framesRequested 0 == the flag was not given: the run is never ended by
+        // the budget and no exit code is decided.
+        QCOMPARE(SmokeRules::evaluate(0, 0, 0), SmokeRules::Decision::NotRequested);
+        QCOMPARE(SmokeRules::evaluate(0, 100, 40), SmokeRules::Decision::NotRequested);
+        QVERIFY(!SmokeRules::armed(0));
+    }
+
+    void keepsRunningUntilTheBudget() const
+    {
+        QVERIFY(SmokeRules::armed(60));
+        QCOMPARE(SmokeRules::evaluate(60, 0, 0), SmokeRules::Decision::Continue);
+        QCOMPARE(SmokeRules::evaluate(60, 59, 30), SmokeRules::Decision::Continue);
+    }
+
+    void passesAtTheBudgetWithOverlayFrames() const
+    {
+        // Composited N and the pump produced frames: the overlay is live.
+        QCOMPARE(SmokeRules::evaluate(60, 60, 60), SmokeRules::Decision::Pass);
+        // Even one pumped frame is enough - the assertion is "the pump ran", not
+        // "the pump ran at the scene rate" (the dirty flag and a separate pump
+        // interval legitimately decouple the two, §7c).
+        QCOMPARE(SmokeRules::evaluate(60, 60, 1), SmokeRules::Decision::Pass);
+    }
+
+    void failsAtTheBudgetWithoutOverlayFrames() const
+    {
+        // N render-loop frames composited but zero overlay frames: the pump is
+        // dead (a broken renderIfDirty, an uninitialized overlay). Red.
+        QCOMPARE(SmokeRules::evaluate(60, 60, 0), SmokeRules::Decision::Fail);
+        // Past the budget the verdict is already fixed.
+        QCOMPARE(SmokeRules::evaluate(60, 120, 0), SmokeRules::Decision::Fail);
+    }
+
+    void budgetOfOneDecidesImmediately() const
+    {
+        QCOMPARE(SmokeRules::evaluate(1, 1, 1), SmokeRules::Decision::Pass);
+        QCOMPARE(SmokeRules::evaluate(1, 1, 0), SmokeRules::Decision::Fail);
+    }
+
+    void onlyPassExitsZero() const
+    {
+        // The smoke job's exit status is a direct function of the decision: a Pass
+        // exits 0, everything else is a non-zero CI failure.
+        QCOMPARE(SmokeRules::exitCode(SmokeRules::Decision::Pass), 0);
+        QCOMPARE(SmokeRules::exitCode(SmokeRules::Decision::Fail), 1);
+    }
+};
+
+QTEST_APPLESS_MAIN(TestSmokeRules)
+#include "test_smoke_rules.moc"
