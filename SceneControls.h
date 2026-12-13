@@ -3,6 +3,8 @@
 #include <QObject>
 #include <QTimer>
 
+#include <functional>
+
 #include <Ogre.h>
 
 /// The C++ end of the QML controls, exposed to QML as the "sceneControls"
@@ -66,6 +68,10 @@ public:
     /// Back to the design pose: angles and wireframe; also stops the spin.
     Q_INVOKABLE void resetView();
 
+    /// Extra step for resetView() - the app uses it to put the camera back too,
+    /// which this class deliberately knows nothing about (it is pose-only).
+    void setResetHandler(std::function<void()> handler);
+
     /// Wraps an angle in degrees to [-180, 180).
     static qreal wrapTo180(qreal degrees);
 
@@ -84,6 +90,7 @@ private:
 
     Ogre::SceneNode* mHeadNode = nullptr;
     Ogre::Entity* mHeadEntity = nullptr;
+    std::function<void()> mResetHandler;
 
     qreal mRotationX = 0.0; ///< pitch, rotation about the X axis
     qreal mRotationY = 0.0; ///< yaw,   rotation about the Y axis

@@ -86,6 +86,15 @@ void SceneControls::resetView()
         applyWireframe();
         emit wireframeChanged();
     }
+    // The app's half of "reset": the camera pose lives outside this class, and
+    // the issue's design is that one button restores both.
+    if (mResetHandler)
+        mResetHandler();
+}
+
+void SceneControls::setResetHandler(std::function<void()> handler)
+{
+    mResetHandler = std::move(handler);
 }
 
 void SceneControls::setWireframe(bool on)
