@@ -380,9 +380,14 @@ jobs:
       # scaling math, renderer-name matching, sync-ack parsing. No display, no
       # GPU - they run in every matrix leg (ctest is CMake's runner; the suites
       # are Qt Test executables registered via add_test).
+      # `-LE smoke` excludes the one case that is not a unit test: smoke_overlay_gl
+      # is registered here too (the runner image has xvfb-run), but these legs install
+      # no display/GL runtime - the `smoke` job owns it, and running the case in four
+      # legs would only repeat it and fail it for missing libraries (measured on the
+      # first run of this PR: "no Qt platform plugin could be initialized" in every leg).
       - name: Unit tests (CTest)
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -LE smoke
 
       # The zero-copy overlay path is conditional by design; once the repo
       # carries the Vulkan backend sources, CI must prove it compiled rather
@@ -418,25 +423,33 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Two sets: what a build leg already installs, plus the display/GL runtime
-      # (xvfb for the virtual X server, imagemagick + x11-utils for the screenshot
-      # grabbers). The XCB list is the `ldd` output of Qt's xcb platform plugin - aqt's
-      # Qt loads the system's XCB libraries, and the build legs never start the app, so
-      # they never needed any of it. libegl-mesa0 + libglx-mesa0 + libgl1-mesa-dri are
-      # the EGL/GLX vendor libraries and the llvmpipe driver (`swrast_dri.so`); CI_PLAN
-      # §4 still names `libegl1-mesa`, which Ubuntu dropped after 22.04 (measured: it
-      # exists only in jammy, while resolute ships libegl-mesa0 instead).
+      # Two sets: what a build leg already installs, plus the runtime of everything the
+      # run loads. The build legs install only what *compiling* needs and never start the
+      # app, so they get away with it; starting it is a different closure:
+      # - Qt's XCB runtime set (`ldd` of Qt's xcb platform plugin - aqt's Qt loads the
+      #   system's XCB libraries),
+      # - `libpugixml1v5` + `libxrandr2`: the union of the NEEDED entries of every
+      #   `.so` in the Ogre toolchain tarball (readelf over all 51 of them) besides the
+      #   Ogre/Qt sonames themselves and the GL/X11 set. The first CI run proved it:
+      #   Plugin_DotScene aborted the process with "libpugixml.so.1: cannot open shared
+      #   object file",
+      # - xvfb for the virtual X server, mesa-utils for the GL probe, imagemagick +
+      #   x11-utils for the screenshot grabbers,
+      # - libegl-mesa0 + libglx-mesa0 + libgl1-mesa-dri: the EGL/GLX vendor libraries
+      #   and the llvmpipe driver (`swrast_dri.so`). CI_PLAN §4 still names
+      #   `libegl1-mesa`, which Ubuntu dropped after 22.04 (measured: it exists only in
+      #   jammy, while resolute ships libegl-mesa0 instead).
       - name: Install system packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build pkg-config ccache \
             libglvnd-dev libgl1-mesa-dev \
-            libx11-dev libxext-dev libxcb1-dev \
+            libx11-dev libxext-dev libxcb1-dev libxrandr2 \
             libvulkan-dev \
             libfreetype6-dev \
-            libsdl2-dev \
-            xvfb x11-utils imagemagick \
+            libsdl2-dev libpugixml1v5 \
+            xvfb x11-utils imagemagick mesa-utils \
             libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
@@ -483,6 +496,52 @@ jobs:
         run: cmake --build build --parallel
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      # Diagnostic only, never a gate: what GL the virtual display really offers. It
+      # answers the two questions this leg can otherwise only answer by failing - is
+      # llvmpipe reachable through GLX at all, and can EGL initialize on Xvfb (Xvfb
+      # implements no DRI3, and Ogre's GL3+ creates its contexts through EGL, so this is
+      # the leg's main external risk; the first CI run showed the DRI3 warning from every
+      # render-system plugin load). The output is kept as an artifact next to the smoke
+      # log so a red gate can be read without re-running anything.
+      - name: Probe the software GL stack (non-gating)
+        run: |
+          probe="$RUNNER_TEMP/probe.log"
+          {
+            echo "--- GLX: xvfb-run glxinfo -B ---"
+            env LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a glxinfo -B
+            echo "--- EGL: init + pbuffer + core context ---"
+            cat > "$RUNNER_TEMP/eglprobe.c" <<'EOS'
+            #include <EGL/egl.h>
+            #include <GL/gl.h>
+            #include <stdio.h>
+            int main(void)
+            {
+                const EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+                if (dpy == EGL_NO_DISPLAY) { printf("eglGetDisplay: EGL_NO_DISPLAY\n"); return 1; }
+                if (!eglInitialize(dpy, NULL, NULL)) { printf("eglInitialize: 0x%x\n", eglGetError()); return 1; }
+                const EGLint cfgAttribs[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+                                              EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
+                EGLint num = 0;
+                EGLConfig cfg;
+                if (!eglChooseConfig(dpy, cfgAttribs, &cfg, 1, &num) || num == 0)
+                    { printf("eglChooseConfig: 0x%x, %d configs\n", eglGetError(), num); return 1; }
+                const EGLint pbuf[] = { EGL_WIDTH, 64, EGL_HEIGHT, 64, EGL_NONE };
+                const EGLSurface surf = eglCreatePbufferSurface(dpy, cfg, pbuf);
+                if (surf == EGL_NO_SURFACE) { printf("eglCreatePbufferSurface: 0x%x\n", eglGetError()); return 1; }
+                if (!eglBindAPI(EGL_OPENGL_API)) { printf("eglBindAPI: 0x%x\n", eglGetError()); return 1; }
+                const EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, (const EGLint[]){ EGL_NONE });
+                if (ctx == EGL_NO_CONTEXT) { printf("eglCreateContext: 0x%x\n", eglGetError()); return 1; }
+                if (!eglMakeCurrent(dpy, surf, surf, ctx)) { printf("eglMakeCurrent: 0x%x\n", eglGetError()); return 1; }
+                printf("EGL ok: GL_VERSION=%s GL_RENDERER=%s\n",
+                       glGetString(GL_VERSION), glGetString(GL_RENDERER));
+                return 0;
+            }
+          EOS
+            cc "$RUNNER_TEMP/eglprobe.c" -o "$RUNNER_TEMP/eglprobe" -lEGL -lGL
+            env EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "$RUNNER_TEMP/eglprobe"
+          } > "$probe" 2>&1 || true
+          cat "$probe"
 
       # The gate. ctest's exit status is the app's verdict (`--exit` makes the process
       # exit 0 only when the overlay pumped a frame), and the grep below guards the
@@ -542,6 +601,7 @@ jobs:
           name: smoke-run
           path: |
             ${{ runner.temp }}/smoke.log
+            ${{ runner.temp }}/probe.log
             ${{ runner.temp }}/smoke-artifacts/
           if-no-files-found: warn
           retention-days: 14
@@ -690,7 +750,7 @@ jobs:
       - name: Unit tests + coverage XML
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         run: |
-          ctest --test-dir build-sonar --output-on-failure
+          ctest --test-dir build-sonar --output-on-failure -LE smoke
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcovr
           gcovr --root . --object-dir build-sonar \

@@ -1851,6 +1851,40 @@ Measured (dev machine, X11 + GL3+ on a real GPU — **not** the CI runner):
 Left to CI deliberately: the Xvfb + llvmpipe leg itself (this machine has neither `Xvfb` nor
 `xvfb-run`, and no software DRI to substitute) and the screenshot grab.
 
+**First CI run of this branch (run 49174808647) — measured, and what it changed:**
+
+- `xvfb-run` *is* in the `ubuntu-26.04` runner image, so the case registered in every leg and
+  plain `ctest` picked it up: the four build legs and the sonar leg each failed it with
+  `This application failed to start because no Qt platform plugin could be initialized` —
+  those legs install only what *compiling* needs. Their invocations are now
+  `ctest … -LE smoke`; the `smoke` job owns the one case that is not a unit test.
+- In the smoke job the run aborted while loading plugins:
+  `InternalErrorException: Could not load dynamic library …/Plugin_DotScene. System Error:
+  libpugixml.so.1: cannot open shared object file`. The runtime closure was then measured
+  rather than guessed: the `NEEDED` union of all 51 `.so` files in the toolchain tarball
+  (`readelf -d`) is the Ogre/Qt sonames plus `libEGL`, `libGLX`, `libOpenGL`, `libX11`,
+  `libSDL2-2.0`, `libfreetype`, `libz`, **`libpugixml.so.1`** and **`libXrandr.so.2`**;
+  `readelf -d` on `build/OgreQmlProto` adds only `libxcb`/`libXext` (the component's X11
+  links). So the job installs `libpugixml1v5` and `libxrandr2`. Package existence was checked
+  against the resolute archive indexes: `libpugixml1v5`, `xvfb`, `imagemagick`, `mesa-utils`
+  and `libsdl2-dev` are in *universe*, the rest of the CI package set in *main*.
+- Every render-system plugin load in that run logs
+  `MESA-EGL: warning: DRI3 error: Could not get DRI3 device` — Xvfb implements no DRI3 and
+  Ogre's GL3+ creates its contexts through EGL (§12), so EGL-on-Xvfb is the leg's main
+  external risk. The case now also sets `LIBGL_ALWAYS_SOFTWARE=1` (pins Mesa to llvmpipe) and
+  the job has a non-gating probe step: `glxinfo -B` plus a ~25-line EGL program
+  (`eglInitialize` → pbuffer → core context → `GL_VERSION`/`GL_RENDERER`), kept as the
+  `probe.log` artifact so a red gate can be read without re-running anything.
+- The probe program *was* compiled and run here (Mesa 26.3.1): with
+  `LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=x11` on the real X server it prints
+  `EGL ok: GL_VERSION=4.6 (Compatibility Profile) Mesa 26.3.1 GL_RENDERER=llvmpipe (LLVM
+  23.1.5, 256 bits)` — llvmpipe through EGL on X11 does give a GL 3.3+ context **when DRI3 is
+  available**. Whether Mesa's EGL still reaches swrast when DRI3 is absent is not measured
+  here; the probe step is what measures it on the runner.
+- Also visible there: the Vulkan plugin logs `vkCreateInstance: Found no drivers!` and a
+  `RenderingAPIException` warning, i.e. that runner has no Vulkan driver at all. The `--direct`
+  zero-copy path therefore stays outside this job — only the readback path is gated.
+
 Corrected package facts (CI_PLAN §3/§4 named `libegl1-mesa`, which does not exist on the
 runner image): Ubuntu 26.04 *resolute* has no `libegl1-mesa` — it was a transitional dummy,
 last present in 22.04. The EGL vendor library plus `/usr/share/glvnd/egl_vendor.d/50_mesa.json`

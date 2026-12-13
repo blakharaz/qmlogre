@@ -61,7 +61,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libvulkan-dev libvulkan-volk-dev glslang-dev spirv-tools spirv-headers \
     libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxtst-dev \
     libglu1-mesa-dev libxext-dev libxcb1-dev xcb default-jre-headless \
-    xvfb libegl1-mesa libgl1-mesa-dri
+    xvfb libegl-mesa0 libglx-mesa0 libgl1-mesa-dri libpugixml1v5 libxrandr2 mesa-utils
 
 # Qt 6.12.1 (= the dev machine): aqtinstall, because 24.04's apt Qt is 6.4.
 # Its linux binaries bundle ICU (RHEL-built), so no distro-ICU linkage games.
@@ -268,6 +268,17 @@ Phase 2 adds real tests, in this order:
    library comes from `libegl-mesa0`, with `libglx-mesa0` and `libgl1-mesa-dri`
    (`swrast_dri.so` = llvmpipe) beside it, plus Qt's XCB runtime set. Measured on the dev
    machine; the Xvfb/llvmpipe leg is measured by the first `smoke` run — see PLAN.md §18.
+   Two corrections the first CI run of that job forced (both measured, PLAN.md §18): the
+   matrix legs and the sonar leg now run `ctest … -LE smoke` — `xvfb-run` is in the runner
+   image, so the case registered there too and failed with "no Qt platform plugin could be
+   initialized", because those legs install what *compiling* needs and no display runtime;
+   and the `smoke` job installs the app's actual runtime closure — `libpugixml1v5` and
+   `libxrandr2` on top, taken from the `NEEDED` union of every `.so` in the Ogre toolchain
+   tarball (`readelf -d`, 51 libraries; the run had aborted on `libpugixml.so.1`). The case's
+   env also pins `LIBGL_ALWAYS_SOFTWARE=1` (Xvfb has no DRI3 and GL3+ creates its contexts
+   through EGL), and the job runs a non-gating GL probe (`glxinfo -B` + an EGL
+   init/pbuffer/context program) whose log is uploaded next to the smoke log, so the external
+   risk of that leg is readable without re-running it.
 3. **Optional / non-gating:** nightly job running the Vulkan path under lavapipe
    (`VK_ICD_FILENAMES` → `lvp_icd.json`), since software Vulkan on runners is
    flakier than llvmpipe GL. Screenshot artifacts per smoke run *shipped* with the `smoke`
@@ -275,6 +286,8 @@ Phase 2 adds real tests, in this order:
    `timeout`-bounded grabbers and never gating: a session that will not hand over its root
    pixels must not stall the pipeline (measured locally: ImageMagick 7's `import -window`
    errors out, and with an unresolvable window argument it *hangs* waiting for a pick).
+   This item's package list (`xvfb libegl1-mesa libgl1-mesa-dri`) needs the same correction
+   as §3: on 26.04 that trio is `libegl-mesa0`, `libglx-mesa0`, `libgl1-mesa-dri`.
 
 Gate rule: a PR touching `ogreqml/src/OverlayBackend|Gl*|Vulkan*|QmlRenderTarget` gets the
 smoke log and the grabbed frame automatically — the `smoke` job uploads both as artifacts.
@@ -425,9 +438,14 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 - The toolchain image build itself needs pinning: Ogre's CMake options changed names
   across 14.x — implementers must freeze them in the Dockerfile and let the
   self-check catch drift.
-- llvmpipe smoke tests assume Ogre GL3+ runs on Mesa 4.5 — very likely, but if the
-  GL3+ context creation flakes on runners, fall back to smoke-testing only the
-  non-Vulkan backends and keep the Vulkan/GL3+ run in nightly.
+- llvmpipe smoke tests assume Ogre GL3+ runs on Mesa's software GL. Measured so far: llvmpipe
+  through EGL gives `GL_VERSION=4.6 … GL_RENDERER=llvmpipe` on a real X server (DRI3 present),
+  while Xvfb implements no DRI3 — the point this leg actually has to prove. The `smoke` job's
+  probe step answers it in the log (`glxinfo -B` + the EGL probe) before the gate runs. If
+  GL3+ context creation fails on runners, the fallback is not to drop the leg: smoke-test the
+  legacy GL render system with Qt on GLX instead (both sides GLX, the pairing the dev machine
+  cannot use — `run.sh` exists exactly because Qt-on-GLX plus Ogre-on-EGL breaks there), keep
+  that deviation in the job's comment and in PLAN.md §18, and put the EGL pairing in a nightly.
 - SonarCloud private-repo trial is short; if the repo stays private and no license
   materialises, ship everything except §5 (park the workflow behind a repo variable).
 - Free-tier minutes: worst case (no ccache) ~4 × (configure+build of ~30 TUs) +

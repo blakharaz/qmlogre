@@ -304,8 +304,12 @@ if(OGREQML_BUILD_TESTS)
                          --renderer=3+ --no-media --frames=60 --exit)
         # The GL combination run.sh exports: Ogre's GL3+ uses EGL, so Qt has to be
         # forced onto EGL too, over X11 (see run.sh and PLAN.md §12).
+        # LIBGL_ALWAYS_SOFTWARE pins Mesa to llvmpipe: the case always runs on a
+        # virtual display, and without it Mesa first tries the DRI3 path the
+        # renderer's EGL support needs (measured in CI: every render-system plugin
+        # load logs "MESA-EGL: warning: DRI3 error: Could not get DRI3 device").
         set_tests_properties(smoke_overlay_gl PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1"
+            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1;LIBGL_ALWAYS_SOFTWARE=1"
             # Software GL draws this run in seconds; the ceiling only catches a run
             # that hangs (a config dialog waiting for input, a dead windowing host).
             TIMEOUT 180
