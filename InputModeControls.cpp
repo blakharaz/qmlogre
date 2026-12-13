@@ -11,6 +11,11 @@ void InputModeControls::setMouseChanger(ModeSetter setter)
     mSetSceneMouse = std::move(setter);
 }
 
+void InputModeControls::setKeyChanger(ModeSetter setter)
+{
+    mSetSceneKeys = std::move(setter);
+}
+
 void InputModeControls::setSceneMouse(bool sceneOwnsMouse)
 {
     if (sceneOwnsMouse == mSceneMouse)
@@ -24,9 +29,25 @@ void InputModeControls::setSceneMouse(bool sceneOwnsMouse)
     emit sceneMouseChanged();
 }
 
+void InputModeControls::setSceneKeys(bool sceneOwnsKeys)
+{
+    if (sceneOwnsKeys == mSceneKeys)
+        return;
+
+    mSceneKeys = sceneOwnsKeys;
+    if (mSetSceneKeys)
+        mSetSceneKeys(sceneOwnsKeys);
+    emit sceneKeysChanged();
+}
+
 void InputModeControls::toggleSceneMouse()
 {
     setSceneMouse(!mSceneMouse);
+}
+
+void InputModeControls::toggleSceneKeys()
+{
+    setSceneKeys(!mSceneKeys);
 }
 
 void InputModeControls::registerScenePick()
@@ -56,4 +77,14 @@ void InputModeControls::setCameraPitch(double degrees)
         return;
     mCameraPitch = whole;
     emit cameraPitchChanged();
+}
+
+void InputModeControls::addCameraTravel(double units)
+{
+    mTravelUnits += units;
+    const auto whole = int(mTravelUnits);
+    if (whole == mCameraTravel)
+        return;
+    mCameraTravel = whole;
+    emit cameraTravelChanged();
 }

@@ -126,6 +126,90 @@ private slots:
         modes.setSceneMouse(false);
         QVERIFY(!modes.pointerHidden());
     }
+
+    void cameraTravelIsReportedInWholeUnits() const
+    {
+        // The WASD acceptance is "the camera glides", so the hud readout is the
+        // distance travelled rather than a count of key events - and it has to
+        // accumulate fractions without emitting a signal per frame.
+        InputModeControls modes;
+        QSignalSpy changed(&modes, &InputModeControls::cameraTravelChanged);
+        modes.addCameraTravel(0.4);
+        QCOMPARE(modes.cameraTravel(), 0);
+        QCOMPARE(changed.count(), 0);
+
+        modes.addCameraTravel(0.8); // 1.2 units total
+        QCOMPARE(modes.cameraTravel(), 1);
+        modes.addCameraTravel(0.4); // 1.6, still 1 whole unit
+        QCOMPARE(modes.cameraTravel(), 1);
+        modes.addCameraTravel(0.5); // 2.1
+        QCOMPARE(modes.cameraTravel(), 2);
+        QCOMPARE(changed.count(), 2);
+    }
+
+    void theOverlayOwnsTheKeysByDefault() const
+    {
+        const InputModeControls modes;
+        QVERIFY(!modes.sceneKeys());
+    }
+
+    void keyOwnershipGoesThroughItsOwnChanger() const
+    {
+        InputModeControls modes;
+        QList<bool> applied;
+        modes.setKeyChanger([&applied](bool sceneOwns) { applied.append(sceneOwns); });
+
+        modes.setSceneKeys(true);
+        const QList expected{true}; // CTAD: the element type is the one being applied
+        QCOMPARE(applied, expected);
+        modes.setSceneKeys(true);
+        QCOMPARE(applied.size(), 1); // no repeat write for the same value
+
+        modes.toggleSceneKeys();
+        QVERIFY(!modes.sceneKeys());
+        const QList turnedOff{true, false};
+        QCOMPARE(applied, turnedOff);
+    }
+
+    void keyOwnershipSignalFiresOnBothEdgesOnly() const
+    {
+        // The camera's held keys and glide are dropped from this signal, not from
+        // a per-frame mode check: a scene -> overlay -> scene round trip can
+        // complete between two frames, and only the edge sees it. So the signal's
+        // edge-only contract is part of the fix, not just nice QML plumbing.
+        InputModeControls modes;
+        QSignalSpy changed(&modes, &InputModeControls::sceneKeysChanged);
+        QVERIFY(changed.isValid());
+
+        modes.setSceneKeys(true);
+        QCOMPARE(changed.count(), 1);
+        modes.setSceneKeys(true); // no repeat for a write of the same value
+        QCOMPARE(changed.count(), 1);
+        modes.setSceneKeys(false);
+        QCOMPARE(changed.count(), 2);
+    }
+
+    void theTwoDevicesSwitchIndependently() const
+    {
+        // The component's switches are per device, and the demo's modes have to
+        // stay as separate: keys to the scene with the mouse on the overlay is a
+        // real combination (type nothing, drive the camera, still click panels).
+        InputModeControls modes;
+        QList<bool> mouse;
+        QList<bool> keys;
+        modes.setMouseChanger([&mouse](bool sceneOwns) { mouse.append(sceneOwns); });
+        modes.setKeyChanger([&keys](bool sceneOwns) { keys.append(sceneOwns); });
+
+        modes.setSceneKeys(true);
+        QCOMPARE(mouse.size(), 0);
+        QCOMPARE(keys.size(), 1);
+        QVERIFY(modes.sceneKeys());
+        QVERIFY(!modes.sceneMouse());
+
+        modes.setSceneMouse(true);
+        QCOMPARE(mouse.size(), 1);
+        QCOMPARE(keys.size(), 1);
+    }
 };
 
 QTEST_APPLESS_MAIN(TestInputModeControls)

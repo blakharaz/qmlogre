@@ -21,9 +21,10 @@ support the major renderer/platform combinations, so its support matrix (in step
 which portability steps are required rather than optional — it depends on 6, 7, 8 at minimum,
 on 9 and 10 for its "supported" tier, and on parts of 11/12 for its experimental tier.
 Step 16 is the input-ownership track: per-device routing of the mouse and the keyboard between
-the overlay and the scene. The component half (#60 ownership switches, #61 keyboard forwarding)
-and the demo's mouse half (#62 scene mouse) are done; only the demo's keyboard half (#63 scene
-keyboard) is open.
+the overlay and the scene. All four issues are implemented — #60 ownership switches, #61 keyboard
+forwarding, #62 demo scene mouse, #63 demo scene keyboard. The user's visual pass landed two
+corrections — the hud counts picks instead of every click into the scene, and WASD is a velocity with
+friction instead of a fixed step per key event — so the scene-motion feel needs one more look.
 Step 17 is the distribution track (planning note): consumers get the component from the
 standard C++ package managers (vcpkg, Conan, FetchContent) instead of a hand-built prefix.
 
@@ -1241,7 +1242,7 @@ X11-only and must not be carried over.
 Not accepted as port evidence: a Wine-only run, a compile-only build, or a blind backend written
 without the target OS.
 
-### 16. Input ownership: routing the mouse and keyboard (component + demo mouse done, demo keyboard open)
+### 16. Input ownership: routing the mouse and keyboard (landed; motion model reworked after the user's visual pass — needs a second look)
 
 Goal: decide **per input device** whether the QML overlay consumes it or the scene does. The
 asks: mouse control for the Ogre scene while the overlay stays visible (drags/clicks land in
@@ -1261,7 +1262,11 @@ Facts (read from the installed Bites 14.5.2 and the bridge sources):
   `textInput` event is produced: Ctrl/Shift combos are invisible to listeners, and QML text
   fields can only ever see unshifted text unless Bites is patched (one-line upstream fix).
 - Auto-repeat matches SDL: repeat KEYUPs are suppressed and `key.repeat` is set, so WASD via
-  keyPress + autorepeat works without tracking releases.
+  keyPress + autorepeat works without tracking releases. **Corrected while adding friction:** that
+  shortcut only works for an event-per-step model. A velocity model has to know when the key came
+  up, and `keyReleased()` is delivered for the physical release (measured: `held` 1→0 in
+  `CameraMoveInput` right at the release, glide stopping ~0.9 s later), while the suppressed
+  repeat KEYUPs are harmless to a "is this sym in the held set" bookkeeping.
 - Every event dispatches through `_fireInputEvent(converted, winId)` and the InputManager only
   fires listeners registered for *that* window — that is why forwarding to the offscreen
   `QQuickWindow` cannot loop back into scene listeners (proven empirically with mouse events
@@ -1346,20 +1351,17 @@ Demo design:
 
 - [x] `InputModeControls` bridge (same pattern as `LoopControls`): `sceneMouse` / `sceneKeys`
       QML properties plus changer callbacks wired to the component switches — one source of
-      truth for the HUD buttons, the CLI flags and the shortcuts. `sceneMouse` is implemented;
-      the bridge words it as "the *scene* owns the mouse" and the changer writes the component's
+      truth for the HUD buttons, the CLI flags and the shortcuts. Both devices are wired; the
+      bridge words them as "the *scene* owns the device" and each changer writes the component's
       inverse switch, so the HUD can never drift from what the component runs. `sceneClicks`
       publishes the picking counter. Unit-tested headless (`tests/test_input_mode_controls.cpp`
       compiles `InputModeControls.cpp` straight in — the first suite for a demo *class* rather
       than a header-only seam).
-- [x] `--scene-mouse` (+ `OGREQML_SCENE_MOUSE`), and an always-available scene-side shortcut
-      (F2, compared against both key encodings — `keySymMatches()` in `SceneInputRules.h`,
-      renamed from `ScenePickRules.h` once it also held the look and shot rules). No mode
-      combination can dead-end: the shortcut lives in a scene listener, and scene listeners
-      always receive keys. `--scene-keys` + F3 come with the keyboard half.
-- [x] The shortcuts the demo listens for are **shown in the overlay** (the info panel's
-      shortcut line, always visible, plus what the pointer does in the current mode). A mode
-      the overlay cannot leave on its own has to say so on screen, not in a README.
+- [x] `--scene-mouse` / `--scene-keys` (+ `OGREQML_SCENE_MOUSE` / `OGREQML_SCENE_KEYS`), and
+      always-available scene-side shortcuts (F2 / F3, compared against both key encodings —
+      `keySymMatches()` in `SceneInputRules.h`, renamed from `ScenePickRules.h` once it also held
+      the look, shot and motion rules). No mode combination can dead-end: the shortcuts live in one
+      scene listener, and scene listeners always receive keys.
 - [x] Picking: `SceneClickInput` — while the **overlay** owns the pointer, a press/release
       pair inside the viewport becomes a viewport ray query; a hit on the head toggles its
       wireframe through `SceneControls` (so the QML checkbox follows), a miss does nothing,
@@ -1384,19 +1386,31 @@ Demo design:
       instead of pretending the hosts match. `apply()` logs what the host ended up in
       (`Pointer hidden on the Qt window` / `Pointer relative, hidden on the SDL window`), read
       back from `cursor().shape()` / `SDL_GetRelativeMouseMode()` rather than echoed.
-- [x] The info panel shows who owns the pointer, what the pointer does in that mode, the
-      counters (picks in overlay mode, shots and marks in the air in scene mode), the camera
-      pitch, and the shortcut line.
-- [ ] Keyboard demo: a WASD camera dolly/strafe listener gated on `sceneKeys`, `resetView()`
-      also restoring the camera pose, and a TextField in the controls panel that receives typed
-      text while the keys belong to the UI.
+- [x] Keyboard demo: `CameraMoveInput` drives a **velocity** on the camera node from the WASD keys
+      that are currently held (local axes, so the light that hangs under the node follows), gated on
+      `sceneKeys` — the listener is registered either way because Bites keys every listener. Keys
+      set the state, `frameRendered()` integrates it: hold ramps to cruise and keeps moving, release
+      decays exponentially to a real stop. The physics is pure and lives with the other demo rules in
+      `SceneInputRules.h` (`stepVelocity()` / `frameDisplacement()` / `cameraMotionForSym()`, both
+      key encodings) — nothing about camera motion enters the component. `resetPose()` also drops the
+      glide, so a reset is not followed by a drift, and `SceneControls::setResetHandler()` restores
+      head **and** both halves of the camera pose (orientation from mouse-look, position from WASD)
+      with one button while the bridge stays pose-only. A `TextField` (`objectName: "uiKeysField"`)
+      in the controls panel takes typed text while the keys belong to the UI.
+- [x] The shortcuts the demo listens for are **shown in the overlay** (F2 and F3, always visible):
+      a mode the overlay cannot leave on its own has to say so on screen, not in a README.
+- [x] The info panel shows the ownership of both devices, what the pointer does in that mode, the
+      counters (picks, shots and marks in the air, WASD camera travel in whole units), the camera
+      pitch, and both F2/F3 shortcuts; the controls panel has "Scene owns mouse", "Scene owns keys
+      (WASD)" and the input field. The travel readout is also the friction instrument: it freezes
+      when the glide ends.
 
-Found while building the mouse half, worth keeping in mind for the keyboard half: **a QML control
-cannot leave a mode that stops the overlay from taking that device.** The checkbox can hand the
-mouse to the scene, but once it has, no click reaches it any more — so it renders disabled in that
-mode and the scene-side F2 is the only way back. Same applies to keys: the TextField that would
-turn key ownership off would be unable to receive the click that toggles it, so F3 is the only
-return path there too.
+Found while building the mouse half: **a QML control cannot leave a mode that stops the overlay
+from taking the device it needs.** The mouse checkbox hands the mouse to the scene, and once it
+has, no click reaches it any more — so it renders disabled in that mode and the scene-side F2 is
+the only way back. Keys are not symmetric: the keys checkbox keeps working in both modes (the
+mouse is untouched), but the *TextField* is the control that cannot help itself — while the keys
+belong to the scene it receives clicks and no keystrokes, so F3 is still the practical switch.
 
 Mouse semantics, re-specified after the user's first visual pass. This **supersedes** what the
 paragraphs above describe (a scene-mode click picking the head, and drag-to-orbit from §4):
@@ -1515,6 +1529,78 @@ identical to the previous commit on this branch; and the smoke matrix is
 `--renderer='3+'`, `--renderer=vulkan`, `--windowing=sdl`, and both of the last two with
 `--scene-mouse` — all exit 124 with exactly one `Overlay path:` line and no
 `failed to initialize the QML overlay`, with the pointer readback lines above present.
+Measured end-to-end for the keyboard (Qt host, temporary probe since removed: real `QKeyEvent`s
+sent to the native window, so they walk Bites' application-wide filter like a physical press, and
+`itemByName("uiKeysField")->property("text")` read back from the live QML scene):
+
+- keys to the scene (`uiKeysEnabled()` 0): one 'w' press moves the camera (`moveCount()` +1 — the
+  per-event model of that first cut, replaced by the velocity model below) and
+  the field stays `''` — and the field can hold active focus in that mode yet still receive
+  nothing, which is the component's key gate, not a focus problem;
+- keys to the UI (`uiKeysEnabled()` 1) with the field focused: 'w' leaves the camera still
+  (`moves +0`, same per-event counter) and the field goes `''` → `'w'`. This is also the first
+  end-to-end typing
+  measurement for #61 — the converted event with synthesized lowercase text really lands in a QML
+  `TextField` on the readback path;
+- F3 through the host's own key path: `sceneKeys` 0→1 and `uiKeysEnabled()` 1→0, with the demo
+  logging "Keyboard belongs to the scene";
+- startup on both hosts: `--scene-keys --scene-mouse` (Qt) and `OGREQML_SCENE_KEYS=1
+  OGREQML_SCENE_MOUSE=1` (`--windowing=sdl`) both report `sceneKeys=1 sceneMouse=1
+  uiKeys=0 uiMouse=0`; key *delivery* on the SDL host is not instrumented (it would need
+  `SDL_PushEvent`, not `sendEvent`) — that host is covered by the smoke runs and the user's look.
+
+After removing that probe: `ctest` 8/8, `clang-format` clean, `qmllint` unchanged (12
+`unqualified` context-property warnings, 10 of them pre-existing), and all four smoke
+configurations pass — `--renderer='3+'`, `--renderer=vulkan`, `--renderer='3+' --windowing=sdl`
+and `--renderer=vulkan --direct --scene-keys` each exit 124 with one `Overlay path:` line and no
+overlay error.
+
+The first keyboard cut moved the camera a fixed 4 units **per key event** and published a
+`cameraMoves` event counter to the hud. Both were corrected after the user's visual pass: a tap read
+as a jump, and the counter said "a key arrived" rather than "the camera moved". Keys now set a
+velocity and every frame integrates it, and the hud shows whole scene units travelled. `moveCount()`
+is gone, `registerCameraMove()` became `addCameraTravel(double)`, and `cameraMoves` became
+`cameraTravel`.
+
+Measured with a temporary probe on the Qt host (one real `QKeyEvent` press at t=0, one release
+later, camera-node distance from home sampled every 100 ms from the running render loop):
+
+- **constants before tuning** (cruise 60 u/s, stop τ 0.25 s): hold → +6.0 units per 100 ms once at
+  cruise, release at t=1000 ms → deltas +4.71, +3.28, +2.13, +1.47, +0.95, +0.65, +0.43, … frozen at
+  71.15 by t=1900. Shape right, coast 14.4 units — too far in a scene the camera starts 100 units
+  from;
+- **tuned** to cruise 45 u/s and stop τ 0.2 s: hold → +4.5 units per 100 ms after a ~150 ms ramp
+  (0 → 2.78 → 6.74 → 11.09 → 15.54 → …), release at t=1000 ms → +3.34, +2.11, +1.23, +0.76, +0.47,
+  +0.25, +0.20, +0.11, +0.05, then **exactly frozen** at 50.42 from t=1900 on — a 0.9 s glide, 8.5
+  units of coast;
+- **one tap** (press, release ~100 ms later): 9.52 units total, then frozen — a nudge that visibly
+  dies out rather than a step or a slide;
+- `held` (movement keys recorded by the listener) went 1→0 at the release in both runs, so Bites'
+  Qt bridge does deliver the physical KEYRELEASE that the friction needs. Switching the keys back to
+  the UI mid-glide clears the held set and the velocity, so a key still under the user's finger
+  cannot keep driving a camera the overlay has taken.
+
+The pure half of that model is unit-tested headless instead (`heldKeysCombineButDoNotSpeedUp`,
+`holdingAKeyKeepsTheCameraMoving`, `releasingTheKeyStopsSmoothly`, `aSingleTapCoversABoundedNudge`,
+`stepAndDisplacementRespectTheFrameClamp`, `displacementScalesWithVelocityAndFrameTime`), and one
+test bug was found by the run itself: a "frame time" of 0.5 s is above `kMaxFrameSeconds`, so the
+clamp (correctly) capped it — the test was asking for a frame that cannot happen.
+
+Probe removed; `ctest` 8/8, `clang-format` clean, `qmllint` unchanged (12 `unqualified`
+context-property warnings, 10 of them pre-existing), and all four smoke configurations pass —
+`--renderer='3+'`, `--renderer=vulkan`, `--renderer='3+' --windowing=sdl` and
+`--renderer=vulkan --direct --scene-keys` each exit 124 with one `Overlay path:` line and no
+overlay error.
+
+After the keyboard branch was rebased onto the reworked mouse branch (probe removed): both
+devices were exercised together on the Qt host at once — F3 flips `sceneKeys` 1 / `uiKeysEnabled` 0
+and the info panel's `shortcutLine` reads `F2 switches the mouse, F3 the keys`; a 100 ms 'w' tap
+takes `cameraTravel` 0 → 2 → 6 → 8 u (camera z 100 → 91.76, frozen at 2.2 s) while the `keysLine`
+text follows each whole unit; with the keys still on the scene, F2 hides the pointer, a +50/−20 px
+step reads exactly pitch 5.00°, and a click gives `shots=1`, `liveParticles=40` 300 ms later;
+`Reset View` then puts pitch back to 0.00° **and** camera z back to 100.00 — one button restores
+both listeners' contributions. `ScenePickRules.h`/`test_scene_pick_rules.cpp` no longer exist: the
+velocity rules and their six tests live in `SceneInputRules.h`/`test_scene_input_rules.cpp`.
 
 ### 16b. Review round on the mouse branch (PR #81) — three findings, each measured
 
@@ -1583,6 +1669,73 @@ from 12 to 19 cases), and the two that need a scene were measured with temporary
   (cone bounds, sequence determinism, the near-vertical reference-axis fallback); only the basis
   transform stays in `SceneFireInput.cpp`.
 
+### 16c. Review round on the keys branch (PR #82) — all three findings confirmed
+
+The camera movement's state (held keys + velocity) moved into one headless unit,
+`CameraMovementState` in `SceneInputRules.h`: the listener now turns key events into
+calls on it and translates the node by what `advance()` returns. That made both state
+cleanups testable — red first: the new cases did not compile until the class existed
+(`'CameraMovementState' was not declared`), then the suite went green (30 rules cases,
+15 mode cases, 9/9 suites). The F3 fix was already in the rebased call site: the same
+`isShortcutPress` rule the mouse branch added now covers F3 in both encodings, and the
+shortcut test pins `repeat == 1` and `repeat == 2` for it.
+
+- **Ownership handed back between two frames left the old glide alive.** The per-frame
+  guard in `frameRendered` only sees the mode when a frame runs, so scene → overlay →
+  scene inside one frame gap resumed the velocity at cruise. Measured with a temporary
+  in-app probe (removed afterwards), driving W through the real listener and reading
+  the hud's travel counter, which only grows when the camera actually moved:
+  - before the fix: travel **17 → 42** in the 500 ms after the edge-off-on (≈45 units/s
+    at cruise, exactly the stale glide resuming);
+  - after: **21 → 21** over the same window (standing still), and a fresh W press moved
+    it again (**21 → 49** over the next 400 ms) — the clear is not a broken WASD.
+  The fix is an edge hook: `InputModeControls::sceneKeysChanged` →
+  `CameraMoveInput::stopMovement()`, with the frame guard kept as a safeguard. The
+  signal's edge-only contract is pinned by a QSignalSpy case (one emission on each real
+  change, none for a write of the same value).
+- **A deactivated window never delivers the release of a held key**, and neither Bites
+  host forwards focus to input listeners (the Qt bridge's filter only handles input and
+  resize; the SDL loop drops every window event that is not a resize —
+  `OgreApplicationContextSDL.cpp:159-160`). A Qt-window event filter now calls the same
+  `stopMovement()`. Measured by sending the event Qt itself posts on an activation
+  change (`QEvent::ActivationChange`, with `QWindow::isActive() == false` — the window's
+  real state here) while W was held and never released:
+  - before the fix: travel **138 → 160** in the 500 ms after the event (stale W driving);
+  - after: **105 → 105** (frozen), then a fresh W press moved it again (**105 → 124**).
+  This box's window manager never activates a window at all: a second top-level window
+  showed up `visible=1` but both it and the demo window stayed `active=0` even after
+  `requestActivate()`, so a real alt-tab could not be produced here — that last step is
+  on the visual checklist. The SDL host has no focus hook to attach to; its movement is
+  cleared at the ownership edge only, which is documented in `main.cpp` rather than
+  papered over with a second event pump.
+- F3 autorepeat (the third finding) is fixed by the rebase: `isShortcutPress` is used at
+  both toggle call sites now, so holding F3 does not flip the owner once per repeat.
+
+### 16d. Final review round on the keys branch (PR #82)
+
+- Bites forwards autorepeat for a held movement key with `evt.repeat` set; after
+  the state was stopped (ownership edge or focus loss), one repeated press put W
+  back into the held set and the camera moved again without a fresh keydown.
+  `CameraMovementState::press(sym, repeat)` now ignores repeats, while the
+  listener still consumes the event as the scene's. Test-first: the new case did
+  not compile until the signature existed (31 rules cases now), then passed.
+- A top-level `QWindow` gets `QEvent::FocusOut` when keyboard focus leaves it
+  (`QWindow::focusOutEvent` in the Qt docs); `ActivationChange` is the event for
+  the window's active state, and there is no documented `ActivationChange` for a
+  top-level window on an app switch. The native-window filter now handles both,
+  with the `isActive()` guard: a FocusOut while focus merely moves inside the
+  window keeps the camera moving. Measured with a temporary in-app probe (removed)
+  in a 3+ run with W held: hiding the window made Qt deliver its own FocusOut
+  with `isActive() == false`, travel went 20 -> 26 (the expected ~8.5-unit coast
+  after a stop) and then froze at 26; a repeated W press left it at 26; a fresh
+  press moved it to 45 over the next 500 ms. Earlier in the same run a synthetic
+  FocusOut sent while `isActive() == true` was correctly ignored.
+
+Decisions: both switches default to "the overlay takes it" — today's mouse behaviour
+unchanged, and keys merely become visible to QML (nothing is taken away from scene listeners). Per-panel
+click-through (some panels interactive, the rest click-through) is **not** part of this step;
+the boolean is per device.
+
 ### 16e. Slower look and the middle-button reset (user pass, #81)
 
 - `kLookDegPerPointerPx` is 0.10, not 0.25: a 100 px sweep is a 10° turn, not 25°, so the head
@@ -1604,13 +1757,6 @@ from 12 to 19 cases), and the two that need a scene were measured with temporary
   (-4.00° yaw), and a left press was **not** consumed by the look listener. The other encoding
   was measured separately with the button value Bites' Qt bridge actually delivers (4): consumed
   = 1, yaw/pitch back to 0.00°, head rotation 0.
-
-Decisions: both switches default to "the overlay takes it" — today's mouse behaviour unchanged,
-
-
-and keys merely become visible to QML (nothing is taken away from scene listeners). Per-panel
-click-through (some panels interactive, the rest click-through) is **not** part of this step;
-the boolean is per device.
 
 ### 17. Distribution via C++ package managers (planning note; not started)
 

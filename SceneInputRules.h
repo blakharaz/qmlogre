@@ -1,13 +1,18 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+
+#include <QList>
 #include <QPointF>
 #include <Qt>
 
-/// The pure rules behind the demo's scene-mouse mode (issue #62), free of Ogre
-/// types so they can be unit tested headless: who acts on a pointer event, how
-/// pointer motion becomes a camera turn and a look reference, and how a burst
-/// spreads. The listeners apply them; the ray query and the billboard pool need a
-/// scene and are verified by running the demo.
+/// The pure rules behind the demo's scene-input modes (issues #62 and #63), free
+/// of Ogre types so they can be unit tested headless: who acts on a pointer
+/// event, how pointer motion becomes a camera turn and a look reference, how a
+/// burst spreads, and how held keys become a camera velocity. The listeners apply
+/// them; the ray query that follows a click and the node transform that follows a
+/// velocity need a scene and are verified by running the demo.
 
 /// How far a press/release pair may travel and still count as a click. An
 /// orbit drag starts with the same left-button pair, so travel distance is the
@@ -259,3 +264,227 @@ constexpr bool isShortcutPress(int sym, Qt::Key qtKey, int sdlKey, unsigned char
 {
     return repeat == 0 && keySymMatches(sym, qtKey, sdlKey);
 }
+
+/// Camera movement one key asks for: +forward is dolly along the camera's view
+/// axis, +strafe its right axis. Zero in both means "this key does not move".
+struct CameraMotion
+{
+    double forward = 0.0;
+    double strafe = 0.0;
+
+    friend bool operator==(const CameraMotion&, const CameraMotion&) = default;
+};
+
+/// Camera speed once a movement key has been held long enough, in scene units
+/// per second. The camera starts 100 units out, so a bit over two seconds at
+/// cruise crosses the frame.
+constexpr double kCruiseUnitsPerSecond = 45.0;
+
+/// How fast the camera reaches cruise while a key is held, as a time constant in
+/// seconds: ~0.08 s gets it to 90% in about five frames, which reads as a snappy
+/// start without being a jump.
+constexpr double kStartSeconds = 0.08;
+
+/// How fast the glide dies after the key comes up, as a time constant in seconds.
+/// 0.2 s leaves the camera crawling for the last half second and stopped after
+/// roughly 0.9 s, and the coast after a release at cruise is cruise * 0.2 = 9
+/// units - short enough to read as "stopped", long enough not to look cut off.
+constexpr double kStopSeconds = 0.2;
+
+/// Below this speed the glide is snapped to zero. Exponential decay only
+/// approaches rest, so without a floor the camera would keep drifting by less
+/// than a hair forever and the travel counter would never settle.
+constexpr double kStopEpsilonUnitsPerSecond = 0.5;
+
+/// Upper bound on the frame time a single integration may use: a key held across
+/// a stall, a debugger pause or an unfocused window must not launch the camera.
+constexpr double kMaxFrameSeconds = 0.1;
+
+/// Motion and velocity share one shape: a forward/strafe pair in the camera's
+/// local axes. A motion is a direction request (components in -1..1), a velocity
+/// is that same pair measured in scene units per second. The `CameraMotion`
+/// equality operator above covers both.
+using CameraVelocity = CameraMotion;
+
+/// Magnitude of a motion or velocity.
+inline double speed(const CameraMotion& motion)
+{
+    return std::sqrt(motion.forward * motion.forward + motion.strafe * motion.strafe);
+}
+
+/// Sum of two motions - what a pair of held keys asks for.
+constexpr CameraMotion combineMotion(CameraMotion a, CameraMotion b)
+{
+    return {a.forward + b.forward, a.strafe + b.strafe};
+}
+
+/// Scale a motion to unit length so a diagonal is not faster than a straight
+/// line. The zero motion stays zero (there is nothing to normalize).
+inline CameraMotion normalizedMotion(const CameraMotion& motion)
+{
+    const double length = speed(motion);
+    if (length == 0.0)
+        return {};
+    return {motion.forward / length, motion.strafe / length};
+}
+
+/// The velocity a set of held keys drives toward: cruise speed along the combined
+/// direction, which is why two keys steer instead of doubling the speed.
+inline CameraVelocity cruiseVelocityFor(const CameraMotion& motion)
+{
+    const CameraMotion unit = normalizedMotion(motion);
+    return {unit.forward * kCruiseUnitsPerSecond, unit.strafe * kCruiseUnitsPerSecond};
+}
+
+/// A frame's elapsed time, bounded by kMaxFrameSeconds and never negative.
+constexpr double clampedFrameSeconds(double seconds)
+{
+    if (seconds < 0.0)
+        return 0.0;
+    return seconds > kMaxFrameSeconds ? kMaxFrameSeconds : seconds;
+}
+
+/// One physics step. `motion` is what the keys held at this instant ask for
+/// (empty when none are down):
+///
+///   held    - the velocity is pulled toward cruise along that direction, so the
+///             camera keeps moving for as long as the key stays down;
+///   released- - exponential decay, so the glide eases out instead of cutting.
+///
+/// Exponential rather than a fixed acceleration: it is frame-rate independent
+/// (two half-length steps give exactly one full step) and needs no "is the key
+/// still down this frame" bookkeeping here - the caller supplies the state.
+inline CameraVelocity stepVelocity(const CameraVelocity& current, const CameraMotion& motion, double seconds)
+{
+    const double time = clampedFrameSeconds(seconds);
+    const CameraMotion wanted = normalizedMotion(motion);
+    if (wanted == CameraMotion{})
+    {
+        const double decay = std::exp(-time / kStopSeconds);
+        const CameraVelocity gliding{current.forward * decay, current.strafe * decay};
+        return speed(gliding) < kStopEpsilonUnitsPerSecond ? CameraVelocity{} : gliding;
+    }
+
+    const CameraVelocity cruise = cruiseVelocityFor(wanted);
+    const double approach = 1.0 - std::exp(-time / kStartSeconds);
+    return {current.forward + (cruise.forward - current.forward) * approach,
+            current.strafe + (cruise.strafe - current.strafe) * approach};
+}
+
+/// How far one frame moves the camera at its current velocity.
+inline CameraMotion frameDisplacement(const CameraVelocity& velocity, double seconds)
+{
+    const double time = clampedFrameSeconds(seconds);
+    return {velocity.forward * time, velocity.strafe * time};
+}
+
+/// WASD to camera motion, accepting both key encodings: the Qt bridge lowercases
+/// every key (so 'w' arrives as 119) and Bites' SDL host uses the same ASCII
+/// value for printable keys, while Qt's own uppercase codes are accepted as well
+/// in case a host stops folding the case.
+constexpr CameraMotion cameraMotionForSym(int sym)
+{
+    if (sym == 'w' || sym == int(Qt::Key_W))
+        return {1.0, 0.0};
+    if (sym == 's' || sym == int(Qt::Key_S))
+        return {-1.0, 0.0};
+    if (sym == 'a' || sym == int(Qt::Key_A))
+        return {0.0, -1.0};
+    if (sym == 'd' || sym == int(Qt::Key_D))
+        return {0.0, 1.0};
+    return {};
+}
+
+/// Everything the WASD camera carries from one frame to the next: which movement
+/// keys are down and the velocity they have built up. The listener turns events
+/// into calls here and moves the node by what `advance` returns; the state itself
+/// is this far from Ogre so it can be tested headless.
+///
+/// One class for both halves because the scene has to be able to give all of it
+/// up in a single step (`stop`). Two paths end with a key the user is holding and
+/// no release on the way: the keyboard goes back to the overlay, and the window
+/// loses focus (Qt does not synthesize a release, and neither does Bites' bridge).
+/// Left alone, either one keeps driving a camera the scene no longer steers -
+/// including when the whole hand-back happens between two frames, where a
+/// per-frame mode check never sees it.
+class CameraMovementState
+{
+public:
+    /// Records a keydown. False when the key does not move the camera ('x' while
+    /// the scene owns the keyboard is still just a key) or when it was already
+    /// down - Bites repeats presses for a held key, and a repeat is not a second
+    /// key.
+    bool press(int sym, unsigned char repeat = 0)
+    {
+        if (cameraMotionForSym(sym) == CameraMotion{})
+            return false;
+        // A repeated press is not a new keydown. Bites forwards every repeat of
+        // a held movement key (evt.repeat), so answering one after the state was
+        // stopped would re-arm a key the user never pressed again.
+        if (repeat != 0)
+            return false;
+        if (std::ranges::find(mHeld, sym) != mHeld.end())
+            return false;
+        mHeld.append(sym);
+        return true;
+    }
+
+    /// Forgets a keydown. False if it was not down: releases also arrive for keys
+    /// pressed while the overlay owned the keyboard, and those are no-ops.
+    bool release(int sym)
+    {
+        const auto it = std::ranges::find(mHeld, sym);
+        if (it == mHeld.end())
+            return false;
+        mHeld.erase(it);
+        return true;
+    }
+
+    /// Gives the whole state up: no keys down, no glide left. Position is not
+    /// touched here - that is what the demo's reset button is for.
+    void stop()
+    {
+        mHeld.clear();
+        mVelocity = {};
+    }
+
+    /// One frame: the velocity follows what the keys ask for (see stepVelocity)
+    /// and the answer is the displacement to move the camera by, in scene units.
+    CameraMotion advance(double seconds)
+    {
+        mVelocity = stepVelocity(mVelocity, motion(), seconds);
+        return frameDisplacement(mVelocity, seconds);
+    }
+
+    /// What the keys down right now ask for together: opposing keys cancel, and
+    /// `stepVelocity` normalizes the result, so a diagonal does not go faster.
+    CameraMotion motion() const
+    {
+        CameraMotion combined;
+        for (const int sym : mHeld)
+            combined = combineMotion(combined, cameraMotionForSym(sym));
+        return combined;
+    }
+
+    CameraVelocity velocity() const
+    {
+        return mVelocity;
+    }
+
+    /// Standing still: nothing down and no glide left.
+    bool idle() const
+    {
+        return mHeld.isEmpty() && mVelocity == CameraVelocity{};
+    }
+
+    /// The keys down, in the order they went down - the hud and the probes read
+    /// this to tell "no key was held" apart from "the keys were forgotten".
+    const QList<int>& pressed() const
+    {
+        return mHeld;
+    }
+
+private:
+    QList<int> mHeld;
+    CameraVelocity mVelocity;
+};

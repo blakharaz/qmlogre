@@ -19,6 +19,9 @@ class InputModeControls : public QObject
     /// True while the Ogre scene owns the mouse: the overlay keeps drawing but
     /// takes no clicks anywhere on the window.
     Q_PROPERTY(bool sceneMouse READ sceneMouse WRITE setSceneMouse NOTIFY sceneMouseChanged)
+    /// True while the Ogre scene owns the keyboard: QML never sees a key press,
+    /// so WASD can drive the camera while no input field can be typed in.
+    Q_PROPERTY(bool sceneKeys READ sceneKeys WRITE setSceneKeys NOTIFY sceneKeysChanged)
     /// Clicks that struck the head (the picking demo's counter). A click into
     /// empty space is deliberately not counted: nothing acted, so the panel
     /// should not move.
@@ -33,18 +36,28 @@ class InputModeControls : public QObject
     Q_PROPERTY(bool pointerHidden READ pointerHidden NOTIFY sceneMouseChanged)
     /// Camera pitch from mouse-look (the look demo's readout).
     Q_PROPERTY(int cameraPitch READ cameraPitch NOTIFY cameraPitchChanged)
+    /// Distance the camera has travelled under WASD control, in whole scene
+    /// units (the movement demo's readout - a frozen number means the glide
+    /// stopped, which is how the friction is checked without judging the render).
+    Q_PROPERTY(int cameraTravel READ cameraTravel NOTIFY cameraTravelChanged)
 
 public:
-    using ModeSetter = std::function<void(bool sceneOwnsMouse)>;
+    /// One mode write: true = the scene owns the device this setter was installed for.
+    using ModeSetter = std::function<void(bool sceneOwnsDevice)>;
 
     explicit InputModeControls(QObject* parent = nullptr);
 
-    /// The app installs this: it wires the mode to the component's switch.
+    /// The app installs these: they wire the modes to the component's switches.
     void setMouseChanger(ModeSetter setter);
+    void setKeyChanger(ModeSetter setter);
 
     bool sceneMouse() const
     {
         return mSceneMouse;
+    }
+    bool sceneKeys() const
+    {
+        return mSceneKeys;
     }
     int scenePicks() const
     {
@@ -66,11 +79,17 @@ public:
     {
         return mCameraPitch;
     }
+    int cameraTravel() const
+    {
+        return mCameraTravel;
+    }
 
     void setSceneMouse(bool sceneOwnsMouse);
+    void setSceneKeys(bool sceneOwnsKeys);
 
-    /// Shared by the HUD button and the F2 shortcut.
+    /// Shared by the HUD buttons and the F2/F3 shortcuts.
     Q_INVOKABLE void toggleSceneMouse();
+    Q_INVOKABLE void toggleSceneKeys();
 
     /// One click struck the head - the hud counter.
     void registerScenePick();
@@ -83,19 +102,28 @@ public:
 
     /// Camera pitch from mouse-look, in degrees; the hud shows whole degrees.
     void setCameraPitch(double degrees);
+    /// Accumulates camera movement; the property only moves - and only notifies -
+    /// when a whole unit has been covered, so a glide does not emit per frame.
+    void addCameraTravel(double units);
 
 signals:
     void sceneMouseChanged();
+    void sceneKeysChanged();
     void scenePicksChanged();
     void shotsChanged();
     void liveParticlesChanged();
     void cameraPitchChanged();
+    void cameraTravelChanged();
 
 private:
     ModeSetter mSetSceneMouse;
+    ModeSetter mSetSceneKeys;
     bool mSceneMouse = false;
+    bool mSceneKeys = false;
     int mScenePicks = 0;
     int mShots = 0;
     int mLiveParticles = 0;
     int mCameraPitch = 0;
+    double mTravelUnits = 0.0;
+    int mCameraTravel = 0;
 };
