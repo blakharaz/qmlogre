@@ -1856,8 +1856,18 @@ Measured (dev machine, X11 + GL3+ on a real GPU — **not** the CI runner):
   registered` and `ctest -N` lists the 11 Qt-only suites — i.e. a missing virtual display
   never turns into a red test.
 
-Left to CI deliberately: the Xvfb + llvmpipe leg itself (this machine has neither `Xvfb` nor
-`xvfb-run`, and no software DRI to substitute) and the screenshot grab.
+- That registration's *plumbing* was measured here too, without a virtual display: configuring
+  with `-DOGREQML_XVFB_RUN=<shim>` (a three-line stand-in that drops `-a` and execs the rest)
+  registers the case, and `ctest -R '^smoke_overlay_gl$'` then passes it in 1.23 s with the
+  case's own `ENVIRONMENT` in effect — `LIBGL_ALWAYS_SOFTWARE=1` included, so this was software
+  GL as well. `ctest -N` lists it, the `smoke` label shows in the label summary, and
+  re-configuring with an empty `OGREQML_XVFB_RUN` prints the "not registered" line again and
+  the suite count drops back to 12. Only the Xvfb server itself could not be reproduced here.
+
+Corrected, not deleted: this section used to leave "the Xvfb + llvmpipe leg and the screenshot
+grab" as open questions. The second CI run below measured both, so they are closed; what stays
+a limit of this machine is running an Xvfb server and grabbing a frame here, not whether the leg
+works.
 
 **First CI run of this branch (run 49174808647) — measured, and what it changed:**
 
@@ -1887,52 +1897,56 @@ Left to CI deliberately: the Xvfb + llvmpipe leg itself (this machine has neithe
   `LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=x11` on the real X server it prints
   `EGL ok: GL_VERSION=4.6 (Compatibility Profile) Mesa 26.3.1 GL_RENDERER=llvmpipe (LLVM
   23.1.5, 256 bits)` — llvmpipe through EGL on X11 does give a GL 3.3+ context **when DRI3 is
-  available**. Whether Mesa's EGL still reaches swrast when DRI3 is absent is not measured
-  here; the probe step is what measures it on the runner.
+  available**. Whether Mesa's EGL still reaches swrast when DRI3 is absent could not be measured
+  on this box (no Xvfb here) — the probe step measures it on the runner, and the second run
+  below says it does.
 - Also visible there: the Vulkan plugin logs `vkCreateInstance: Found no drivers!` and a
   `RenderingAPIException` warning, i.e. that runner has no Vulkan driver at all. The `--direct`
   zero-copy path therefore stays outside this job — only the readback path is gated.
 
-**Second CI run (49177574811) — the DRI3 warning turned out to be benign, measured:**
+**Second CI run (49177363565) — the leg is green, and it answered the EGL question:**
 
-- The probe answers the external risk: on the runner Xvfb + Mesa 26.2.4 reports
-  `direct rendering: Yes`, `OpenGL renderer string: llvmpipe (LLVM 22.1.2, 256 bits)`, GLX max
-  core/compat profile 4.6, GLES 3.2 — and the probe program prints
-  `EGL ok: GL_VERSION=4.6 (Compatibility Profile) … GL_RENDERER=llvmpipe`. So EGL reaches
-  llvmpipe on Xvfb *without* DRI3; the `MESA-EGL: warning: DRI3 error: Could not get DRI3
-  device` lines at every plugin load are a warning about acceleration, not a failure. The app
-  runs on that stack: its own log line reads `GL_VERSION = 4.6.0.0`.
-- Gate: `smoke_overlay_gl … Passed 1.45 sec`, `100% tests passed out of 1`.
-- Capture run (the 600-frame budget): `Smoke run PASSED : 600 composited frames, 11 overlay
-  frames (budget 600)` — the pump works headless too (11 pumped frames per 600 composited).
-- The screenshot artifact is now measurable rather than eyeballed by the pipeline: the
-  200-frame run's grab was a blank root window (`1280x1024 depth=1 mean=0 stddev=0`,
-  295 bytes — the race CodeRabbit found), the 600-frame run's is a real frame
-  (`depth=8 mean=0.119 stddev=0.134`). The step prints those numbers itself.
-- Also fixed after that review: `--frames` and `OGREQML_FRAMES` share one seam function
-  (`SmokeRules::parseFrameBudget`, test-first), because `OGREQML_FRAMES=abc` used to mean
-  "no budget" — an unbounded run instead of a red one.
-
-**Second CI run (49177363565) — the leg is green, and it measured the open questions:**
-
-- The probe answered the EGL question: Xvfb + Mesa 26.2.4 reports `direct rendering: Yes` and
-  `llvmpipe (LLVM 22.1.2, 256 bits)` (GLX max core/compat 4.6, GLES 3.2), and the probe program
+- Probe: Xvfb + Mesa 26.2.4 reports `direct rendering: Yes` and `OpenGL renderer string:
+  llvmpipe (LLVM 22.1.2, 256 bits)` (GLX max core/compat 4.6, GLES 3.2) and the probe program
   prints `EGL ok: GL_VERSION=4.6 (Compatibility Profile) … GL_RENDERER=llvmpipe`. So with
-  `LIBGL_ALWAYS_SOFTWARE=1` pinning the software driver, EGL reaches swrast on Xvfb even
-  though the server has no DRI3 — which is what lets Ogre's GL3+ (EGL contexts, §12) run there.
+  `LIBGL_ALWAYS_SOFTWARE=1` pinning the software driver, EGL reaches llvmpipe on Xvfb *without*
+  DRI3 — the `MESA-EGL: warning: DRI3 error` lines at every plugin load are about acceleration,
+  not a failure. The app runs on that stack: its own log line reads `GL_VERSION = 4.6.0.0`.
 - Gate: `smoke_overlay_gl … Passed 1.45 sec`, `100% tests passed out of 1`. Under llvmpipe the
-  60-frame budget is still ~58 fps, i.e. software GL is no slower than the dev machine's GPU
-  for this scene.
-- The capture run's log carries `GL_VERSION = 4.6.0.0`, `Overlay path: readback (frame copied
-  through memory)` and `Smoke run PASSED : 200 composited frames, 5 overlay frames (budget
-  200)` — the pump works headless, 5 pumped frames per 200 composited, matching the dev machine.
-- The screenshot artifact proved the race CodeRabbit found: 295 bytes, `1280x1024`, **1-bit**
-  palette = a blank root window, grabbed after the 200-frame budget had already ended. So the
-  capture budget is now 600 frames, and the grab order is `xwd -root -silent | convert` first
-  (that is the pair that produced a file on the runner) with ImageMagick's `import` as fallback
-  (`--no-install-recommends` does not guarantee ImageMagick's X11 coder). The step also logs
-  `identify -format '… mean=%[fx:mean] stddev=%[fx:standard_deviation]'` — measuring whether
-  the frame is blank is automated; judging what it looks like stays a human call (repo rule).
+  60-frame budget is still ~58 fps, i.e. software GL is no slower here than the dev machine's
+  GPU for this scene.
+- Capture run's log: `Overlay path: readback (frame copied through memory)` and
+  `Smoke run PASSED : 200 composited frames, 5 overlay frames (budget 200)` — the pump works
+  headless too, same decoupling as on the dev machine.
+- The frame artifact, however, was blank: 295 bytes, `1280x1024 depth=1 mean=0 stddev=0` = the
+  empty root window, grabbed after the 200-frame budget had already ended. That is the race
+  CodeRabbit found; the capture budget is now 600 frames (≈10.6 s) and the grab order is
+  `xwd -root -silent | convert xwd:-` first, because that pair produced a file on the runner
+  (ImageMagick's `import` is only the fallback — `--no-install-recommends` does not guarantee
+  its X11 coder, and locally it errors on `-window root` and hangs on an unresolvable window).
+
+**Third CI run (49177574811) — the 600-frame budget produced a real frame; the Sonar gate went
+red on one new issue:**
+
+- Capture: `Smoke run PASSED : 600 composited frames, 11 overlay frames (budget 600)` and the
+  artifact measures `1280x1024 depth=8 mean=0.119379 stddev=0.133665` — not a blank window.
+  Blankness is now asserted by the pipeline (`identify -format … mean/stddev`), because judging
+  what a frame looks like is a human call in this repo, and the bot's "please inspect the
+  screenshot" request is answered that way: numbers for the machine, checklist for the human.
+- `smoke` job green; the leg that failed was Sonar: gate condition `new_violations > 0` with
+  exactly one MINOR `cpp:S6177` at `SmokeRules.h:44` ("Reduce verbosity with `using enum`"),
+  i.e. a finding created by the new seam itself. Fixed with `using enum Decision` in `evaluate`
+  and `exitCode`; the next scan reports the issue CLOSED and the gate OK.
+
+**Fourth CI run (49179143591) — everything green, including the capture step's own measurement:**
+
+- `smoke_overlay_gl … Passed 1.46 sec`, `100% tests passed out of 1`; the capture step logs
+  `captured 1280x1024, mean=0.119379 stddev=0.133665` and
+  `Smoke run PASSED : 600 composited frames, 11 overlay frames (budget 600)`.
+- Sonar leg green (gate OK, open PR issues: the S6177 one CLOSED), all four build legs green,
+  `ci-gate` green. The `--direct`/Vulkan path is still not gated anywhere: that runner image has
+  no Vulkan driver (`vkCreateInstance: Found no drivers!`).
+
 
 Corrected package facts (CI_PLAN §3/§4 named `libegl1-mesa`, which does not exist on the
 runner image): Ubuntu 26.04 *resolute* has no `libegl1-mesa` — it was a transitional dummy,
