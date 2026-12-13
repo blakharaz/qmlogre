@@ -1893,6 +1893,26 @@ Left to CI deliberately: the Xvfb + llvmpipe leg itself (this machine has neithe
   `RenderingAPIException` warning, i.e. that runner has no Vulkan driver at all. The `--direct`
   zero-copy path therefore stays outside this job — only the readback path is gated.
 
+**Second CI run (49177574811) — the DRI3 warning turned out to be benign, measured:**
+
+- The probe answers the external risk: on the runner Xvfb + Mesa 26.2.4 reports
+  `direct rendering: Yes`, `OpenGL renderer string: llvmpipe (LLVM 22.1.2, 256 bits)`, GLX max
+  core/compat profile 4.6, GLES 3.2 — and the probe program prints
+  `EGL ok: GL_VERSION=4.6 (Compatibility Profile) … GL_RENDERER=llvmpipe`. So EGL reaches
+  llvmpipe on Xvfb *without* DRI3; the `MESA-EGL: warning: DRI3 error: Could not get DRI3
+  device` lines at every plugin load are a warning about acceleration, not a failure. The app
+  runs on that stack: its own log line reads `GL_VERSION = 4.6.0.0`.
+- Gate: `smoke_overlay_gl … Passed 1.45 sec`, `100% tests passed out of 1`.
+- Capture run (the 600-frame budget): `Smoke run PASSED : 600 composited frames, 11 overlay
+  frames (budget 600)` — the pump works headless too (11 pumped frames per 600 composited).
+- The screenshot artifact is now measurable rather than eyeballed by the pipeline: the
+  200-frame run's grab was a blank root window (`1280x1024 depth=1 mean=0 stddev=0`,
+  295 bytes — the race CodeRabbit found), the 600-frame run's is a real frame
+  (`depth=8 mean=0.119 stddev=0.134`). The step prints those numbers itself.
+- Also fixed after that review: `--frames` and `OGREQML_FRAMES` share one seam function
+  (`SmokeRules::parseFrameBudget`, test-first), because `OGREQML_FRAMES=abc` used to mean
+  "no budget" — an unbounded run instead of a red one.
+
 **Second CI run (49177363565) — the leg is green, and it measured the open questions:**
 
 - The probe answered the EGL question: Xvfb + Mesa 26.2.4 reports `direct rendering: Yes` and
