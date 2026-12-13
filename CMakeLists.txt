@@ -286,8 +286,9 @@ qt_add_resources(${PROJECT_NAME} "qml_overlay"
 # (llvmpipe). `--frames 60 --exit` ends the run at the frame budget and its exit status
 # is the verdict: 0 only when the overlay produced at least one frame, 1 when the
 # render loop drew and the overlay never did (PLAN.md §7c's silent breakage).
-# `--no-media` because the CI toolchain is built with OGRE_BUILD_SAMPLES=OFF and the
-# overlay needs no Ogre media at all.
+# `--no-media` because the CI toolchain installs no `Media/models` (measured from the
+# toolchain release tarball - `ogrehead.mesh` is simply not there) and the overlay needs
+# no Ogre media at all.
 #
 # Registered only when xvfb-run exists: without a virtual display the case would fail
 # for the wrong reason, and on such a machine the GPU path is checked by hand through

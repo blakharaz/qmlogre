@@ -1810,10 +1810,20 @@ itself is `SmokeRules::evaluate` (`SmokeRules.h`, headless-tested in
 the overlay pumped at least one frame, 1 = budget reached with zero overlay frames, and also
 1 when the run ended before the budget (window closed early).
 
-Media question from #4 (options a/b/c): answered with **(c)**. The CI toolchain is built with
-`OGRE_BUILD_SAMPLES=OFF`, so `ogrehead.mesh` is not installed at all; the overlay under test
-needs no Ogre media, so `--no-media` keeps camera + lights + viewport and drops the entity.
+Media question from #4 (options a/b/c): answered with **(c)**. Measured by listing the
+toolchain release tarball (`toolchain-ogre-14.5.2-qt-6.12.1-v3/ogre-v14.5.2.tar.gz`): with
+`OGRE_BUILD_SAMPLES=OFF` Ogre installs only `Media/Main`, `Media/packs`, `Media/RTShaderLib`
+and `Media/Terrain` — there is no `Media/models` and no `Media/materials`, so
+`ogrehead.mesh` is not in the CI tree at all. Copying it in (option b) is unnecessary: the
+overlay under test needs no Ogre media, so `--no-media` keeps camera + lights + viewport and
+drops the entity, and `declare/loadSceneResources` register nothing for it.
 `SceneClickInput` already early-returns on a null `headEntity`, so no input path had to change.
+Two related measurements (scratch build pointing the two demo media locations at non-existent
+directories, reverted afterwards): with the head entity enabled the run **aborts (134)** on
+the mesh lookup — that is what CI would hit without `--no-media`; with `--no-media` the same
+missing locations are simply never referenced and the run still passes. A missing
+`FileSystem` location by itself is not an error in Ogre 14 (`FileSystemArchive`'s ctor does
+not validate the directory).
 
 Measured (dev machine, X11 + GL3+ on a real GPU — **not** the CI runner):
 

@@ -457,14 +457,16 @@ protected:
     }
 
     /// Media scoping: only what setupScene() uses, not the whole installed media
-    /// tree (see declareSceneResources for why).
+    /// tree (see declareSceneResources for why). A media-free run (--no-media)
+    /// registers nothing and parses no script - the CI toolchain has no `models` or
+    /// `materials` under Media at all (measured by listing the toolchain tarball).
     void locateResources() override
     {
-        declareSceneResources(Base::getDefaultMediaDir());
+        declareSceneResources(Base::getDefaultMediaDir(), /*withHeadEntity=*/!mMediaFree);
     }
     void loadResources() override
     {
-        loadSceneResources(Base::getDefaultMediaDir());
+        loadSceneResources(Base::getDefaultMediaDir(), /*withHeadEntity=*/!mMediaFree);
     }
 
 private:
