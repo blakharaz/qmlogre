@@ -583,12 +583,21 @@ jobs:
             sleep 1
           done
           sleep 3
-          # Two grabbers, both bounded by a timeout: ImageMagick's `import` waits for an
-          # interactive window pick when its -window argument does not resolve (measured:
-          # it hangs), so a grab that cannot work must never stall the job. A missing
-          # frame is not an error either - the log artifact carries the verdict.
-          timeout 20s import -window root "$out/screenshot.png" 2>/dev/null ||
-            timeout 20s sh -c 'xwd -root -silent | convert xwd:- png:-' > "$out/screenshot.png" 2>/dev/null || true
+          # Two grabbers, both bounded by a timeout. `xwd` (x11-utils) piped through
+          # ImageMagick is first because it is the one measured working on the runner;
+          # `import` was second there - with --no-install-recommends ImageMagick's X11
+          # coder is not guaranteed to be installed, and ImageMagick's `import` also
+          # waits for an interactive window pick when its -window argument does not
+          # resolve (measured locally: it hangs). A missing frame is not an error
+          # either - the log artifact carries the verdict.
+          timeout 20s sh -c 'xwd -root -silent | convert xwd:- png:-' > "$out/screenshot.png" 2>/dev/null ||
+            timeout 20s import -window root "$out/screenshot.png" 2>/dev/null || true
+          # Measured, not judged: an empty root window is a *blank* frame, and the only
+          # automated question worth asking of this artifact is whether it is one. What
+          # the frame looks like stays a human call.
+          [ -s "$out/screenshot.png" ] &&
+            identify -format 'captured %wx%H, mean=%[fx:mean] stddev=%[fx:standard_deviation]\n' \
+              "$out/screenshot.png" 2>/dev/null || true
           # No `kill`: the run ends itself at its budget, which is also what makes the
           # ordered teardown and the `Smoke run` verdict line appear in this log.
           wait "$app" || true

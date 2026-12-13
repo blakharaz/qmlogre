@@ -266,8 +266,9 @@ Phase 2 adds real tests, in this order:
    is part of `ci-gate`. Package-name correction to §3 and to this item's earlier version:
    26.04 has no `libegl1-mesa` (transitional dummy, last present in 22.04) — the EGL vendor
    library comes from `libegl-mesa0`, with `libglx-mesa0` and `libgl1-mesa-dri`
-   (`swrast_dri.so` = llvmpipe) beside it, plus Qt's XCB runtime set. Measured on the dev
-   machine; the Xvfb/llvmpipe leg is measured by the first `smoke` run — see PLAN.md §18.
+   (`swrast_dri.so` = llvmpipe) beside it, plus Qt's XCB runtime set. Measured on the runner
+   now: the probe reports `llvmpipe (LLVM 22.1.2)` with GLX/EGL at GL 4.6 and the case passes
+   in ~1.5 s — EGL reaches swrast on Xvfb despite the server having no DRI3 (PLAN.md §18).
    Two corrections the first CI run of that job forced (both measured, PLAN.md §18): the
    matrix legs and the sonar leg now run `ctest … -LE smoke` — `xvfb-run` is in the runner
    image, so the case registered there too and failed with "no Qt platform plugin could be
