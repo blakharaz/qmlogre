@@ -21,6 +21,7 @@
 #include "SceneFireInput.h"
 #include "SceneInputRules.h"
 #include "SceneLookInput.h"
+#include "SmokeRules.h"
 
 /// Demo toggle for the split frame loop (issue #20): 'u' cycles the overlay pump
 /// between the shared loop and its own timer, so the QML UI renders at its own
@@ -132,6 +133,82 @@ private:
     std::function<void()> mOnFocusLost;
 };
 
+/// Ends a headless smoke run after a render-loop frame budget (issue #4). Counts
+/// composited frames, and once the budget is reached applies the SmokeRules decision
+/// (pass iff the overlay pump produced a frame) and asks Ogre to end the loop. The
+/// decision logic itself is `SmokeRules::evaluate` (headless-tested); this class is
+/// the Ogre/display half that reads the two real counters: the render-loop frame
+/// count here, and `QmlRenderTarget::overlayFrames()` (§7c's pump counter).
+class SmokeWatch : public Ogre::FrameListener
+{
+public:
+    /// Self-registers as a frame listener (like FpsCounters): it lives between
+    /// `initApp()` and the end of the run in main.cpp.
+    SmokeWatch(int frameBudget, Ogre::Root* root, QmlRenderTarget* overlay, bool quitAtBudget)
+        : mBudget(frameBudget), mRoot(root), mOverlay(overlay), mQuitAtBudget(quitAtBudget)
+    {
+        mRoot->addFrameListener(this);
+    }
+
+    ~SmokeWatch() override
+    {
+        // Skipped when Root is already gone (the QObject tree can go last).
+        if (Ogre::Root* root = Ogre::Root::getSingletonPtr())
+            root->removeFrameListener(this);
+    }
+
+    SmokeWatch(const SmokeWatch&) = delete;
+    SmokeWatch& operator=(const SmokeWatch&) = delete;
+
+    /// frameEnded (not frameStarted) so a vetoed or half frame never counts toward
+    /// the budget.
+    bool frameEnded(const Ogre::FrameEvent&) override
+    {
+        if (mDecided)
+            return true; // already ended; let the queueEndRendering teardown unwind
+
+        ++mComposited;
+        const SmokeRules::Decision decision =
+            SmokeRules::evaluate(mBudget, mComposited, mOverlay ? mOverlay->overlayFrames() : 0);
+        if (decision == SmokeRules::Decision::Continue || decision == SmokeRules::Decision::NotRequested)
+            return true;
+
+        mDecided = true;
+        mExitCode = SmokeRules::exitCode(decision);
+        qInfo().noquote() << (decision == SmokeRules::Decision::Pass ? QStringLiteral("Smoke run PASSED")
+                                                                     : QStringLiteral("Smoke run FAILED"))
+                          << QStringLiteral(": %1 composited frames, %2 overlay frames (budget %3)")
+                                 .arg(mComposited)
+                                 .arg(mOverlay ? mOverlay->overlayFrames() : 0)
+                                 .arg(mBudget);
+        // `--exit` ends the process at the budget; without it the verdict is logged
+        // and the window stays open for a human to look at (the decision is read off
+        // exitCode() when the run finally ends).
+        if (mQuitAtBudget)
+            mRoot->queueEndRendering(); // the host's renderFrame() stops the loop on this
+        return true;
+    }
+
+    /// True once the run decided (budget reached); `exitCode` is then meaningful.
+    bool decided() const
+    {
+        return mDecided;
+    }
+    int exitCode() const
+    {
+        return mExitCode;
+    }
+
+private:
+    int mBudget;
+    Ogre::Root* mRoot;
+    QmlRenderTarget* mOverlay;
+    bool mQuitAtBudget;
+    unsigned long long mComposited = 0;
+    bool mDecided = false;
+    int mExitCode = 0;
+};
+
 /// The prototype's application: the ogreqml component plus a demo scene. What is
 /// left here is exactly what the component cannot know: the scene itself, the media
 /// it uses, and who the pointer and the keys belong to.
@@ -180,6 +257,14 @@ public:
     InputModeControls* inputModes()
     {
         return mModes.get();
+    }
+
+    /// Build the scene without `ogrehead.mesh` (--no-media, issue #4): the QML
+    /// overlay needs no Ogre media, so a headless smoke run works on a toolchain
+    /// with no sample media. Set before initApp(); it only drives createScene().
+    void setMediaFree(bool on)
+    {
+        mMediaFree = on;
     }
 
     /// Destroys the objects the app registered - after they were unhooked from
@@ -233,7 +318,7 @@ protected:
     /// exposed to QML can be built from the scene.
     void createScene() override
     {
-        mScene = setupScene(this->getRoot(), this->getRenderWindow());
+        mScene = setupScene(this->getRoot(), this->getRenderWindow(), /*withHeadEntity=*/!mMediaFree);
 
         // Bites registers its OverlaySystem on its internal dummy scene only, so
         // every scene manager that should draw the overlay has to be attached.
@@ -398,6 +483,7 @@ private:
     std::unique_ptr<WindowFocusInput> mWindowFocus;
     std::unique_ptr<PumpToggleInput> mPumpToggle;
     std::unique_ptr<InputModeToggleInput> mModeToggle;
+    bool mMediaFree = false;
 };
 
 using QmlProtoApp = QmlProtoAppT<QmlOverlayApplication>;
@@ -426,6 +512,17 @@ struct AppSettings
     /// Start with the scene owning the keyboard (--scene-keys / OGREQML_SCENE_KEYS):
     /// WASD drives the camera and no QML field can be typed in (issue #63).
     bool sceneKeys = false;
+    /// Headless smoke run (issue #4): composite at most this many render-loop
+    /// frames, then decide pass/fail and end. 0 (default) = no budget, run until the
+    /// window closes. --frames / OGREQML_FRAMES.
+    int frames = 0;
+    /// Build a media-free scene (--no-media / OGREQML_MEDIA_FREE=0): no
+    /// `ogrehead.mesh`. The QML overlay needs no Ogre media, so a smoke run can
+    /// exercise the pump on a toolchain that has no sample media installed.
+    bool mediaFree = false;
+    /// End the process when the frame budget is reached (--exit). Without it a
+    /// `--frames` run still decides pass/fail and logs it, but leaves the window open.
+    bool exitOnFrames = false;
     /// False when the arguments were rejected (or --help was asked for).
     bool ok = true;
 };
@@ -451,6 +548,10 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
     const QString sceneKeysEnv = qEnvironmentVariable("OGREQML_SCENE_KEYS").toLower();
     settings.sceneKeys = sceneKeysEnv == QLatin1String("1") || sceneKeysEnv == QLatin1String("true") ||
                          sceneKeysEnv == QLatin1String("yes");
+    settings.frames = qEnvironmentVariable("OGREQML_FRAMES").toInt();
+    const QString mediaFreeEnv = qEnvironmentVariable("OGREQML_MEDIA_FREE").toLower();
+    settings.mediaFree = mediaFreeEnv == QLatin1String("1") || mediaFreeEnv == QLatin1String("true") ||
+                         mediaFreeEnv == QLatin1String("yes");
 
     QCommandLineParser parser;
     parser.setApplicationDescription("Ogre 3D + Qt Quick (QML) overlay prototype.\n"
@@ -487,6 +588,19 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
                       "Start with the Ogre scene owning the keyboard: WASD dollies and "
                       "strafes the camera and no QML field can be typed in. The F3 key "
                       "switches it at runtime. Can also be set with OGREQML_SCENE_KEYS=1."});
+    parser.addOption({QStringLiteral("frames"),
+                      "Headless smoke run: composite at most this many render-loop frames, then "
+                      "end with exit 0 only if the QML overlay pump produced at least one frame "
+                      "(exit 1 otherwise). Intended for CI under a virtual display. Can also be "
+                      "set with OGREQML_FRAMES.",
+                      QStringLiteral("count")});
+    parser.addOption({QStringLiteral("exit"),
+                      "With --frames, end the process once the frame budget is reached. Without "
+                      "--frames it has no effect (the run still ends by closing the window)."});
+    parser.addOption({QStringLiteral("no-media"),
+                      "Build a media-free scene (no ogrehead.mesh). The QML overlay needs no Ogre "
+                      "media, so this lets a smoke run work on a toolchain without sample media. "
+                      "Can also be set with OGREQML_MEDIA_FREE=1."});
 
     parser.process(arguments);
 
@@ -507,6 +621,31 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
     if (parser.isSet(QStringLiteral("scene-keys")))
         settings.sceneKeys = true;
 
+    if (parser.isSet(QStringLiteral("frames")))
+    {
+        bool framesOk = false;
+        const int frames = parser.value(QStringLiteral("frames")).toInt(&framesOk);
+        if (!framesOk || frames <= 0)
+        {
+            qCritical().noquote() << "--frames expects a positive frame count, got"
+                                  << parser.value(QStringLiteral("frames"));
+            settings.ok = false;
+            return settings;
+        }
+        settings.frames = frames;
+    }
+    if (parser.isSet(QStringLiteral("no-media")))
+        settings.mediaFree = true;
+    const bool exitRequested = parser.isSet(QStringLiteral("exit"));
+
+    if (exitRequested && settings.frames <= 0)
+    {
+        qCritical().noquote() << "--exit needs --frames N: with no frame budget there is no point "
+                              << "at which the smoke run would end.";
+        settings.ok = false;
+        return settings;
+    }
+    settings.exitOnFrames = exitRequested;
     if (settings.windowing != QStringLiteral("qt") && settings.windowing != QStringLiteral("sdl"))
     {
         qCritical().noquote() << "Unknown windowing host" << settings.windowing << R"(- expected "qt" or "sdl".)";
@@ -566,6 +705,7 @@ template <typename App> int runApp(const AppSettings& settings)
     context.setRenderer(settings.renderer);
     context.setVSyncEnabled(settings.vsync);
     context.setRenderPath(settings.direct ? OverlayRenderPath::Direct : OverlayRenderPath::Readback);
+    context.setMediaFree(settings.mediaFree);
 
     context.initApp();
     if (context.configFailed())
@@ -611,6 +751,15 @@ template <typename App> int runApp(const AppSettings& settings)
     // number the same object counts through its FrameListener.
     context.fpsCounters()->setOverlayTarget(context.overlay());
 
+    // Headless smoke run (issue #4): a frame-budget listener that ends the loop at
+    // the budget and decides pass/fail from whether the overlay pump produced a
+    // frame. `context.overlay()` may be null when the overlay failed to come up -
+    // SmokeWatch then reads 0 overlay frames and the run correctly fails.
+    std::unique_ptr<SmokeWatch> smoke;
+    if (SmokeRules::armed(settings.frames))
+        smoke =
+            std::make_unique<SmokeWatch>(settings.frames, context.getRoot(), context.overlay(), settings.exitOnFrames);
+
     // Tick 120 re-rates the component's shared loop (8 ms). A 60 Hz display
     // would cap it at 60, so the fast rate also drops VSync; the config's choice
     // is restored when toggling back. Render systems without runtime VSync
@@ -628,7 +777,6 @@ template <typename App> int runApp(const AppSettings& settings)
                                              { context.host().setOverlayPumpInterval(intervalMs); });
 
     context.startRenderLoop();
-    context.startRenderLoop();
     QGuiApplication::exec();
 
     // The controls bridge is exposed to QML: take the overlay (and with it the QML
@@ -642,6 +790,12 @@ template <typename App> int runApp(const AppSettings& settings)
     // would silently change the default of every later one. shutdown() is the same
     // teardown without the save; the Root object stays for the process to reclaim.
     context.shutdown();
+
+    // A smoke run's process status is its verdict, not the Qt event loop's. A run
+    // that ended without reaching the budget (window closed early) never decided, so
+    // it is not a pass - report the failure rather than the loop's exit status.
+    if (smoke)
+        return smoke->decided() ? smoke->exitCode() : 1;
     return 0;
 }
 

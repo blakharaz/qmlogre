@@ -4,7 +4,7 @@
 #include <fstream>
 #include <memory>
 
-Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
+Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win, bool withHeadEntity)
 {
     Scene s;
 
@@ -20,10 +20,13 @@ Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
     camNode->setPosition(Ogre::Vector3(0, 0, 100));
     camNode->attachObject(s.camera);
 
-    Ogre::SceneNode* headNode = s.smgr->getRootSceneNode()->createChildSceneNode("headNode");
-    s.headNode = headNode;
-    s.headEntity = s.smgr->createEntity("ogreHead", "ogrehead.mesh");
-    headNode->attachObject(s.headEntity);
+    if (withHeadEntity)
+    {
+        Ogre::SceneNode* headNode = s.smgr->getRootSceneNode()->createChildSceneNode("headNode");
+        s.headNode = headNode;
+        s.headEntity = s.smgr->createEntity("ogreHead", "ogrehead.mesh");
+        headNode->attachObject(s.headEntity);
+    }
 
     Ogre::SceneNode* lightNode = camNode->createChildSceneNode("lightNode");
     Ogre::Light* light = s.smgr->createLight("mainLight");
