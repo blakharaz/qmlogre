@@ -592,12 +592,21 @@ jobs:
           # either - the log artifact carries the verdict.
           timeout 20s sh -c 'xwd -root -silent | convert xwd:- png:-' > "$out/screenshot.png" 2>/dev/null ||
             timeout 20s import -window root "$out/screenshot.png" 2>/dev/null || true
-          # Measured, not judged: an empty root window is a *blank* frame, and the only
-          # automated question worth asking of this artifact is whether it is one. What
-          # the frame looks like stays a human call.
-          [ -s "$out/screenshot.png" ] &&
-            identify -format 'captured %wx%H, mean=%[fx:mean] stddev=%[fx:standard_deviation]\n' \
-              "$out/screenshot.png" 2>/dev/null || true
+          # Measured, not judged: the one automated question worth asking of this artifact is
+          # whether it holds anything at all. stddev == 0 means a single flat colour, i.e. the
+          # empty root window - measured on the runner, where the 200-frame grab was
+          # 'mean=0 stddev=0' (taken after its budget had already ended) and the 600-frame
+          # grab 'mean=0.119379 stddev=0.133665'. The statistics say nothing about whether the
+          # frame is *correct*: panel presence, position and scaling stay the human checklist,
+          # and this step stays non-gating - hence a warning, not a failure.
+          mean=$(identify -format '%[fx:mean]' "$out/screenshot.png" 2>/dev/null || true)
+          stddev=$(identify -format '%[fx:standard_deviation]' "$out/screenshot.png" 2>/dev/null || true)
+          if [ -n "$stddev" ]; then
+            echo "captured $(identify -format '%wx%H depth=%z' "$out/screenshot.png") mean=$mean stddev=$stddev"
+            if [ "$stddev" = "0" ]; then
+              echo "::warning::the captured frame is one flat colour - nothing was composited into it"
+            fi
+          fi
           # No `kill`: the run ends itself at its budget, which is also what makes the
           # ordered teardown and the `Smoke run` verdict line appear in this log.
           wait "$app" || true
