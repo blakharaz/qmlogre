@@ -6,11 +6,13 @@
 #include <QDebug>
 #include <QQuickWindow>
 
-/// Feeds the window's mouse events to the QML scene graph.
+/// Feeds the window's mouse and key events to the QML scene graph.
 ///
 /// Kept private to the component: the host outlives the render target it forwards
 /// to, so shutdown() clears the target and the listener turns inert instead of
 /// dangling. The host's own listener list is unhooked by the host itself.
+/// Device ownership is decided in the target, not here: scene listeners are
+/// always called by Bites, return values are ignored there.
 class QmlInputForwarder : public OgreBites::InputListener
 {
 public:
@@ -34,6 +36,16 @@ public:
         return mTarget && mTarget->mouseMoved(evt);
     }
 
+    bool keyPressed(const OgreBites::KeyboardEvent& evt) override
+    {
+        return mTarget && mTarget->keyPressed(evt);
+    }
+
+    bool keyReleased(const OgreBites::KeyboardEvent& evt) override
+    {
+        return mTarget && mTarget->keyReleased(evt);
+    }
+
 private:
     QmlRenderTarget* mTarget = nullptr;
 };
@@ -48,6 +60,20 @@ QmlOverlayHost::~QmlOverlayHost()
 OgreBites::InputListener* QmlOverlayHost::inputForwarder() const
 {
     return mForwarder.get();
+}
+
+void QmlOverlayHost::setUiMouseEnabled(bool on)
+{
+    mUiMouseEnabled = on;
+    if (mTarget)
+        mTarget->setUiMouseEnabled(on);
+}
+
+void QmlOverlayHost::setUiKeysEnabled(bool on)
+{
+    mUiKeysEnabled = on;
+    if (mTarget)
+        mTarget->setUiKeysEnabled(on);
 }
 
 bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener& addInputListener)
@@ -75,6 +101,10 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
 
     mTarget->setUiScaleMode(mUiScaleMode);
     mTarget->setDesignSize(mDesignW, mDesignH);
+    // Cached switches also have to apply when they were set before initialize():
+    // the keyboard one decides whether the QML root gets active focus at all.
+    mTarget->setUiMouseEnabled(mUiMouseEnabled);
+    mTarget->setUiKeysEnabled(mUiKeysEnabled);
     for (auto it = mContextObjects.cbegin(); it != mContextObjects.cend(); ++it)
         mTarget->setContextObject(it.key(), it.value());
 
@@ -254,7 +284,7 @@ void QmlOverlayHost::applyPumpTimer()
 
 bool QmlOverlayHost::wantsMouse(float x, float y) const
 {
-    return mTarget && mTarget->wantsMouse(x, y);
+    return mUiMouseEnabled && mTarget && mTarget->wantsMouse(x, y);
 }
 
 void QmlOverlayHost::shutdown()

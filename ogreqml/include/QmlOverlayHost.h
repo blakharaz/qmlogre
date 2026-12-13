@@ -94,6 +94,20 @@ public:
         mContextObjects.insert(name, object);
     }
 
+    /// Per-device input ownership, callable before initialize() *or* while the
+    /// loop is running (issue #60). The host caches the state and applies it to
+    /// a live target immediately. Scene listeners are unaffected either way.
+    void setUiMouseEnabled(bool on);
+    bool uiMouseEnabled() const
+    {
+        return mUiMouseEnabled;
+    }
+    void setUiKeysEnabled(bool on);
+    bool uiKeysEnabled() const
+    {
+        return mUiKeysEnabled;
+    }
+
     /// Creates the render target and the panel drawing its texture, applies the
     /// graphics API the Qt Quick scene graph has to use (a global setting, so it
     /// must be set here, before any other QQuickWindow exists), and registers the
@@ -196,4 +210,6 @@ private:
     int mDesignH = 768;
     BackendFallback mBackendFallback = BackendFallback::None;
     OverlayRenderPath mRenderPath = OverlayRenderPath::Readback;
+    bool mUiMouseEnabled = true;
+    bool mUiKeysEnabled = true;
 };

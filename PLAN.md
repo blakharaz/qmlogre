@@ -20,8 +20,9 @@ Step 13 is the reuse track: packaging the result as a reusable component. The co
 support the major renderer/platform combinations, so its support matrix (in step 13) decides
 which portability steps are required rather than optional — it depends on 6, 7, 8 at minimum,
 on 9 and 10 for its "supported" tier, and on parts of 11/12 for its experimental tier.
-Step 16 is the input-ownership track (planned): per-device routing of the mouse and the
-keyboard between the overlay and the scene.
+Step 16 is the input-ownership track: per-device routing of the mouse and the keyboard between
+the overlay and the scene. Its component half is done (#60 ownership switches, #61 keyboard
+forwarding); the demo half (#62 scene mouse, #63 scene keyboard) is open.
 Step 17 is the distribution track (planning note): consumers get the component from the
 standard C++ package managers (vcpkg, Conan, FetchContent) instead of a hand-built prefix.
 
@@ -1239,7 +1240,7 @@ X11-only and must not be carried over.
 Not accepted as port evidence: a Wine-only run, a compile-only build, or a blind backend written
 without the target OS.
 
-### 16. Input ownership: routing the mouse and keyboard (planned; not started)
+### 16. Input ownership: routing the mouse and keyboard (component half done, demo open)
 
 Goal: decide **per input device** whether the QML overlay consumes it or the scene does. The
 asks: mouse control for the Ogre scene while the overlay stays visible (drags/clicks land in
@@ -1271,7 +1272,7 @@ Facts (read from the installed Bites 14.5.2 and the bridge sources):
 
 Component design:
 
-- [ ] Per-device switches on `QmlRenderTarget` (mirrored through `QmlOverlayHost` and
+- [x] Per-device switches on `QmlRenderTarget` (mirrored through `QmlOverlayHost` and
       `QmlOverlayApplication`), settable any time, not only before `initialize()`:
   - `setUiMouseEnabled(bool)` (default true = today's behaviour): false → the input forwarder
     delivers no mouse event to the Quick window and `wantsMouse()` always reports false, so
@@ -1280,17 +1281,65 @@ Component design:
     Quick window (new overrides in `QmlInputForwarder`); false → QML never sees the keyboard.
     Scene listeners are unaffected either way — they always receive keys; this switch only
     feeds QML.
-- [ ] Keyboard forwarding itself: `QmlRenderTarget::keyPressed/keyReleased` converting
+  The ownership rules themselves are a headless seam: `ogreqml/src/InputOwnership.h`
+  (`UiInputOwnership`: defaults, the `wantsMouse()` veto, and `buttonsAfterMouseOff()`) with
+  `tests/test_input_ownership.cpp`. The host caches both flags and re-applies them to a live
+  target, so a switch made before `initialize()` still decides whether the QML root gets active
+  focus at startup.
+- [x] Keyboard forwarding itself: `QmlRenderTarget::keyPressed/keyReleased` converting
       `KeyboardEvent` → `QKeyEvent` (sym table covering both the SDL and raw-Qt encodings above,
       `text` synthesized from printable ASCII, auto-repeat passed through), delivered through
       the same synchronous `deliverToQuick()` path that fixed the §14 click bug.
-- [ ] Mode-change hygiene: clear the tracked pressed-buttons state (`mButtons`) when the mouse
+      The table lives in `InputTranslation.h` (`ogreKeySymToQt()` → `KeyTranslation`), unit-tested
+      in `tests/test_input_translation.cpp`: printable ASCII in both cases, Escape/Return/Delete,
+      raw-Qt F-keys/arrows, the SDL codes (`(1<<30)|0x3A…`), and rejection of modifiers plus
+      unknown syms. Writing the test first caught an encoding fact the plan had not stated: the
+      Qt bridge applies `std::tolower()` to *every* key, so `Qt::Key_A` arrives as `'a'` (97) and
+      must map back to Qt's uppercase key code with lowercase synthesized text. The bridge leaves
+      values > 255 unchanged by `tolower()` (measured with a standalone program on this
+      toolchain: `0x01000036 -> 0x01000036`), which is why the raw-Qt F-key/arrow encodings can be
+      matched directly.
+- [x] Mode-change hygiene: clear the tracked pressed-buttons state (`mButtons`) when the mouse
       switch turns off, and release the Quick window's active focus when the keyboard switch
       turns off; leftover hover visuals after a mid-hover switch documented as a limitation.
-- [ ] README: the two switches, what they deliberately do *not* change (scene listeners always
+      Qt Quick exposes no public `QQuickWindow::clearFocus`/`setActiveFocusItem`, so the release
+      goes through `releaseOverlayFocus()` (`InputFocus.h`). **Correction (CodeRabbit review of
+      #61, measured):** the first cut cleared only `activeFocusItem()`, which does *not* release
+      the chain — Qt hands the active focus to the enclosing focus scope (Controls' `TextField`
+      wraps its `TextInput` in one; the window's `contentItem` is the root scope), and for a
+      plain item the single clear repoints `activeFocusItem()` at another item, so looping over
+      `activeFocusItem()` instead would never terminate. The helper walks the focused item's
+      *parent chain* and clears every entry (finite; verified headless in
+      `tests/test_input_focus.cpp`, the one test that links Qt Quick — the window is never
+      shown, so still no scene graph/GL/display). Switching back on does **not** restore
+      focus (measured below) — the user clicks the field again.
+- [x] SDL keypad syms (CodeRabbit review of #61): Bites' `SDLInputMapping.h` copies
+      `keysym.sym` verbatim, so the keypad arrives as `(1<<30)|scancode` (`KP_1 = 0x40000059`,
+      the values `OgreInput.h`'s SDL compat enum names). The first `ogreKeySymToQt()` rejected
+      them; the table now maps `KP_DIVIDE…KP_PERIOD` (`(1<<30)|0x54…0x63`) to the main-row Qt
+      codes with synthesized text, plus `Qt::Key_Enter`. Keypad digits on the **Qt** host need
+      no extra entry: they arrive as `Qt::Key_0…9`, which the printable-ASCII path handles.
+- [x] README: the two switches, what they deliberately do *not* change (scene listeners always
       see every event — gating a scene action on the mode is the application's job, same as
       `OrbitInput`'s hit test), plus the no-modifiers/no-`textInput` bridge limits and the
       one-line upstream candidate (`keysym.mod`).
+
+Measured end-to-end (Qt host, temporary probe since removed: a `KeyProbe` context object whose
+slot writes unbuffered `fprintf(stderr, …)`, a `Keys.onPressed` handler on the QML root, and a
+1.2 s single-shot that `sendEvent`s a real `QKeyEvent` to the **native** window, so it walks the
+Bites application-wide filter exactly like a physical key):
+
+- keys ON: one `[keytest] scene saw 'a'` and one `[keytest] qml key=65 text='a'` per send — one
+  dispatch per physical key on both sides, no forwarded-event loop back into scene listeners;
+- keys OFF: the scene listener still logs once, QML logs nothing;
+- keys ON again without touching focus: scene once, QML nothing, and
+  `itemByName("root")->hasActiveFocus()` reads 0 — the focus release really happened.
+
+The probe was written, run and removed inside this branch (`git checkout -- main.cpp overlay.qml`
+afterwards); after removal the headless suite is 6/6 and the smoke runs are unchanged
+(GL3+/Qt 326 log lines, `Overlay path:` once, no `failed to initialize the QML overlay`;
+`--renderer=vulkan` and `--windowing=sdl` both exit 124 with the readiness line and no overlay
+error).
 
 Demo design:
 
