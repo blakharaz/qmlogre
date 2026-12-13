@@ -107,7 +107,7 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
     QQuickWindow::setGraphicsApi(mTarget->graphicsApi());
 
     mTarget->setUiScaleMode(mUiScaleMode);
-    mTarget->setDesignSize(mDesignW, mDesignH);
+    mTarget->setDesignSize(mDesign.width(), mDesign.height());
     mTarget->setDevicePixelRatio(mDpr);
     // Cached switches also have to apply when they were set before initialize():
     // the keyboard one decides whether the QML root gets active focus at all.

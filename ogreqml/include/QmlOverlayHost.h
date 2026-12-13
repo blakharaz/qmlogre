@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QMetaObject>
 #include <QObject>
+#include <QSize>
 #include <QString>
 #include <QTimer>
 
@@ -54,16 +55,15 @@ public:
     /// size for the host. Defaults to 1024x768.
     void setDesignSize(int w, int h)
     {
-        mDesignW = w;
-        mDesignH = h;
+        mDesign = QSize(w, h);
     }
     int designWidth() const
     {
-        return mDesignW;
+        return mDesign.width();
     }
     int designHeight() const
     {
-        return mDesignH;
+        return mDesign.height();
     }
 
     /// "none" (reflow, fixed text) | "area" | "width" | "height".
@@ -223,8 +223,8 @@ private:
     QString mQmlSource;
     QString mUiScaleMode = QStringLiteral("none");
     QHash<QString, QObject*> mContextObjects;
-    int mDesignW = 1024;
-    int mDesignH = 768;
+    /// The design size, see setDesignSize().
+    QSize mDesign{1024, 768};
     BackendFallback mBackendFallback = BackendFallback::None;
     OverlayRenderPath mRenderPath = OverlayRenderPath::Readback;
     bool mUiMouseEnabled = true;

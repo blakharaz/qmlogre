@@ -54,7 +54,6 @@ public:
     /// reports the physical surface extent); without them the current window
     /// extent is used, which is right while both spaces coincide.
     bool initialize(const QString& qmlFile, int winW = 0, int winH = 0);
-
     /// The per-frame entry point: renders the QML scene into the FBO and copies
     /// it into the Ogre texture, but only when the scene graph actually asked
     /// for a new frame (see mDirty). Cheap to call every timer tick.
@@ -211,6 +210,13 @@ public:
     bool keyReleased(const OgreBites::KeyboardEvent& evt) const;
 
 private:
+    /// The two Ogre-texture allocation halves of initialize(): direct mode wants
+    /// exactly the window's physical extent before the scene graph is pointed at
+    /// it; readback wants the grow-only blit target, big enough for any window
+    /// on this screen. Each reports its own failure and returns false.
+    bool allocateDirectTexture();
+    bool allocateReadbackTexture();
+
     /// Hands an input event (mouse or key) to the Quick window, see the
     /// definition for why synchronous delivery is required. The event is
     /// borrowed, not owned.

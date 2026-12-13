@@ -22,7 +22,7 @@
 /// The ratio the component works with: a non-positive value (never delivered by
 /// Qt, but a cheap guard) means "no scaling" rather than a degenerate zero-size
 /// render path.
-inline constexpr qreal normalizeDpr(qreal dpr)
+constexpr qreal normalizeDpr(qreal dpr)
 {
     return dpr > 0.0 ? dpr : 1.0;
 }

@@ -252,6 +252,47 @@ static QUrl qmlUrlFor(const QString& qmlFile)
     return QUrl::fromLocalFile(QCoreApplication::applicationDirPath() + QLatin1Char('/') + qmlFile);
 }
 
+bool QmlRenderTarget::allocateDirectTexture()
+{
+    // The scene graph is pointed at this texture's own storage, so it has to exist
+    // before createQuickResources() describes it as the render target. Direct mode
+    // has no grow-only allocation either: the texture is exactly the window - in
+    // physical pixels, which is where the framebuffer lives.
+    if (!activateOgreContext())
+    {
+        qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
+                       "the render system does not match the backend";
+        return false;
+    }
+    return createOgreTexture(mPixelW, mPixelH);
+}
+
+bool QmlRenderTarget::allocateReadbackTexture()
+{
+    // createManual() allocates the GL texture immediately, so Ogre's context
+    // must be current here. An untested renderer accepted through the GL fallback
+    // may have no GLCONTEXT at all: fail loudly instead of allocating through it.
+    if (!activateOgreContext())
+    {
+        qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
+                       "the render system does not match the backend";
+        mBackend->doneCurrent();
+        return false;
+    }
+
+    // Allocate the blit target once, big enough for any window on this screen.
+    // The panel's sampler only ever binds this one texture; a runtime rebind to a
+    // recreated manual texture does not take on this GL/RTSS path, so we must not
+    // change the texture object. Resizes then only update its UV sub-region and
+    // its pixels, never the texture identity. The allocation and the UV region are
+    // both in physical pixels (HiDpiScaling.h): QGuiApplication::primaryScreen()
+    // reports the logical screen, so the ratio is applied here too.
+    const QSize screenLogical =
+        mWindow && QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->size() : QSize(mWidth, mHeight);
+    const OverlayGeometry screenGeom = overlayGeometry(screenLogical.width(), screenLogical.height(), mDpr);
+    return createOgreTexture(qMax(mPixelW, screenGeom.pixelW), qMax(mPixelH, screenGeom.pixelH));
+}
+
 bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
 {
     if (mInitialized)
@@ -272,21 +313,8 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
     qInfo().noquote() << "Overlay geometry:" << mWidth << "x" << mHeight << "at DPR" << mDpr << "-> render target"
                       << mPixelW << "x" << mPixelH;
 
-    if (isDirect())
-    {
-        // The scene graph is pointed at this texture's own storage, so it has to exist
-        // before createQuickResources() describes it as the render target. Direct mode
-        // has no grow-only allocation either: the texture is exactly the window - in
-        // physical pixels, which is where the framebuffer lives.
-        if (!activateOgreContext())
-        {
-            qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
-                           "the render system does not match the backend";
-            return false;
-        }
-        if (!createOgreTexture(mPixelW, mPixelH))
-            return false;
-    }
+    if (isDirect() && !allocateDirectTexture())
+        return false;
 
     if (!createQuickResources())
         return false;
@@ -345,33 +373,8 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
 
     mBackend->doneCurrent();
 
-    if (!isDirect())
-    {
-        // createManual() allocates the GL texture immediately, so Ogre's context
-        // must be current here. An untested renderer accepted through the GL fallback
-        // may have no GLCONTEXT at all: fail loudly instead of allocating through it.
-        if (!activateOgreContext())
-        {
-            qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
-                           "the render system does not match the backend";
-            mBackend->doneCurrent();
-            return false;
-        }
-
-        // Allocate the blit target once, big enough for any window on this screen.
-        // The panel's sampler only ever binds this one texture; a runtime rebind to a
-        // recreated manual texture does not take on this GL/RTSS path, so we must not
-        // change the texture object. Resizes then only update its UV sub-region and
-        // its pixels, never the texture identity. The allocation and the UV region are
-        // both in physical pixels (HiDpiScaling.h): QGuiApplication::primaryScreen()
-        // reports the logical screen, so the ratio is applied here too.
-        const QSize screenLogical = mWindow && QGuiApplication::primaryScreen()
-                                        ? QGuiApplication::primaryScreen()->size()
-                                        : QSize(mWidth, mHeight);
-        const OverlayGeometry screenGeom = overlayGeometry(screenLogical.width(), screenLogical.height(), mDpr);
-        if (!createOgreTexture(qMax(mPixelW, screenGeom.pixelW), qMax(mPixelH, screenGeom.pixelH)))
-            return false;
-    }
+    if (!isDirect() && !allocateReadbackTexture())
+        return false;
 
     mInitialized = true;
     return true;
