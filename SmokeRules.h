@@ -69,11 +69,12 @@ namespace SmokeRules
     constexpr Decision evaluate(int framesRequested, unsigned long long compositedFrames,
                                 unsigned long long overlayFrames)
     {
+        using enum Decision; // C++20: one spelled-out enum name is enough here
         if (!armed(framesRequested))
-            return Decision::NotRequested;
+            return NotRequested;
         if (compositedFrames < static_cast<unsigned long long>(framesRequested))
-            return Decision::Continue;
-        return overlayFrames > 0 ? Decision::Pass : Decision::Fail;
+            return Continue;
+        return overlayFrames > 0 ? Pass : Fail;
     }
 
     /// The process exit code for a decision: only a Pass is green. `Continue` never
@@ -81,7 +82,8 @@ namespace SmokeRules
     /// mistaken exit can never report success.
     constexpr int exitCode(Decision decision)
     {
-        return decision == Decision::Pass ? 0 : 1;
+        using enum Decision;
+        return decision == Pass ? 0 : 1;
     }
 
 } // namespace SmokeRules

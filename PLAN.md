@@ -1893,6 +1893,27 @@ Left to CI deliberately: the Xvfb + llvmpipe leg itself (this machine has neithe
   `RenderingAPIException` warning, i.e. that runner has no Vulkan driver at all. The `--direct`
   zero-copy path therefore stays outside this job — only the readback path is gated.
 
+**Second CI run (49177363565) — the leg is green, and it measured the open questions:**
+
+- The probe answered the EGL question: Xvfb + Mesa 26.2.4 reports `direct rendering: Yes` and
+  `llvmpipe (LLVM 22.1.2, 256 bits)` (GLX max core/compat 4.6, GLES 3.2), and the probe program
+  prints `EGL ok: GL_VERSION=4.6 (Compatibility Profile) … GL_RENDERER=llvmpipe`. So with
+  `LIBGL_ALWAYS_SOFTWARE=1` pinning the software driver, EGL reaches swrast on Xvfb even
+  though the server has no DRI3 — which is what lets Ogre's GL3+ (EGL contexts, §12) run there.
+- Gate: `smoke_overlay_gl … Passed 1.45 sec`, `100% tests passed out of 1`. Under llvmpipe the
+  60-frame budget is still ~58 fps, i.e. software GL is no slower than the dev machine's GPU
+  for this scene.
+- The capture run's log carries `GL_VERSION = 4.6.0.0`, `Overlay path: readback (frame copied
+  through memory)` and `Smoke run PASSED : 200 composited frames, 5 overlay frames (budget
+  200)` — the pump works headless, 5 pumped frames per 200 composited, matching the dev machine.
+- The screenshot artifact proved the race CodeRabbit found: 295 bytes, `1280x1024`, **1-bit**
+  palette = a blank root window, grabbed after the 200-frame budget had already ended. So the
+  capture budget is now 600 frames, and the grab order is `xwd -root -silent | convert` first
+  (that is the pair that produced a file on the runner) with ImageMagick's `import` as fallback
+  (`--no-install-recommends` does not guarantee ImageMagick's X11 coder). The step also logs
+  `identify -format '… mean=%[fx:mean] stddev=%[fx:standard_deviation]'` — measuring whether
+  the frame is blank is automated; judging what it looks like stays a human call (repo rule).
+
 Corrected package facts (CI_PLAN §3/§4 named `libegl1-mesa`, which does not exist on the
 runner image): Ubuntu 26.04 *resolute* has no `libegl1-mesa` — it was a transitional dummy,
 last present in 22.04. The EGL vendor library plus `/usr/share/glvnd/egl_vendor.d/50_mesa.json`

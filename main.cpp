@@ -167,16 +167,17 @@ public:
         if (mDecided)
             return true; // already ended; let the queueEndRendering teardown unwind
 
+        using enum SmokeRules::Decision; // the four decision names appear below
         ++mComposited;
         const SmokeRules::Decision decision =
             SmokeRules::evaluate(mBudget, mComposited, mOverlay ? mOverlay->overlayFrames() : 0);
-        if (decision == SmokeRules::Decision::Continue || decision == SmokeRules::Decision::NotRequested)
+        if (decision == Continue || decision == NotRequested)
             return true;
 
         mDecided = true;
         mExitCode = SmokeRules::exitCode(decision);
-        qInfo().noquote() << (decision == SmokeRules::Decision::Pass ? QStringLiteral("Smoke run PASSED")
-                                                                     : QStringLiteral("Smoke run FAILED"))
+        qInfo().noquote() << (decision == Pass ? QStringLiteral("Smoke run PASSED")
+                                               : QStringLiteral("Smoke run FAILED"))
                           << QStringLiteral(": %1 composited frames, %2 overlay frames (budget %3)")
                                  .arg(mComposited)
                                  .arg(mOverlay ? mOverlay->overlayFrames() : 0)
