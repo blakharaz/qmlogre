@@ -16,6 +16,11 @@ void SceneLookInput::setPitchHandler(std::function<void(double)> handler)
     mOnPitch = std::move(handler);
 }
 
+void SceneLookInput::setResetHandler(std::function<void()> handler)
+{
+    mOnReset = std::move(handler);
+}
+
 void SceneLookInput::resetLook()
 {
     mPitchDeg = 0.0;
@@ -90,5 +95,14 @@ bool SceneLookInput::mouseMoved(const OgreBites::MouseMotionEvent& evt)
             mWarpPending = true;
         }
     }
+    return true;
+}
+
+bool SceneLookInput::mousePressed(const OgreBites::MouseButtonEvent& evt)
+{
+    if (!mCamera || (mEnabled && !mEnabled()) || !isResetViewButton(evt.button, mQtHost))
+        return false;
+    if (mOnReset)
+        mOnReset();
     return true;
 }

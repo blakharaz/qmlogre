@@ -77,6 +77,17 @@ constexpr MouseAction mouseActionFor(MouseDevice device, bool sceneOwnsMouse, bo
     return device == MouseDevice::Press ? Pick : None;
 }
 
+/// The scene-side view-reset gesture: the middle button, so it works while the
+/// pointer is hidden and no corner of the QML panel has to be hit. The hosts
+/// encode it differently: OgreBites::BUTTON_MIDDLE = 2 on SDL, Qt::MiddleButton
+/// = 4 on the Qt host, where Bites copies `mouse->button()` through and only
+/// normalizes the right button (`OgreApplicationContextQt.cpp:71-74`). The host
+/// has to be passed in: 4 is SDL_BUTTON_X1 on SDL, which must not reset the view.
+constexpr bool isResetViewButton(int button, bool qtHost)
+{
+    return button == 2 || (qtHost && button == 4);
+}
+
 /// Fraction of the window, measured from each edge, inside which the pointer may
 /// wander before the look code pulls it back to the centre. The middle half of
 /// the window: warping only near the edges keeps the deltas the host reports
@@ -95,7 +106,10 @@ constexpr bool pointerNeedsRecenter(int x, int y, int width, int height)
 }
 
 /// How far one pointer step turns the camera, in degrees.
-constexpr double kLookDegPerPointerPx = 0.25;
+/// Pointer look speed, in degrees per pixel. Slower than the original 0.25:
+/// at 0.10 a quick 100 px sweep turns 10 degrees instead of 25, so the head is
+/// far less likely to leave the frame (user-facing decision in PLAN.md 16).
+constexpr double kLookDegPerPointerPx = 0.10;
 
 /// Pitch limit: far enough to look almost straight up or down, short of the
 /// gimbal flip that would turn the horizon upside down.

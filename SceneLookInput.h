@@ -36,11 +36,22 @@ public:
     /// Reports the live pitch in degrees - the hud's proof that look is running.
     void setPitchHandler(std::function<void(double)> handler);
 
+    /// Called for a middle-button press while the scene owns the pointer: the
+    /// same reset as the corner button, without moving the pointer to a panel.
+    void setResetHandler(std::function<void()> handler);
+
+    /// Which host delivered the button: 4 is Qt's middle button but SDL's X1.
+    void setQtHost(bool qtHost)
+    {
+        mQtHost = qtHost;
+    }
+
     /// Back to the orientation setupScene() created, next to the reset button that
     /// also restores the head pose and the camera position.
     void resetLook();
 
     bool mouseMoved(const OgreBites::MouseMotionEvent& evt) override;
+    bool mousePressed(const OgreBites::MouseButtonEvent& evt) override;
 
     double pitchDeg() const
     {
@@ -60,6 +71,8 @@ private:
     HostPointer& mPointer;
     std::function<bool()> mEnabled;
     std::function<void(double)> mOnPitch;
+    std::function<void()> mOnReset;
+    bool mQtHost = false;
     /// Accumulated look, in degrees: pitch is what the clamp needs, yaw is only
     /// published so the hud can show the view state.
     double mPitchDeg = 0.0;

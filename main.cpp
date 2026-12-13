@@ -218,11 +218,15 @@ protected:
         // camera, and its pitch goes to the hud because a turned camera cannot be
         // checked from a log any other way.
         mLook = std::make_unique<SceneLookInput>(mScene, *mPointer);
+        mLook->setQtHost(Base::kQtWindow);
         mLook->setEnabled([this] { return mModes->sceneMouse(); });
         mLook->setPitchHandler([this](double degrees) { mModes->setCameraPitch(degrees); });
-        // "Reset View" is one button for both halves of the scene: the head pose
-        // (SceneControls) and the camera orientation mouse-look changed.
+        // "Reset View" is one reset for both halves of the scene: the head pose
+        // (SceneControls) and the camera orientation mouse-look changed. The QML
+        // button and the middle mouse button (while the scene owns the pointer)
+        // both go through it, so neither can reset only half the view.
         mControls->setResetHandler([this] { mLook->resetLook(); });
+        mLook->setResetHandler([this] { mControls->resetView(); });
         this->addInputListener(mLook.get());
 
         // A click in that same mode fires a particle burst out of the camera -

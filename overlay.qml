@@ -389,6 +389,14 @@ Rectangle {
                 font.pixelSize: 11 * root.uiScale
             }
             Text {
+                objectName: "resetLine"
+                // The corner button is still there, but the middle button is
+                // the reset gesture while the pointer is hidden over the scene.
+                text: "Middle click resets the view"
+                color: "#888"
+                font.pixelSize: 11 * root.uiScale
+            }
+            Text {
                 text: "Qt " + Qt.platform.os
                 color: "#888"
                 font.pixelSize: 11 * root.uiScale

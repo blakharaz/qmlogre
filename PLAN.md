@@ -1481,11 +1481,12 @@ listener):
 
 - cursor: `cursor().shape()` 10 (`Qt::BlankCursor`) with the scene owning the pointer, 0 (arrow)
   with the overlay, one `Pointer …` line per switch;
-- look: a +40/-20 px step is exactly +10.00° yaw / +5.00° pitch — `kLookDegPerPointerPx` =
-  0.25°/px end to end — and the hud's `View pitch 5°` reads the same number the listener holds.
-  **That number measured the magnitude only, and its yaw sign was wrong**: it turned the view
-  *left* for a rightward pointer. Corrected in the review round below (yaw is now negated);
-  the 0.25°/px scale and the pitch sign stand;
+- look: +40/-20 px now turns exactly **-4.00° yaw / +2.00° pitch** at `kLookDegPerPointerPx` =
+  0.10°/px, and the hud reads the same pitch the listener holds. **Corrected number (user pass):**
+  the original measurement here was +10.00°/+5.00° at 0.25°/px; that rate made a quick sweep whip
+  the head out of the frame, so it was slowed to 0.10°/px. That number also measured magnitude
+  only: the yaw sign was wrong (left for a rightward pointer), fixed in the review round below;
+  the pitch sign stands;
 - pitch clamp: a 294 px up sweep stops at exactly **85.00°**, and further motion at the limit
   turns nothing (the applied delta is what is left before the clamp, not the requested one);
 - recenter: near an edge the pointer really is back at the centre — `cursor=(960,539)` equals
@@ -1535,7 +1536,7 @@ from 12 to 19 cases), and the two that need a scene were measured with temporary
     `(-3.2,-1.2,-1.2)..(1.2,1.3,101.3)`) and the same test reads **`culled=0`** from the next
     frame on. Cost at this pool size (160 billboards) is not measurable in the frame log.
 - **Mouse-look turned the wrong way.** Only the magnitude had ever been measured here (the
-  "+40 px → +10.00° yaw" line above), which is why the sign went unnoticed: with Ogre's camera
+  "+40 px → +10.00° yaw" line above, at the old 0.25°/px rate), which is why the sign went unnoticed: with Ogre's camera
   looking down local **-Z** (`OgreCamera.cpp:222` "Direction points down -Z"), `yaw(+10°,
   TS_PARENT)` moves the view direction **-0.174 along the old screen-right axis** — a rightward
   pointer turned the view left. Measured offline against the linked OgreMain (camera node at +Z,
@@ -1568,7 +1569,8 @@ from 12 to 19 cases), and the two that need a scene were measured with temporary
   - the stale pre-warp event that follows it (990,392): **`dDotRight=+0.0000`** — dropped, view
     unmoved;
   - the first post-warp position, centre+8 px, whose host delta is still `(-464, 2)`: applied
-    **2.00°** of yaw (8 px × 0.25°/px) and `dDotRight=+0.0349`, i.e. only the 8 px counted.
+    **2.00°** of yaw (8 px × 0.25°/px, the rate in force when measured; today's 0.10°/px
+    would apply 0.80°) and `dDotRight=+0.0349`, i.e. only the 8 px counted.
   `isPointerWarpArtifact` and its ±3 px tolerance are gone with this — the position rule covers both
   cases it was trying to guess at, and tests replaced its cases with the four `lookStepFor` ones.
 - **Held shortcuts toggled once per repeat.** Bites forwards auto-repeat as further press events
@@ -1580,6 +1582,28 @@ from 12 to 19 cases), and the two that need a scene were measured with temporary
   `shotConeFor` and `spreadBasisUsesWorldUp` are in `SceneInputRules.h` now and tested headless
   (cone bounds, sequence determinism, the near-vertical reference-axis fallback); only the basis
   transform stays in `SceneFireInput.cpp`.
+
+### 16e. Slower look and the middle-button reset (user pass, #81)
+
+- `kLookDegPerPointerPx` is 0.10, not 0.25: a 100 px sweep is a 10° turn, not 25°, so the head
+  is much harder to lose from the frame. The 0.25°/px numbers in §16 above are explicitly
+  marked as historical measurements, not current behavior.
+- The view reset no longer needs the corner button: while the scene owns the pointer, a middle
+  button press calls `SceneControls::resetView()`, the same handler the QML button uses, so the
+  head pose, wireframe and both halves of the camera pose are restored together. `isResetViewButton`
+  in `SceneInputRules.h` is the tested rule and accepts both encodings: 2 (`OgreBites::BUTTON_MIDDLE`,
+  SDL) and 4 (`Qt::MiddleButton`), because Bites' Qt bridge passes the Qt value through and only
+  normalizes the right button (`OgreApplicationContextQt.cpp:71-74`); 4 is rejected on SDL, where
+  it is SDL_BUTTON_X1. Left button is untouched
+  (shot in this mode, pick in overlay mode). The info panel shows `Middle click resets the view`.
+
+- Measured with a temporary in-app probe (removed), driving the real listeners: a +40/-20 px
+  step after priming gave yaw **-4.00°**, pitch **+2.00°** and a camera quaternion off identity by
+  (0.017, -0.035, 0.001); a middle press brought yaw/pitch to **0.00°/0.00°**, head rotation to
+  (0,0) and the quaternion to exactly identity; a further pointer step turned the view again
+  (-4.00° yaw), and a left press was **not** consumed by the look listener. The other encoding
+  was measured separately with the button value Bites' Qt bridge actually delivers (4): consumed
+  = 1, yaw/pitch back to 0.00°, head rotation 0.
 
 Decisions: both switches default to "the overlay takes it" — today's mouse behaviour unchanged,
 

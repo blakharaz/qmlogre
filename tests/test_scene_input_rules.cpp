@@ -98,6 +98,28 @@ private slots:
         QVERIFY(lookTurnFor(-40.0, 20.0).pitchDeg < 0.0f);
     }
 
+    void theLookRateIsSlowEnoughToKeepTheHeadInView() const
+    {
+        // User-facing decision: pointer look is deliberately slower than the
+        // original 0.25 deg/px, so a quick sweep cannot whip the head out of the
+        // frame. 100 px is now a 10 deg turn, not 25 deg.
+        QCOMPARE(lookTurnFor(100.0, 0.0).yawDeg, -10.0);
+        QCOMPARE(lookTurnFor(0.0, -100.0).pitchDeg, 10.0);
+        QCOMPARE(lookTurnFor(40.0, -20.0).yawDeg, -4.0);
+    }
+
+    void theMiddleButtonResetsTheView() const
+    {
+        // The reset gesture is the middle button, not the corner button: it has
+        // to work while the pointer is hidden and the scene owns the mouse.
+        QVERIFY(isResetViewButton(2, false));  // OgreBites::BUTTON_MIDDLE, SDL host
+        QVERIFY(isResetViewButton(4, true));   // Qt::MiddleButton, Bites' Qt bridge passes it through
+        QVERIFY(!isResetViewButton(4, false)); // SDL_BUTTON_X1 is also 4 - never a reset on SDL
+        QVERIFY(!isResetViewButton(1, true));  // BUTTON_LEFT - a shot/pick, not a reset
+        QVERIFY(!isResetViewButton(3, true));  // BUTTON_RIGHT
+        QVERIFY(!isResetViewButton(0, true));  // no button
+    }
+
     void lookStepsComeFromDeliveredPositions() const
     {
         // A 1024x768 window, centre (512,384): the middle half is a trusted
