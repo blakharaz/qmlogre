@@ -181,9 +181,9 @@ void uninstallQtPrimaryWindowWatch(QObject* watch)
 {
     if (!watch)
         return;
+    std::unique_ptr<QObject> owned(watch);
     if (QCoreApplication* app = QCoreApplication::instance())
         app->removeEventFilter(watch);
-    delete watch;
 }
 
 void resizeOgreWindowToPixels(Ogre::RenderWindow* win, const QWindow* qtWindow, qreal dpr)

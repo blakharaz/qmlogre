@@ -84,14 +84,15 @@ struct OverlayAppliedState
 ///    to restore it even when the dimensions still match the last commit.
 inline OverlayResizeAction overlayResizeAction(int winW, int winH, qreal dpr, const OverlayAppliedState& applied)
 {
-    const OverlayGeometry geom = overlayGeometry(winW, winH, dpr);
-    if (winW != applied.winW || winH != applied.winH || geom.pixelW != applied.pixelW || geom.pixelH != applied.pixelH)
-        return OverlayResizeAction::Resize;
+    using enum OverlayResizeAction;
+    if (const OverlayGeometry geom = overlayGeometry(winW, winH, dpr);
+        winW != applied.winW || winH != applied.winH || geom.pixelW != applied.pixelW || geom.pixelH != applied.pixelH)
+        return Resize;
     if (!applied.hasTexture)
-        return OverlayResizeAction::Resize;
+        return Resize;
     if (!qFuzzyCompare(normalizeDpr(dpr), normalizeDpr(applied.targetDpr)))
-        return OverlayResizeAction::UpdateTargetRatio;
-    return OverlayResizeAction::None;
+        return UpdateTargetRatio;
+    return None;
 }
 
 /// True when two events saw the same window ratio. A ratio change between two

@@ -431,7 +431,17 @@ protected:
             // Base::setup(), which made Bites install its own application filter.
             if (QWindow* qt = nativeWindow())
                 mQtWatch = installQtPrimaryWindowWatch(
-                    qt, [this] { applyPrimaryWindowGeometry(); },
+                    qt,
+                    [this]
+                    {
+                        const QWindow* window = nativeWindow();
+                        Ogre::RenderWindow* win = this->getRenderWindow();
+                        if (!window || !win)
+                            return;
+                        const qreal dpr = window->devicePixelRatio();
+                        resizeOgreWindowToPixels(win, window, dpr);
+                        mHost.resize(window->width(), window->height(), dpr);
+                    },
                     [this](const QPointF& position) { mPointerPosition = position; });
 
             // The device pixel ratio has to reach the host before the overlay is
@@ -482,24 +492,6 @@ protected:
     }
 
 private:
-    /// Re-reads the primary window's logical size, ratio and physical drawable
-    /// size and updates the render window and overlay once - shared by the
-    /// resize callback and a DPR-only screen change (which Qt signals without a
-    /// QResizeEvent, so Bites' resize hook never runs).
-    void applyPrimaryWindowGeometry()
-    {
-        if constexpr (kQtWindow)
-        {
-            const QWindow* qt = nativeWindow();
-            Ogre::RenderWindow* win = this->getRenderWindow();
-            if (!qt || !win)
-                return;
-            const qreal dpr = qt->devicePixelRatio();
-            resizeOgreWindowToPixels(win, qt, dpr);
-            mHost.resize(qt->width(), qt->height(), dpr);
-        }
-    }
-
     /// The QWindow paired with `win` in Bites' window list, or nullptr when the
     /// render window has no Qt native window (secondary windows created through
     /// a non-Qt path on the Qt host, or an unknown handle).

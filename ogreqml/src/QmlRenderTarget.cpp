@@ -159,8 +159,8 @@ bool QmlRenderTarget::createOgreTexture(int w, int h)
     // usage. It also has to be exactly the window - there is no readback into a corner
     // of a larger texture, so no UV sub-region either.
     const Ogre::uint32 usage = isDirect() ? Ogre::TU_RENDERTARGET : Ogre::TU_DYNAMIC_WRITE_ONLY;
-    Ogre::TexturePtr texture = Ogre::TextureManager::getSingleton().createManual(name, "General", Ogre::TEX_TYPE_2D, w,
-                                                                                 h, 1, 0, Ogre::PF_A8R8G8B8, usage);
+    auto texture = Ogre::TextureManager::getSingleton().createManual(name, "General", Ogre::TEX_TYPE_2D, w, h, 1, 0,
+                                                                     Ogre::PF_A8R8G8B8, usage);
 
     if (!texture)
     {
@@ -178,7 +178,7 @@ bool QmlRenderTarget::createOgreTexture(int w, int h)
         texture->getBuffer()->blitFromMemory(box, Ogre::Box(0, 0, 1, 1));
     }
 
-    mTexture = std::move(texture);
+    mTexture = texture;
     mTexName = name;
     mTexW = w;
     mTexH = h;
