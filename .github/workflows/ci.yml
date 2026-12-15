@@ -380,9 +380,14 @@ jobs:
       # scaling math, renderer-name matching, sync-ack parsing. No display, no
       # GPU - they run in every matrix leg (ctest is CMake's runner; the suites
       # are Qt Test executables registered via add_test).
+      # `-LE smoke` excludes the one case that is not a unit test: smoke_overlay_gl
+      # is registered here too (the runner image has xvfb-run), but these legs install
+      # no display/GL runtime - the `smoke` job owns it, and running the case in four
+      # legs would only repeat it and fail it for missing libraries (measured on the
+      # first run of this PR: "no Qt platform plugin could be initialized" in every leg).
       - name: Unit tests (CTest)
         if: needs.validate.outputs.needs_ogre_qt == 'true'
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -LE smoke
 
       # The zero-copy overlay path is conditional by design; once the repo
       # carries the Vulkan backend sources, CI must prove it compiled rather
@@ -399,6 +404,260 @@ jobs:
             || { echo "OGREQML_VULKAN_DIRECT was not enabled - toolchain is incomplete"; \
                  grep -i vulkan build/CMakeFiles/CMakeConfigureLog.yaml || true; exit 1; }
 
+  # Headless smoke run (issue #4): the real binary on a virtual X server with Mesa
+  # software GL (llvmpipe), so the thing no unit test can reach - the QML overlay pump
+  # compositing into an Ogre texture (PLAN.md §7c) - is asserted automatically. The
+  # case itself is registered by CMake (`smoke_overlay_gl`: xvfb-run + `--frames 60
+  # --exit`, exit 0 only when the overlay produced a frame); this job supplies what the
+  # build legs deliberately do not: xvfb, the software GL stack, Qt's XCB runtime libs.
+  # A separate job rather than a step in the matrix: software GL has no place in four
+  # legs, and the log + frame artifacts belong to one run.
+  smoke:
+    runs-on: ubuntu-26.04
+    needs: [deps, validate, changes]
+    if: >-
+      always() && (needs.deps.result == 'success' || needs.deps.result == 'skipped') &&
+      needs.validate.outputs.needs_ogre_qt == 'true' &&
+      needs.validate.outputs.has_sources == 'true' &&
+      needs.changes.outputs.build == 'true'
+    steps:
+      - uses: actions/checkout@v5
+
+      # Two sets: what a build leg already installs, plus the runtime of everything the
+      # run loads. The build legs install only what *compiling* needs and never start the
+      # app, so they get away with it; starting it is a different closure:
+      # - Qt's XCB runtime set (`ldd` of Qt's xcb platform plugin - aqt's Qt loads the
+      #   system's XCB libraries),
+      # - `libpugixml1v5` + `libxrandr2`: the union of the NEEDED entries of every
+      #   `.so` in the Ogre toolchain tarball (readelf over all 51 of them) besides the
+      #   Ogre/Qt sonames themselves and the GL/X11 set. The first CI run proved it:
+      #   Plugin_DotScene aborted the process with "libpugixml.so.1: cannot open shared
+      #   object file",
+      # - xvfb for the virtual X server, mesa-utils for the GL probe, imagemagick +
+      #   x11-utils for the screenshot grabbers,
+      # - libegl-mesa0 + libglx-mesa0 + libgl1-mesa-dri: the EGL/GLX vendor libraries
+      #   and the llvmpipe driver (`swrast_dri.so`). CI_PLAN §4 still names
+      #   `libegl1-mesa`, which Ubuntu dropped after 22.04 (measured: it exists only in
+      #   jammy, while resolute ships libegl-mesa0 instead).
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config ccache \
+            libglvnd-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxcb1-dev libxrandr2 \
+            libvulkan-dev \
+            libfreetype6-dev \
+            libsdl2-dev libpugixml1v5 \
+            xvfb x11-utils imagemagick mesa-utils \
+            libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xinput0 \
+            libxcb-xkb1 libx11-xcb1 libxkbcommon0 libxkbcommon-x11-0
+
+      - name: Prepare install directories
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
+
+      # Restore-only: `deps` is the single producer of these entries (see its job
+      # comment). The fallback below fetches the release tarball into *this* runner
+      # on a miss, but the post step must not publish another toolchain cache.
+      - name: Cache Qt
+        id: cache-qt
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Cache Ogre
+        id: cache-ogre
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      # Cache-miss fallback (review finding): deps normally warms these keys, but a
+      # shared cache can miss (eviction, fork). Without this the job stops at
+      # Configure before CTest even though the release packages are published.
+      # The same tag and tarballs deps uses; a failed download is a loud error, not
+      # a source rebuild in a second job.
+      - name: Fetch toolchain packages on a cache miss
+        run: |
+          tag="toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}"
+          if [ '${{ steps.cache-qt.outputs.cache-hit }}' != 'true' ]; then
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/${{ github.repository }}/releases/download/$tag/qt-${QT_VERSION}-gcc_64.tar.gz" \
+              -o "$RUNNER_TEMP/qt.tgz" \
+              || { echo "::error::no cached Qt and release package '$tag' is unavailable"; exit 1; }
+            tar -xzf "$RUNNER_TEMP/qt.tgz" -C /opt
+          fi
+          if [ '${{ steps.cache-ogre.outputs.cache-hit }}' != 'true' ]; then
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/${{ github.repository }}/releases/download/$tag/ogre-${OGRE_VERSION}.tar.gz" \
+              -o "$RUNNER_TEMP/ogre.tgz" \
+              || { echo "::error::no cached Ogre and release package '$tag' is unavailable"; exit 1; }
+            tar -xzf "$RUNNER_TEMP/ogre.tgz" -C /usr/local
+          fi
+
+      # Same key as the gcc/Release/static build leg: the smoke run needs the same
+      # configuration the dev machine uses, so it reuses those compiled objects.
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-gcc-Release-v1
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      - name: Build
+        run: cmake --build build --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      # Diagnostic only, never a gate: what GL the virtual display really offers. It
+      # answers the two questions this leg can otherwise only answer by failing - is
+      # llvmpipe reachable through GLX at all, and can EGL initialize on Xvfb (Xvfb
+      # implements no DRI3, and Ogre's GL3+ creates its contexts through EGL, so this is
+      # the leg's main external risk; the first CI run showed the DRI3 warning from every
+      # render-system plugin load). The output is kept as an artifact next to the smoke
+      # log so a red gate can be read without re-running anything.
+      - name: Probe the software GL stack (non-gating)
+        run: |
+          probe="$RUNNER_TEMP/probe.log"
+          {
+            echo "--- GLX: xvfb-run glxinfo -B ---"
+            env LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a glxinfo -B
+            echo "--- EGL: init + pbuffer + core context ---"
+            cat > "$RUNNER_TEMP/eglprobe.c" <<'EOS'
+            #include <EGL/egl.h>
+            #include <GL/gl.h>
+            #include <stdio.h>
+            int main(void)
+            {
+                const EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+                if (dpy == EGL_NO_DISPLAY) { printf("eglGetDisplay: EGL_NO_DISPLAY\n"); return 1; }
+                if (!eglInitialize(dpy, NULL, NULL)) { printf("eglInitialize: 0x%x\n", eglGetError()); return 1; }
+                const EGLint cfgAttribs[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+                                              EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
+                EGLint num = 0;
+                EGLConfig cfg;
+                if (!eglChooseConfig(dpy, cfgAttribs, &cfg, 1, &num) || num == 0)
+                    { printf("eglChooseConfig: 0x%x, %d configs\n", eglGetError(), num); return 1; }
+                const EGLint pbuf[] = { EGL_WIDTH, 64, EGL_HEIGHT, 64, EGL_NONE };
+                const EGLSurface surf = eglCreatePbufferSurface(dpy, cfg, pbuf);
+                if (surf == EGL_NO_SURFACE) { printf("eglCreatePbufferSurface: 0x%x\n", eglGetError()); return 1; }
+                if (!eglBindAPI(EGL_OPENGL_API)) { printf("eglBindAPI: 0x%x\n", eglGetError()); return 1; }
+                const EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, (const EGLint[]){ EGL_NONE });
+                if (ctx == EGL_NO_CONTEXT) { printf("eglCreateContext: 0x%x\n", eglGetError()); return 1; }
+                if (!eglMakeCurrent(dpy, surf, surf, ctx)) { printf("eglMakeCurrent: 0x%x\n", eglGetError()); return 1; }
+                printf("EGL ok: GL_VERSION=%s GL_RENDERER=%s\n",
+                       glGetString(GL_VERSION), glGetString(GL_RENDERER));
+                return 0;
+            }
+          EOS
+            cc "$RUNNER_TEMP/eglprobe.c" -o "$RUNNER_TEMP/eglprobe" -lEGL -lGL
+            env EGL_PLATFORM=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "$RUNNER_TEMP/eglprobe"
+          } > "$probe" 2>&1 || true
+          cat "$probe"
+
+      # The gate. ctest's exit status is the app's verdict (`--exit` makes the process
+      # exit 0 only when the overlay pumped a frame), and the grep below guards the
+      # other way this could silently go green: a regex matching no test at all.
+      - name: Headless smoke run (CTest)
+        run: |
+          set -o pipefail
+          ctest --test-dir build -R '^smoke_overlay_gl$' --output-on-failure 2>&1 |
+            tee "$RUNNER_TEMP/smoke.log"
+          grep -q '100% tests passed' "$RUNNER_TEMP/smoke.log" ||
+            { echo "::error::the smoke_overlay_gl case did not run or did not pass"; exit 1; }
+
+      # One frame with the overlay up, as an artifact for a human to look at - no
+      # automated check ever reads it, and it is not the gate (the step above is), so a
+      # missing capture is not an error. The run is started in the background because
+      # the grab has to happen while the window is mapped: the log's readiness line
+      # comes before the render loop, so the script waits for it, lets the overlay draw
+      # a few frames, grabs the root window, and then lets the run finish at its budget.
+      # The budget has to be well past the grab: the render loop runs at ~58 fps (measured:
+      # 60 frames = 1.29 s, 600 frames = 10.59 s wall), so a 200-frame budget would end at
+      # ~3.7 s - inside the readiness poll + `sleep 3` - and the grab would photograph an
+      # empty root window. 600 frames ends at ~10.6 s, i.e. ~7 s after the grab, and under
+      # software GL the loop is slower still, which only widens that margin. The timeout is
+      # the outer bound (it also bounds the wait if llvmpipe draws this at a few fps).
+      - name: Capture one composited frame
+        if: always()
+        run: |
+          out="$RUNNER_TEMP/smoke-artifacts"
+          mkdir -p "$out"
+          cat > "$RUNNER_TEMP/capture.sh" <<'EOS'
+          #!/bin/sh
+          out=$1
+          shift
+          timeout 180s "$@" > "$out/app.log" 2>&1 &
+          app=$!
+          i=0
+          while [ "$i" -lt 120 ] && ! grep -q 'Overlay path:' "$out/app.log" 2>/dev/null; do
+            i=$((i + 1))
+            sleep 1
+          done
+          sleep 3
+          # Two grabbers, both bounded by a timeout. `xwd` (x11-utils) piped through
+          # ImageMagick is first because it is the one measured working on the runner;
+          # `import` was second there - with --no-install-recommends ImageMagick's X11
+          # coder is not guaranteed to be installed, and ImageMagick's `import` also
+          # waits for an interactive window pick when its -window argument does not
+          # resolve (measured locally: it hangs). A missing frame is not an error
+          # either - the log artifact carries the verdict.
+          timeout 20s sh -c 'xwd -root -silent | convert xwd:- png:-' > "$out/screenshot.png" 2>/dev/null ||
+            timeout 20s import -window root "$out/screenshot.png" 2>/dev/null || true
+          # Measured, not judged: the one automated question worth asking of this artifact is
+          # whether it holds anything at all. stddev == 0 means a single flat colour, i.e. the
+          # empty root window - measured on the runner, where the 200-frame grab was
+          # 'mean=0 stddev=0' (taken after its budget had already ended) and the 600-frame
+          # grab 'mean=0.119379 stddev=0.133665'. The statistics say nothing about whether the
+          # frame is *correct*: panel presence, position and scaling stay the human checklist,
+          # and this step stays non-gating - hence a warning, not a failure.
+          mean=$(identify -format '%[fx:mean]' "$out/screenshot.png" 2>/dev/null || true)
+          stddev=$(identify -format '%[fx:standard_deviation]' "$out/screenshot.png" 2>/dev/null || true)
+          if [ -n "$stddev" ]; then
+            echo "captured $(identify -format '%wx%H depth=%z' "$out/screenshot.png") mean=$mean stddev=$stddev"
+            if [ "$stddev" = "0" ]; then
+              echo "::warning::the captured frame is one flat colour - nothing was composited into it"
+            fi
+          fi
+          # No `kill`: the run ends itself at its budget, which is also what makes the
+          # ordered teardown and the `Smoke run` verdict line appear in this log.
+          wait "$app" || true
+          grep -E 'Using render system|Overlay path|Smoke run' "$out/app.log" || true
+          if [ ! -s "$out/screenshot.png" ]; then
+            rm -f "$out/screenshot.png" # a failed grab leaves an empty file behind
+            echo "::warning::no screenshot captured - the log artifact still tells the story"
+          fi
+          EOS
+          chmod +x "$RUNNER_TEMP/capture.sh"
+          xvfb-run -a "$RUNNER_TEMP/capture.sh" "$out" ./run.sh --renderer=3+ --no-media --frames=600 --exit
+
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-run
+          path: |
+            ${{ runner.temp }}/smoke.log
+            ${{ runner.temp }}/probe.log
+            ${{ runner.temp }}/smoke-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
 
   # SonarQube Cloud analysis runs on EVERY PR/push, independent of the source
   # path filter: it is a merge gate and must fail closed even on a docs-only PR.
@@ -544,7 +803,7 @@ jobs:
       - name: Unit tests + coverage XML
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         run: |
-          ctest --test-dir build-sonar --output-on-failure
+          ctest --test-dir build-sonar --output-on-failure -LE smoke
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcovr
           gcovr --root . --object-dir build-sonar \
@@ -572,7 +831,7 @@ jobs:
   # is fragile. This gate aggregates every job's result under a fixed name.
   ci-gate:
     runs-on: ubuntu-26.04
-    needs: [validate, style, changes, deps, build, sonar]
+    needs: [validate, style, changes, deps, build, smoke, sonar]
     if: always()
     env:
       VALIDATE: ${{ needs.validate.result }}
@@ -580,12 +839,13 @@ jobs:
       CHANGES: ${{ needs.changes.result }}
       DEPS: ${{ needs.deps.result }}
       BUILD: ${{ needs.build.result }}
+      SMOKE: ${{ needs.smoke.result }}
       SONAR: ${{ needs.sonar.result }}
     steps:
       - name: Verify all required jobs passed or were skipped
         run: |
           failed=0
-          for job in VALIDATE STYLE CHANGES DEPS BUILD SONAR; do
+          for job in VALIDATE STYLE CHANGES DEPS BUILD SMOKE SONAR; do
             result="${!job}"
             echo "$job=$result"
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then

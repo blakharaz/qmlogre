@@ -20,7 +20,10 @@ Qt 6.8+ only, today.
    initialized — `Using render system` is earlier and not sufficient) and no
    `failed to initialize the QML overlay` line: without a saved `ogre.cfg` or
    `--renderer`, Bites' config dialog sits waiting (also exit 124), and a dead
-   overlay only logs a warning while the demo keeps running.
+   overlay only logs a warning while the demo keeps running. The one exception to
+   `run.sh` is the `smoke_overlay_gl` CTest case: it runs the binary under `xvfb-run`
+   with `run.sh`'s exports as a CTest `ENVIRONMENT` property (a shell script in front of
+   a test would hide the flags and the exit status CI asserts on).
 3. **PLAN.md is the engineering memory.** Runtime facts discovered while
    working go into PLAN.md (with the measurement setup); stale or wrong
    numbers get explicitly corrected, not silently deleted. Code comments here
@@ -45,6 +48,11 @@ Qt 6.8+ only, today.
 cmake -S . -B build -G Ninja && cmake --build build -j   # demo + ogreqml + tests
 ctest --test-dir build --output-on-failure               # the only automated tests
 ./run.sh [--renderer=<frag>] [--ui-scale=…] [--windowing=qt|sdl] [--direct]
+./run.sh --renderer=3+ --no-media --frames=60 --exit      # headless smoke run (#4): exit 0
+                                                         # only if the overlay pump produced
+                                                         # a frame (124 = never terminated)
+ctest --test-dir build -R smoke_overlay_gl                # the same run under xvfb-run —
+                                                         # only registered when xvfb-run exists
 scripts/verify-installed-package.sh                      # install + external-consumer chain
                                                          # (export CMAKE_PREFIX_PATH when Qt is outside system paths)
 ```
