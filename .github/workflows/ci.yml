@@ -462,16 +462,41 @@ jobs:
           sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
 
       - name: Cache Qt
+        id: cache-qt
         uses: actions/cache@v5
         with:
           path: ${{ env.QT_DIR }}
           key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
 
       - name: Cache Ogre
+        id: cache-ogre
         uses: actions/cache@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
           key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      # Cache-miss fallback (review finding): deps normally warms these keys, but a
+      # shared cache can miss (eviction, fork). Without this the job stops at
+      # Configure before CTest even though the release packages are published.
+      # The same tag and tarballs deps uses; a failed download is a loud error, not
+      # a source rebuild in a second job.
+      - name: Fetch toolchain packages on a cache miss
+        run: |
+          tag="toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}"
+          if [ '${{ steps.cache-qt.outputs.cache-hit }}' != 'true' ]; then
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/${{ github.repository }}/releases/download/$tag/qt-${QT_VERSION}-gcc_64.tar.gz" \
+              -o "$RUNNER_TEMP/qt.tgz" \
+              || { echo "::error::no cached Qt and release package '$tag' is unavailable"; exit 1; }
+            tar -xzf "$RUNNER_TEMP/qt.tgz" -C /opt
+          fi
+          if [ '${{ steps.cache-ogre.outputs.cache-hit }}' != 'true' ]; then
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/${{ github.repository }}/releases/download/$tag/ogre-${OGRE_VERSION}.tar.gz" \
+              -o "$RUNNER_TEMP/ogre.tgz" \
+              || { echo "::error::no cached Ogre and release package '$tag' is unavailable"; exit 1; }
+            tar -xzf "$RUNNER_TEMP/ogre.tgz" -C /usr/local
+          fi
 
       # Same key as the gcc/Release/static build leg: the smoke run needs the same
       # configuration the dev machine uses, so it reuses those compiled objects.

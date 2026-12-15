@@ -1959,6 +1959,21 @@ red on one new issue:**
   no Vulkan driver (`vkCreateInstance: Found no drivers!`).
 
 
+**Fifth and sixth CI runs (49180346757, 49543845348) — green; two more review findings closed:**
+
+- Run 5 (branch head `9a0b624`): `smoke_overlay_gl … Passed 1.90 sec`, `captured 1280x1024
+  depth=8 mean=0.119379 stddev=0.133665`, all jobs green. Run 6 (head `87a39a9`): all jobs green
+  again after the `--frames=` fix and the PLAN.md wording correction; every check run success,
+  Sonar gate OK, `ci-gate` success.
+- Minor architecture finding: the smoke job restored both toolchain trees from `actions/cache`
+  with no release-package fallback, so a shared-cache miss could stop it at Configure before
+  CTest even though `deps` had succeeded and the release assets existed. It now fetches the same
+  tag/tarballs `deps` uses when either restore misses. The branch logic was exercised locally
+  with stubbed `curl`/`tar`: both hits → 0 calls; Qt hit / Ogre miss → only the Ogre download +
+  extract; both miss → both pairs, with the exact URLs
+  `.../toolchain-ogre-14.5.2-qt-6.12.1-v3/{qt-6.12.1-gcc_64,ogre-v14.5.2}.tar.gz`. A failed
+  download errors loudly rather than rebuilding a second toolchain in the smoke job.
+
 Corrected package facts (CI_PLAN §3/§4 named `libegl1-mesa`, which does not exist on the
 runner image): Ubuntu 26.04 *resolute* has no `libegl1-mesa` — it was a transitional dummy,
 last present in 22.04. The EGL vendor library plus `/usr/share/glvnd/egl_vendor.d/50_mesa.json`
