@@ -73,7 +73,7 @@ private slots:
 
     void fractionalQtPositionsRecoverTheirExactPhysicalPixel() const
     {
-        // The measured decoding (PLAN.md §18): physical x1201 arrives through Qt as the raw
+        // The measured decoding (PLAN.md §19): physical x1201 arrives through Qt as the raw
         // logical position 1201 / 1.5 = 800.666..., which scales back to 1201.
         // Bites' rounded int (801) would instead multiply to 1201.5 and pick
         // pixel 1202. The last valid pixel of a 1022-pixel drawable (1021) maps
