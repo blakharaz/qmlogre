@@ -1795,6 +1795,205 @@ Realistic order (each stage independently useful, strictly in this dependency or
 Non-goals for now: OS-native packaging (apt / Homebrew); Homebrew only gets interesting when the
 macOS track (§15) turns real.
 
+### 18. CI: headless smoke run (issue #4, landed)
+
+Goal: make §7c's pump — QML drawing into the Ogre texture — a CI assertion instead of a
+manual eyeball. The demo gained a frame budget plus a verdict, and CI runs it under a
+virtual X server with software GL.
+
+Flags (demo-side, `main.cpp`): `--frames N` (budget, also `OGREQML_FRAMES`), `--exit` (end
+the process at the budget; without it the verdict is only logged and the window stays open)
+and `--no-media` (`OGREQML_MEDIA_FREE=1`, scene without `ogrehead.mesh`). `SmokeWatch`
+(main.cpp) counts `frameEnded` and reads `QmlRenderTarget::overlayFrames()`; the decision
+itself is `SmokeRules::evaluate` (`SmokeRules.h`, headless-tested in
+`tests/test_smoke_rules.cpp`). Exit status *is* the verdict: 0 = the budget was reached and
+the overlay pumped at least one frame, 1 = budget reached with zero overlay frames, and also
+1 when the run ended before the budget (window closed early).
+
+Media question from #4 (options a/b/c): answered with **(c)**. Measured by listing the
+toolchain release tarball (`toolchain-ogre-14.5.2-qt-6.12.1-v3/ogre-v14.5.2.tar.gz`): with
+`OGRE_BUILD_SAMPLES=OFF` Ogre installs only `Media/Main`, `Media/packs`, `Media/RTShaderLib`
+and `Media/Terrain` — there is no `Media/models` and no `Media/materials`, so
+`ogrehead.mesh` is not in the CI tree at all. Copying it in (option b) is unnecessary: the
+overlay under test needs no Ogre media, so `--no-media` keeps camera + lights + viewport and
+drops the entity, and `declare/loadSceneResources` register nothing for it.
+`SceneClickInput` already early-returns on a null `headEntity`, so no input path had to change.
+Two related measurements (scratch build pointing the two demo media locations at non-existent
+directories, reverted afterwards): with the head entity enabled the run **aborts (134)** on
+the mesh lookup — that is what CI would hit without `--no-media`; with `--no-media` the same
+missing locations are simply never referenced and the run still passes. A missing
+`FileSystem` location by itself is not an error in Ogre 14 (`FileSystemArchive`'s ctor does
+not validate the directory).
+
+Measured (dev machine, X11 + GL3+ on a real GPU — **not** the CI runner):
+
+- `./run.sh --renderer=3+ --frames 60 --exit` → exit 0,
+  `Smoke run PASSED : 60 composited frames, 4 overlay frames (budget 60)`; identical with
+  `--no-media` (5 overlay frames on a repeat). The pump runs far below the scene rate
+  because of the dirty flag, which is exactly why the rule asserts **≥ 1** pumped frame
+  rather than one per composited frame.
+- #4's acceptance criterion: freezing the counter (`if (false && drew && handedOver)` in
+  `QmlRenderTarget::renderIfDirty`) → `Smoke run FAILED : 60 composited frames, 0 overlay
+  frames` + exit 1. The scratch edit was reverted in the same session; `git diff` over the
+  branch shows no remnant.
+- Argument validation: `--exit` without `--frames`, and `--frames=abc`, both exit 1 with a
+  message before any window is created.
+- `--frames` and `OGREQML_FRAMES` go through one seam function, `SmokeRules::parseFrameBudget`
+  (written test-first; the red run was measured as `'parseFrameBudget' is not a member of
+  'SmokeRules'`, the green one inside the same 12-suite `ctest`). Anything that is not a
+  positive integer is rejected before a window exists — otherwise a typo silently becomes an
+  unbounded run, i.e. a CI job that times out instead of one that says what was wrong.
+  Measured through `run.sh`: `--frames=abc`, `--frames=0` and `OGREQML_FRAMES=abc` each exit 1
+  with the message; `OGREQML_FRAMES=60 --exit` exits 0 with the `Smoke run PASSED` line.
+- Corrected after review: "empty means not given" was only true for `OGREQML_FRAMES`. Qt 6.12.1
+  treats `--frames=` as a *set* option with an empty value — measured with a headless
+  `QCommandLineParser` program, `isSet=1 value=<>` — so the CLI path silently dropped the
+  budget: baseline `timeout 12s ./run.sh --renderer=3+ --no-media --frames=` exited **124**
+  (unbounded), overlay up. The seam now takes `emptyMeansUnset` (default true for the env var,
+  false for the CLI); test-first red was measured as `too many arguments to function
+  'int SmokeRules::parseFrameBudget(const QString&, bool&)'`. After the fix the same command
+  exits **1** with `--frames expects a positive frame count, got `, `OGREQML_FRAMES=` still
+  means unset (`--exit` then says `--exit needs --frames N`) and `--frames=60 --exit` still
+  passes (`Smoke run PASSED : 60 composited frames, 4 overlay frames`).
+- Both windowing hosts end *in order* from the budget (`frameEnded` → `queueEndRendering()`):
+  the Qt host and `--windowing=sdl` each log `Render loop ended by a quit request, quitting`
+  followed by the ordered ResourceManager teardown, then exit 0. No signal needed, so the CI
+  job never has to kill a run.
+- The CTest case `smoke_overlay_gl` (`xvfb-run -a` + `$<TARGET_FILE:OgreQmlProto>
+  --renderer=3+ --no-media --frames=60 --exit`) is registered only when `xvfb-run` exists.
+  On this box the configure step logs `no xvfb-run found - the headless smoke case is not
+  registered` and `ctest -N` lists the 11 Qt-only suites — i.e. a missing virtual display
+  never turns into a red test.
+
+- That registration's *plumbing* was measured here too, without a virtual display: configuring
+  with `-DOGREQML_XVFB_RUN=<shim>` (a three-line stand-in that drops `-a` and execs the rest)
+  registers the case, and `ctest -R '^smoke_overlay_gl$'` then passes it in 1.23 s with the
+  case's own `ENVIRONMENT` in effect — `LIBGL_ALWAYS_SOFTWARE=1` included, so this was software
+  GL as well. `ctest -N` lists it, the `smoke` label shows in the label summary, and
+  re-configuring with an empty `OGREQML_XVFB_RUN` prints the "not registered" line again and
+  the suite count drops back to 12. Only the Xvfb server itself could not be reproduced here.
+
+Corrected, not deleted: this section used to leave "the Xvfb + llvmpipe leg and the screenshot
+grab" as open questions. The second CI run below measured both, so they are closed; what stays
+a limit of this machine is running an Xvfb server and grabbing a frame here, not whether the leg
+works.
+
+**First CI run of this branch (run 49174808647) — measured, and what it changed:**
+
+- `xvfb-run` *is* in the `ubuntu-26.04` runner image, so the case registered in every leg and
+  plain `ctest` picked it up: the four build legs and the sonar leg each failed it with
+  `This application failed to start because no Qt platform plugin could be initialized` —
+  those legs install only what *compiling* needs. Their invocations are now
+  `ctest … -LE smoke`; the `smoke` job owns the one case that is not a unit test.
+- In the smoke job the run aborted while loading plugins:
+  `InternalErrorException: Could not load dynamic library …/Plugin_DotScene. System Error:
+  libpugixml.so.1: cannot open shared object file`. The runtime closure was then measured
+  rather than guessed: the `NEEDED` union of all 51 `.so` files in the toolchain tarball
+  (`readelf -d`) is the Ogre/Qt sonames plus `libEGL`, `libGLX`, `libOpenGL`, `libX11`,
+  `libSDL2-2.0`, `libfreetype`, `libz`, **`libpugixml.so.1`** and **`libXrandr.so.2`**;
+  `readelf -d` on `build/OgreQmlProto` adds only `libxcb`/`libXext` (the component's X11
+  links). So the job installs `libpugixml1v5` and `libxrandr2`. Package existence was checked
+  against the resolute archive indexes: `libpugixml1v5`, `xvfb`, `imagemagick`, `mesa-utils`
+  and `libsdl2-dev` are in *universe*, the rest of the CI package set in *main*.
+- Every render-system plugin load in that run logs
+  `MESA-EGL: warning: DRI3 error: Could not get DRI3 device` — Xvfb implements no DRI3 and
+  Ogre's GL3+ creates its contexts through EGL (§12), so EGL-on-Xvfb is the leg's main
+  external risk. The case now also sets `LIBGL_ALWAYS_SOFTWARE=1` (pins Mesa to llvmpipe) and
+  the job has a non-gating probe step: `glxinfo -B` plus a ~25-line EGL program
+  (`eglInitialize` → pbuffer → core context → `GL_VERSION`/`GL_RENDERER`), kept as the
+  `probe.log` artifact so a red gate can be read without re-running anything.
+- The probe program *was* compiled and run here (Mesa 26.3.1): with
+  `LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=x11` on the real X server it prints
+  `EGL ok: GL_VERSION=4.6 (Compatibility Profile) Mesa 26.3.1 GL_RENDERER=llvmpipe (LLVM
+  23.1.5, 256 bits)` — llvmpipe through EGL on X11 does give a GL 3.3+ context **when DRI3 is
+  available**. Whether Mesa's EGL still reaches swrast when DRI3 is absent could not be measured
+  on this box (no Xvfb here) — the probe step measures it on the runner, and the second run
+  below says it does.
+- Also visible there: the Vulkan plugin logs `vkCreateInstance: Found no drivers!` and a
+  `RenderingAPIException` warning, i.e. that runner has no Vulkan driver at all. The `--direct`
+  zero-copy path therefore stays outside this job — only the readback path is gated.
+
+**Second CI run (49177363565) — the leg is green, and it answered the EGL question:**
+
+- Probe: Xvfb + Mesa 26.2.4 reports `direct rendering: Yes` and `OpenGL renderer string:
+  llvmpipe (LLVM 22.1.2, 256 bits)` (GLX max core/compat 4.6, GLES 3.2) and the probe program
+  prints `EGL ok: GL_VERSION=4.6 (Compatibility Profile) … GL_RENDERER=llvmpipe`. So with
+  `LIBGL_ALWAYS_SOFTWARE=1` pinning the software driver, EGL reaches llvmpipe on Xvfb *without*
+  DRI3 — the `MESA-EGL: warning: DRI3 error` lines at every plugin load are about acceleration,
+  not a failure. The app runs on that stack: its own log line reads `GL_VERSION = 4.6.0.0`.
+- Gate: `smoke_overlay_gl … Passed 1.45 sec`, `100% tests passed out of 1`. Under llvmpipe the
+  60-frame budget is still ~58 fps, i.e. software GL is no slower here than the dev machine's
+  GPU for this scene.
+- Capture run's log: `Overlay path: readback (frame copied through memory)` and
+  `Smoke run PASSED : 200 composited frames, 5 overlay frames (budget 200)` — the pump works
+  headless too, same decoupling as on the dev machine.
+- The frame artifact, however, was blank: 295 bytes, `1280x1024 depth=1 mean=0 stddev=0` = the
+  empty root window, grabbed after the 200-frame budget had already ended. That is the race
+  CodeRabbit found; the capture budget is now 600 frames (≈10.6 s) and the grab order is
+  `xwd -root -silent | convert xwd:-` first, because that pair produced a file on the runner
+  (ImageMagick's `import` is only the fallback — `--no-install-recommends` does not guarantee
+  its X11 coder, and locally it errors on `-window root` and hangs on an unresolvable window).
+
+**Third CI run (49177574811) — the 600-frame budget produced a real frame; the Sonar gate went
+red on one new issue:**
+
+- Capture: `Smoke run PASSED : 600 composited frames, 11 overlay frames (budget 600)` and the
+  artifact measures `1280x1024 depth=8 mean=0.119379 stddev=0.133665` — not a blank window.
+  Corrected after review: the pipeline does **not** assert blankness — it logs
+  `identify -format … mean/stddev` and emits a `::warning::` when `stddev` is `0`, and the
+  capture step stays non-gating; the gate is the CTest case. Judging what a frame looks like is
+  a human call in this repo, so the bot's request was answered with numbers for the machine and
+  a checklist in the chat reply, not by turning the screenshot into a gate.
+- `smoke` job green; the leg that failed was Sonar: gate condition `new_violations > 0` with
+  exactly one MINOR `cpp:S6177` at `SmokeRules.h:44` ("Reduce verbosity with `using enum`"),
+  i.e. a finding created by the new seam itself. Fixed with `using enum Decision` in `evaluate`
+  and `exitCode`; the next scan reports the issue CLOSED and the gate OK.
+
+**Fourth CI run (49179143591) — everything green, including the capture step's own measurement:**
+
+- `smoke_overlay_gl … Passed 1.46 sec`, `100% tests passed out of 1`; the capture step logs
+  `captured 1280x1024, mean=0.119379 stddev=0.133665` and
+  `Smoke run PASSED : 600 composited frames, 11 overlay frames (budget 600)`.
+- Sonar leg green (gate OK, open PR issues: the S6177 one CLOSED), all four build legs green,
+  `ci-gate` green. The `--direct`/Vulkan path is still not gated anywhere: that runner image has
+  no Vulkan driver (`vkCreateInstance: Found no drivers!`).
+
+
+**Fifth and sixth CI runs (49180346757, 49543845348) — green; two more review findings closed:**
+
+- Run 5 (branch head `9a0b624`): `smoke_overlay_gl … Passed 1.90 sec`, `captured 1280x1024
+  depth=8 mean=0.119379 stddev=0.133665`, all jobs green. Run 6 (head `87a39a9`): all jobs green
+  again after the `--frames=` fix and the PLAN.md wording correction; every check run success,
+  Sonar gate OK, `ci-gate` success.
+- Minor architecture finding: the smoke job restored both toolchain trees from `actions/cache`
+  with no release-package fallback, so a shared-cache miss could stop it at Configure before
+  CTest even though `deps` had succeeded and the release assets existed. It now fetches the same
+  tag/tarballs `deps` uses when either restore misses. The branch logic was exercised locally
+  with stubbed `curl`/`tar`: both hits → 0 calls; Qt hit / Ogre miss → only the Ogre download +
+  extract; both miss → both pairs, with the exact URLs
+  `.../toolchain-ogre-14.5.2-qt-6.12.1-v3/{qt-6.12.1-gcc_64,ogre-v14.5.2}.tar.gz`. A failed
+  download errors loudly rather than rebuilding a second toolchain in the smoke job.
+- Corrected after the next review: those two steps must be `actions/cache/restore@v5`, not
+  `actions/cache@v5` — `deps` is the single producer of the Qt/Ogre cache entries, and a cache
+  *save* by smoke after a fallback download would make smoke a second producer. IDs, keys and
+  the fallback step are unchanged; the ccache step stays `actions/cache@v5` (separate key).
+  Verified statically: the smoke job's only `actions/cache@v5` use is that ccache step,
+  `actionlint` clean and the fallback step byte-identical to the measured one.
+
+Corrected package facts (CI_PLAN §3/§4 named `libegl1-mesa`, which does not exist on the
+runner image): Ubuntu 26.04 *resolute* has no `libegl1-mesa` — it was a transitional dummy,
+last present in 22.04. The EGL vendor library plus `/usr/share/glvnd/egl_vendor.d/50_mesa.json`
+come from **`libegl-mesa0`**; llvmpipe is `swrast_dri.so` from **`libgl1-mesa-dri`**; the GLX
+vendor library is **`libglx-mesa0`**. Qt's xcb platform plugin additionally pulls in the system
+XCB runtime set (`ldd` of `libqxcb.so`: `libxcb-cursor0 -icccm4 -image0 -keysyms1 -randr0
+-render-util0 -shape0 -shm0 -sync1 -util1 -xfixes0 -xinput0 -xkb1`, `libx11-xcb1`,
+`libxkbcommon0`, `libxkbcommon-x11-0`) — the build legs never load any of it, because they
+never start the app.
+Also measured: ImageMagick 7's `import -window root out.png` fails on this box ("missing an
+image filename") and `import -window ""` **hangs** waiting for an interactive window pick —
+which is why both CI grabbers are wrapped in `timeout 20s` and a missing screenshot is a
+warning, never a red job.
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there

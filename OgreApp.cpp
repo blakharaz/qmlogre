@@ -4,7 +4,7 @@
 #include <fstream>
 #include <memory>
 
-Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
+Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win, bool withHeadEntity)
 {
     Scene s;
 
@@ -20,10 +20,13 @@ Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
     camNode->setPosition(Ogre::Vector3(0, 0, 100));
     camNode->attachObject(s.camera);
 
-    Ogre::SceneNode* headNode = s.smgr->getRootSceneNode()->createChildSceneNode("headNode");
-    s.headNode = headNode;
-    s.headEntity = s.smgr->createEntity("ogreHead", "ogrehead.mesh");
-    headNode->attachObject(s.headEntity);
+    if (withHeadEntity)
+    {
+        Ogre::SceneNode* headNode = s.smgr->getRootSceneNode()->createChildSceneNode("headNode");
+        s.headNode = headNode;
+        s.headEntity = s.smgr->createEntity("ogreHead", "ogrehead.mesh");
+        headNode->attachObject(s.headEntity);
+    }
 
     Ogre::SceneNode* lightNode = camNode->createChildSceneNode("lightNode");
     Ogre::Light* light = s.smgr->createLight("mainLight");
@@ -52,7 +55,7 @@ Scene setupScene(Ogre::Root* root, Ogre::RenderWindow* win)
     return s;
 }
 
-void declareSceneResources(const Ogre::String& mediaDir)
+void declareSceneResources(const Ogre::String& mediaDir, bool withHeadEntity)
 {
     Ogre::ResourceGroupManager& rgm = Ogre::ResourceGroupManager::getSingleton();
 
@@ -62,9 +65,18 @@ void declareSceneResources(const Ogre::String& mediaDir)
     rgm.addResourceLocation(mediaDir + "/RTShaderLib", "FileSystem", Ogre::RGN_INTERNAL);
 
     // What setupScene() draws: ogrehead.mesh, and the textures of the one material
-    // script it needs (GreenSkin.jpg, spheremap.png, tusk.jpg).
-    rgm.addResourceLocation(mediaDir + "/models", "FileSystem", Ogre::RGN_DEFAULT);
-    rgm.addResourceLocation(mediaDir + "/materials/textures", "FileSystem", Ogre::RGN_DEFAULT);
+    // script it needs (GreenSkin.jpg, spheremap.png, tusk.jpg). Left out for a
+    // media-free scene (--no-media, issue #4): the CI toolchain installs only
+    // Main/packs/RTShaderLib/Terrain from Media - measured by listing the toolchain
+    // release tarball - so these two directories simply are not there. Ogre 14 accepts
+    // a missing FileSystem location without a word (measured), but registering them for
+    // a scene that loads nothing would leave loadSceneResources()'s "script not found"
+    // error in a smoke log where nothing failed.
+    if (withHeadEntity)
+    {
+        rgm.addResourceLocation(mediaDir + "/models", "FileSystem", Ogre::RGN_DEFAULT);
+        rgm.addResourceLocation(mediaDir + "/materials/textures", "FileSystem", Ogre::RGN_DEFAULT);
+    }
 
     // materials/scripts is deliberately *not* a location: a group that contains it
     // is parsed file by file, and the installed tree is full of sample materials
@@ -73,20 +85,26 @@ void declareSceneResources(const Ogre::String& mediaDir)
     // failures from them alone; the one script we want is loaded explicitly below.
 }
 
-void loadSceneResources(const Ogre::String& mediaDir)
+void loadSceneResources(const Ogre::String& mediaDir, bool withHeadEntity)
 {
     const Ogre::String script = mediaDir + "/materials/scripts/Ogre.material";
 
-    if (auto file = std::make_unique<std::ifstream>(script); file->is_open())
+    // A media-free scene (--no-media, issue #4) draws no entity, so there is no
+    // material to parse and no error to report about one.
+    std::unique_ptr<std::ifstream> scriptFile;
+    if (withHeadEntity)
+        scriptFile = std::make_unique<std::ifstream>(script);
+
+    if (scriptFile && scriptFile->is_open())
     {
         // Named "Ogre.material" so script errors point at the file, not the path.
         // freeOnClose=false: this scope's unique_ptr owns the stream, and it
         // outlives the DataStreamPtr.
         Ogre::DataStreamPtr stream(
-            std::make_unique<Ogre::FileStreamDataStream>("Ogre.material", file.get(), false).release());
+            std::make_unique<Ogre::FileStreamDataStream>("Ogre.material", scriptFile.get(), false).release());
         Ogre::MaterialManager::getSingleton().parseScript(stream, Ogre::RGN_DEFAULT);
     }
-    else
+    else if (withHeadEntity)
     {
         // Not fatal: the entity then falls back to untextured passes, and the mesh
         // lookup reports the same broken media directory if that is the cause.

@@ -258,6 +258,7 @@ qt_add_executable(${PROJECT_NAME}
     SceneLookInput.cpp
     CameraMoveInput.h
     CameraMoveInput.cpp
+    SmokeRules.h
     HeavyScene.h
     HeavyScene.cpp
     overlay.qml
@@ -277,3 +278,44 @@ qt_add_resources(${PROJECT_NAME} "qml_overlay"
     PREFIX "/"
     FILES overlay.qml
 )
+
+# ---------------------------------------------------------------------------
+# Headless smoke run (issue #4): the one thing the Qt-only suites in tests/ cannot
+# cover - that the QML overlay pump really composites into an Ogre texture - asserted
+# automatically by running the real binary on a virtual X server with Mesa software GL
+# (llvmpipe). `--frames 60 --exit` ends the run at the frame budget and its exit status
+# is the verdict: 0 only when the overlay produced at least one frame, 1 when the
+# render loop drew and the overlay never did (PLAN.md §7c's silent breakage).
+# `--no-media` because the CI toolchain installs no `Media/models` (measured from the
+# toolchain release tarball - `ogrehead.mesh` is simply not there) and the overlay needs
+# no Ogre media at all.
+#
+# Registered only when xvfb-run exists: without a virtual display the case would fail
+# for the wrong reason, and on such a machine the GPU path is checked by hand through
+# ./run.sh. CI installs xvfb in a dedicated smoke job (which also captures a
+# screenshot artifact); the dev machine's ctest run does not include this case.
+# ---------------------------------------------------------------------------
+if(OGREQML_BUILD_TESTS)
+    find_program(OGREQML_XVFB_RUN xvfb-run)
+    if(OGREQML_XVFB_RUN)
+        add_test(NAME smoke_overlay_gl
+                 COMMAND ${OGREQML_XVFB_RUN} -a
+                         $<TARGET_FILE:${PROJECT_NAME}>
+                         --renderer=3+ --no-media --frames=60 --exit)
+        # The GL combination run.sh exports: Ogre's GL3+ uses EGL, so Qt has to be
+        # forced onto EGL too, over X11 (see run.sh and PLAN.md §12).
+        # LIBGL_ALWAYS_SOFTWARE pins Mesa to llvmpipe: the case always runs on a
+        # virtual display, and without it Mesa first tries the DRI3 path the
+        # renderer's EGL support needs (measured in CI: every render-system plugin
+        # load logs "MESA-EGL: warning: DRI3 error: Could not get DRI3 device").
+        set_tests_properties(smoke_overlay_gl PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1;LIBGL_ALWAYS_SOFTWARE=1"
+            # Software GL draws this run in seconds; the ceiling only catches a run
+            # that hangs (a config dialog waiting for input, a dead windowing host).
+            TIMEOUT 180
+            LABELS "smoke")
+    else()
+        message(STATUS "ogreqml: no xvfb-run found - the headless smoke case is not registered "
+                       "(run ./run.sh to check the overlay on a real display)")
+    endif()
+endif()
