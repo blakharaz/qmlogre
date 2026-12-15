@@ -34,15 +34,19 @@ namespace SmokeRules
     }
 
     /// Reads a frame budget from text - `--frames <count>` and `OGREQML_FRAMES` share
-    /// this, so both reject the same nonsense. An empty string means "not given" (0,
-    /// not an error); anything else has to be a positive integer. Without the check a
-    /// typo (`--frames=abc`) silently becomes an unbounded run, which in CI is a job
-    /// that times out instead of one that says what was wrong.
-    inline int parseFrameBudget(const QString& text, bool& ok)
+    /// this, so both reject the same nonsense: anything that is not a positive integer
+    /// is an error. Without the check a typo silently becomes an unbounded run, which
+    /// in CI is a job that times out instead of one that says what was wrong.
+    ///
+    /// Empty text is the one difference: an unset `OGREQML_FRAMES` means "not given"
+    /// (the default), but QCommandLineParser reports `--frames=` as *set* with an empty
+    /// value (measured with Qt 6.12.1: isSet=1, value=<>), so the CLI passes
+    /// `emptyMeansUnset=false` to reject it rather than silently dropping the budget.
+    inline int parseFrameBudget(const QString& text, bool& ok, bool emptyMeansUnset = true)
     {
         if (text.isEmpty())
         {
-            ok = true;
+            ok = emptyMeansUnset;
             return 0;
         }
 

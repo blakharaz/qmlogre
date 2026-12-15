@@ -636,7 +636,9 @@ static AppSettings settingsFromCommandLine(const QStringList& arguments)
     {
         bool framesOk = true;
         const QString requested = parser.value(QStringLiteral("frames"));
-        settings.frames = SmokeRules::parseFrameBudget(requested, framesOk);
+        // `--frames=` is a *set* option with an empty value in QCommandLineParser, so
+        // empty is an error here even though an unset OGREQML_FRAMES is not.
+        settings.frames = SmokeRules::parseFrameBudget(requested, framesOk, /*emptyMeansUnset=*/false);
         if (!framesOk)
         {
             qCritical().noquote() << "--frames expects a positive frame count, got" << requested;

@@ -76,6 +76,25 @@ private slots:
         }
     }
 
+    void emptyCliBudgetIsAnErrorButEmptyEnvIsNot() const
+    {
+        // QCommandLineParser accepts `--frames=` as a set option with an empty value
+        // (measured with Qt 6.12.1: isSet=1 value=). The CLI path must reject that
+        // instead of silently running without a budget; the environment path keeps
+        // empty as "not given" so an unset variable is not an error.
+        bool ok = true;
+        QCOMPARE(SmokeRules::parseFrameBudget(QString(), ok, /*emptyMeansUnset=*/false), 0);
+        QVERIFY(!ok);
+
+        ok = false;
+        QCOMPARE(SmokeRules::parseFrameBudget(QStringLiteral("60"), ok, /*emptyMeansUnset=*/false), 60);
+        QVERIFY(ok);
+
+        ok = false;
+        QCOMPARE(SmokeRules::parseFrameBudget(QString(), ok), 0);
+        QVERIFY(ok);
+    }
+
     void onlyPassExitsZero() const
     {
         // The smoke job's exit status is a direct function of the decision: a Pass

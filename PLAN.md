@@ -1840,12 +1840,21 @@ Measured (dev machine, X11 + GL3+ on a real GPU — **not** the CI runner):
   message before any window is created.
 - `--frames` and `OGREQML_FRAMES` go through one seam function, `SmokeRules::parseFrameBudget`
   (written test-first; the red run was measured as `'parseFrameBudget' is not a member of
-  'SmokeRules'`, the green one inside the same 12-suite `ctest`). Empty means "not given",
-  anything that is not a positive integer is rejected before a window exists — otherwise a
-  typo silently becomes an unbounded run, i.e. a CI job that times out instead of one that
-  says what was wrong. Measured through `run.sh`: `--frames=abc`, `--frames=0` and
-  `OGREQML_FRAMES=abc` each exit 1 with the message; `OGREQML_FRAMES=60 --exit` exits 0 with
-  the `Smoke run PASSED` line.
+  'SmokeRules'`, the green one inside the same 12-suite `ctest`). Anything that is not a
+  positive integer is rejected before a window exists — otherwise a typo silently becomes an
+  unbounded run, i.e. a CI job that times out instead of one that says what was wrong.
+  Measured through `run.sh`: `--frames=abc`, `--frames=0` and `OGREQML_FRAMES=abc` each exit 1
+  with the message; `OGREQML_FRAMES=60 --exit` exits 0 with the `Smoke run PASSED` line.
+- Corrected after review: "empty means not given" was only true for `OGREQML_FRAMES`. Qt 6.12.1
+  treats `--frames=` as a *set* option with an empty value — measured with a headless
+  `QCommandLineParser` program, `isSet=1 value=<>` — so the CLI path silently dropped the
+  budget: baseline `timeout 12s ./run.sh --renderer=3+ --no-media --frames=` exited **124**
+  (unbounded), overlay up. The seam now takes `emptyMeansUnset` (default true for the env var,
+  false for the CLI); test-first red was measured as `too many arguments to function
+  'int SmokeRules::parseFrameBudget(const QString&, bool&)'`. After the fix the same command
+  exits **1** with `--frames expects a positive frame count, got `, `OGREQML_FRAMES=` still
+  means unset (`--exit` then says `--exit needs --frames N`) and `--frames=60 --exit` still
+  passes (`Smoke run PASSED : 60 composited frames, 4 overlay frames`).
 - Both windowing hosts end *in order* from the budget (`frameEnded` → `queueEndRendering()`):
   the Qt host and `--windowing=sdl` each log `Render loop ended by a quit request, quitting`
   followed by the ordered ResourceManager teardown, then exit 0. No signal needed, so the CI
@@ -1930,9 +1939,11 @@ red on one new issue:**
 
 - Capture: `Smoke run PASSED : 600 composited frames, 11 overlay frames (budget 600)` and the
   artifact measures `1280x1024 depth=8 mean=0.119379 stddev=0.133665` — not a blank window.
-  Blankness is now asserted by the pipeline (`identify -format … mean/stddev`), because judging
-  what a frame looks like is a human call in this repo, and the bot's "please inspect the
-  screenshot" request is answered that way: numbers for the machine, checklist for the human.
+  Corrected after review: the pipeline does **not** assert blankness — it logs
+  `identify -format … mean/stddev` and emits a `::warning::` when `stddev` is `0`, and the
+  capture step stays non-gating; the gate is the CTest case. Judging what a frame looks like is
+  a human call in this repo, so the bot's request was answered with numbers for the machine and
+  a checklist in the chat reply, not by turning the screenshot into a gate.
 - `smoke` job green; the leg that failed was Sonar: gate condition `new_violations > 0` with
   exactly one MINOR `cpp:S6177` at `SmokeRules.h:44` ("Reduce verbosity with `using enum`"),
   i.e. a finding created by the new seam itself. Fixed with `using enum Decision` in `evaluate`
