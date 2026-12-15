@@ -52,3 +52,42 @@ inline QPointF windowPointToPixel(qreal x, qreal y, qreal dpr)
     const qreal d = normalizeDpr(dpr);
     return QPointF(x * d, y * d);
 }
+
+/// True when the window at `winW x winH` with ratio `dpr` already has its
+/// physical geometry applied to the target: the ratio matches and the last
+/// applied pixel extent equals overlayGeometry(winW, winH, dpr). A ratio match
+/// alone is not enough - a resize that failed after storing the new ratio keeps
+/// the old pixel extent, so repeating the same setter has to retry the resize.
+inline bool overlayRatioApplied(int winW, int winH, qreal dpr, qreal appliedDpr, int appliedPixelW, int appliedPixelH)
+{
+    if (!qFuzzyCompare(normalizeDpr(dpr), normalizeDpr(appliedDpr)))
+        return false;
+    const OverlayGeometry geom = overlayGeometry(winW, winH, dpr);
+    return geom.pixelW == appliedPixelW && geom.pixelH == appliedPixelH;
+}
+
+/// True when two events saw the same window ratio. A ratio change between two
+/// events moves the physical point under a logical coordinate, so a pointer
+/// gesture spanning the change is not a click at the release position.
+inline bool samePointerScale(qreal firstDpr, qreal secondDpr)
+{
+    return qFuzzyCompare(normalizeDpr(firstDpr), normalizeDpr(secondDpr));
+}
+
+/// The ratio one pointer-look event applies, and whether the window's coordinate
+/// space moved since the previous event. Bites' deltas are logical pixels while
+/// the look calibration is per physical on-screen pixel, so the turn scales by
+/// the ratio; when the ratio changed (the window moved to a differently scaled
+/// screen), the stored logical reference is stale and must be re-primed from
+/// the delivered position instead of turning by the jump between spaces.
+struct LookScale
+{
+    qreal ratio = 1.0;
+    bool reprime = false;
+};
+
+inline LookScale lookScaleFor(qreal dpr, qreal previousDpr)
+{
+    const qreal ratio = normalizeDpr(dpr);
+    return {ratio, !samePointerScale(ratio, previousDpr)};
+}

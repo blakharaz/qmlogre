@@ -79,8 +79,16 @@ void QmlOverlayHost::setUiKeysEnabled(bool on)
 void QmlOverlayHost::setDevicePixelRatio(qreal dpr)
 {
     mDpr = dpr;
-    if (mTarget)
-        mTarget->setDevicePixelRatio(dpr);
+    if (!mTarget)
+        return;
+    mTarget->setDevicePixelRatio(dpr);
+    // The target resizes to the new physical extent, so the panel's UV
+    // sub-region has to follow it exactly as resize() maps it - a host that
+    // only drives this live setter (without the application adapter's resize()
+    // call) must not keep sampling the old size.
+    if (mTarget->isInitialized())
+        mPanel.resize(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(),
+                      mTarget->textureIsBottomUp());
 }
 
 bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener& addInputListener, int winW, int winH)

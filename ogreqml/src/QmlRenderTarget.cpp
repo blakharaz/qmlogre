@@ -217,7 +217,10 @@ QString QmlRenderTarget::normalizedScaleMode() const
 void QmlRenderTarget::setDevicePixelRatio(qreal dpr)
 {
     const qreal normalized = normalizeDpr(dpr);
-    if (qFuzzyCompare(normalized, mDpr))
+    // Skip only when the ratio *and* the applied physical geometry match: a
+    // resize that failed after storing the ratio leaves the old extent in
+    // place, so repeating the same setter must retry instead of short-cutting.
+    if (overlayRatioApplied(mWidth, mHeight, normalized, mDpr, mPixelW, mPixelH))
         return;
     mDpr = normalized;
     // A ratio change alone moves the physical size, so it is a resize: the

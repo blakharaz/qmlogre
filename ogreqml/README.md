@@ -192,8 +192,10 @@ cmake --install build --prefix /your/prefix        # library, headers, OgreQmlCo
 archive (SONAME + SOVERSION set, no visibility macros, so both forms export the same symbols);
 the package config and the consumer code are unchanged.
 
-SOVERSION is 1: the installed ABI changed after 0 (public virtual signatures and header
-data layouts changed). The versioned file name is what a consumer resolves at load
+SOVERSION is 2: the installed ABI changed after 1 (HiDPI: public header data layouts
+changed and `QmlOverlayHost::initialize()`/`QmlRenderTarget::initialize()` gained logical
+size parameters; 1 changed public virtual signatures and header data layouts after 0).
+The versioned file name is what a consumer resolves at load
 time, so an application linked against the old library is never silently substituted
 with the new one - but the bump detects nothing else: an object compiled against an old
 header can still link through unchanged symbols and corrupt memory with the changed

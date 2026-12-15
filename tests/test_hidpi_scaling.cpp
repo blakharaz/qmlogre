@@ -70,6 +70,51 @@ private slots:
         const QPointF p = windowPointToPixel(123.0, 45.0, 1.0);
         QVERIFY(qFuzzyCompare(p.x(), 123.0) && qFuzzyCompare(p.y(), 45.0));
     }
+
+    void repeatedRatioRetriesAfterFailedResize() const
+    {
+        // A failed resize stored the new ratio but kept the old physical extent
+        // (1024x768 from ratio 1). Repeating the same setter must report "not
+        // applied" so the resize runs again; once the extent matches, the same
+        // call is a no-op.
+        QVERIFY(!overlayRatioApplied(1024, 768, 2.0, 2.0, 1024, 768));
+        QVERIFY(overlayRatioApplied(1024, 768, 2.0, 2.0, 2048, 1536));
+
+        // A different ratio is never applied even if the pixel extents happen
+        // to coincide (1x1 rounded at 1.4 is still 1x1).
+        QVERIFY(!overlayRatioApplied(1, 1, 1.4, 1.0, 1, 1));
+
+        // Deferred resize before initialize(): 0x0 window, no pixels yet.
+        QVERIFY(overlayRatioApplied(0, 0, 2.0, 2.0, 0, 0));
+    }
+
+    void lookScaleCarriesRatioAndReprimesOnChange() const
+    {
+        const LookScale initial = lookScaleFor(1.5, 1.0);
+        QCOMPARE(initial.ratio, 1.5);
+        QVERIFY(initial.reprime);
+
+        const LookScale steady = lookScaleFor(1.5, 1.5);
+        QCOMPARE(steady.ratio, 1.5);
+        QVERIFY(!steady.reprime);
+
+        // A bad ratio falls back to 1 and counts as a change when the window was
+        // previously at a scaled one.
+        const LookScale guarded = lookScaleFor(0.0, 1.5);
+        QCOMPARE(guarded.ratio, 1.0);
+        QVERIFY(guarded.reprime);
+
+        // SDL stays at 1 from the start: no re-prime on the first event.
+        QVERIFY(!lookScaleFor(1.0, 1.0).reprime);
+    }
+
+    void aGestureMustStayInOneScale() const
+    {
+        QVERIFY(samePointerScale(1.5, 1.5));
+        QVERIFY(!samePointerScale(1.5, 2.0));
+        // An unset ratio is guarded to 1, so it matches an explicit 1.0.
+        QVERIFY(samePointerScale(0.0, 1.0));
+    }
 };
 
 QTEST_APPLESS_MAIN(TestHiDpiScaling)

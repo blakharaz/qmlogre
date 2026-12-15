@@ -1,5 +1,7 @@
 #include "SceneLookInput.h"
 
+#include "HiDpiScaling.h"
+
 SceneLookInput::SceneLookInput(const Scene& scene, HostPointer& pointer)
     : mCamera(scene.camera), mPivot(scene.camera ? scene.camera->getParentNode() : nullptr),
       mHomeOrientation(mPivot ? mPivot->getOrientation() : Ogre::Quaternion::IDENTITY), mPointer(pointer)
@@ -14,6 +16,11 @@ void SceneLookInput::setEnabled(std::function<bool()> enabled)
 void SceneLookInput::setPitchHandler(std::function<void(double)> handler)
 {
     mOnPitch = std::move(handler);
+}
+
+void SceneLookInput::setDevicePixelRatio(std::function<qreal()> dpr)
+{
+    mDevicePixelRatio = std::move(dpr);
 }
 
 void SceneLookInput::setResetHandler(std::function<void()> handler)
@@ -44,6 +51,18 @@ bool SceneLookInput::mouseMoved(const OgreBites::MouseMotionEvent& evt)
         return false;
     }
 
+    const LookScale scale = lookScaleFor(mDevicePixelRatio ? mDevicePixelRatio() : 1.0, mAppliedDpr);
+    if (scale.reprime)
+    {
+        // The window's ratio changed (a move to a differently scaled screen):
+        // the logical reference from the last event belongs to the old
+        // coordinate space, so the next event only re-primes it instead of
+        // turning the camera by the jump between the two spaces.
+        mAppliedDpr = scale.ratio;
+        mHaveReference = false;
+        mWarpPending = false;
+    }
+
     const QPointF delivered{double(evt.x), double(evt.y)};
     int width = 0;
     int height = 0;
@@ -66,7 +85,7 @@ bool SceneLookInput::mouseMoved(const OgreBites::MouseMotionEvent& evt)
 
     // Bites' deltas live in logical pixels; the turn is calibrated per physical
     // on-screen pixel, so undo the ratio (issue #64; 1 on the SDL host).
-    motion *= mDpr;
+    motion *= scale.ratio;
 
     if (const LookTurn turn = lookTurnFor(motion.x(), motion.y()); turn != LookTurn{} && mPivot)
     {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(OgreQmlProto VERSION 1.0.0 LANGUAGES CXX)
+project(OgreQmlProto VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -183,11 +183,13 @@ endif()
 
 if(OGREQML_SHARED)
     set_target_properties(ogreqml PROPERTIES
-        # New ABI (readbackInto's bool result, changed header layouts): both the
-        # SONAME and the real file name change, so an old .so.0 alias cannot be
-        # left pointing at a newer ELF (or vice versa) in the same prefix.
-        VERSION 1.0.0
-        SOVERSION 1
+        # New ABI (HiDPI: changed public header layouts and the QmlOverlayHost/
+        # QmlRenderTarget initialize() signatures gained logical-size parameters):
+        # both the SONAME and the real file name change, so an old .so.1 alias
+        # cannot be left pointing at a newer ELF (or vice versa) in the same
+        # prefix.
+        VERSION 2.0.0
+        SOVERSION 2
     )
 endif()
 

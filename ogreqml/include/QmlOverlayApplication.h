@@ -304,21 +304,32 @@ public:
 
         if constexpr (kQtWindow)
         {
+            // The callback names the render window that resized; match it to
+            // its own QWindow. Reading nativeWindow() here would apply the
+            // main window's size and ratio to a secondary window.
+            const QWindow* qt = qtWindowFor(win);
+            const qreal dpr = qt ? qt->devicePixelRatio() : 1.0;
+            resizeOgreWindowToPixels(win, qt, dpr);
+
+            // Only the primary render window owns the QML overlay. A secondary
+            // window still gets its own viewport re-described above, but must
+            // not move the overlay or change its ratio.
+            if (win != this->getRenderWindow())
+                return;
+
             // HiDPI (issue #64): the Qt host's framebuffer is physical while
             // Bites describes the window and its events in the QWindow's logical
             // pixels (measured, PLAN.md §19). Re-read the ratio (a move to a
             // differently scaled screen changes it), put the render window back
             // at the drawable's physical size, and hand the overlay the logical
             // size - the space its layout and forwarded input live in.
-            const QWindow* qt = nativeWindow();
-            mHost.setDevicePixelRatio(qt ? qt->devicePixelRatio() : 1.0);
-            resizeOgreWindowToPixels(win, qt, mHost.devicePixelRatio());
+            mHost.setDevicePixelRatio(dpr);
             if (qt)
                 mHost.resize(qt->width(), qt->height());
             else
                 mHost.resize(int(win->getWidth()), int(win->getHeight()));
         }
-        else
+        else if (win == this->getRenderWindow())
             mHost.resize(int(win->getWidth()), int(win->getHeight()));
     }
 
@@ -438,6 +449,22 @@ protected:
     }
 
 private:
+    /// The QWindow paired with `win` in Bites' window list, or nullptr when the
+    /// render window has no Qt native window (secondary windows created through
+    /// a non-Qt path on the Qt host, or an unknown handle).
+    QWindow* qtWindowFor(Ogre::RenderWindow* win) const
+    {
+        static_assert(kQtWindow, "qtWindowFor() is only available with the Qt host");
+        if (!win)
+            return nullptr;
+        // NativeWindowType is SDL_Window* in this build; the Qt host stores a QWindow*
+        // in the same field.
+        for (const auto& pair : this->mWindows)
+            if (pair.render == win)
+                return reinterpret_cast<QWindow*>(pair.native); // NOSONAR
+        return nullptr;
+    }
+
     /// The context's VSync setting is a default: an explicit per-window "vsync"
     /// miscParam from the caller keeps priority.
     void applyVSyncDefault(Ogre::NameValuePairList& miscParams) const

@@ -44,14 +44,13 @@ public:
     /// ray struck the head) - the hud counter and the wireframe toggle.
     void setClickHandler(std::function<void(bool hitHead)> handler);
 
-    /// The window's device pixel ratio (issue #64). Event coordinates are window
-    /// logical pixels while the render window - and with it the viewport the ray
-    /// is cast against - is described in physical pixels at ratio > 1, so the
-    /// pick point is converted before the ray query.
-    void setDevicePixelRatio(qreal dpr)
-    {
-        mDpr = dpr;
-    }
+    /// Reads the window's current device pixel ratio (issue #64). Event
+    /// coordinates are window logical pixels while the render window - and with
+    /// it the viewport the ray is cast against - is described in physical pixels
+    /// at ratio > 1, so the pick point is converted before the ray query. The
+    /// callback is read per event, not cached, so a move to a differently
+    /// scaled screen takes effect without waiting for another createScene().
+    void setDevicePixelRatio(std::function<qreal()> dpr);
 
     bool mousePressed(const OgreBites::MouseButtonEvent& evt) override;
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt) override;
@@ -65,8 +64,10 @@ private:
     std::function<bool()> mSceneOwnsMouse;
     std::function<bool(float, float)> mControlAtPoint;
     std::function<void(bool)> mOnClick;
-    qreal mDpr = 1.0;
+    std::function<qreal()> mDevicePixelRatio;
     bool mDown = false;
     int mDownX = 0;
     int mDownY = 0;
+    /// Ratio seen at the press; a release after a scale change is not this click.
+    qreal mPressedDpr = 1.0;
 };

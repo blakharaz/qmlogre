@@ -22,6 +22,11 @@ void SceneClickInput::setClickHandler(std::function<void(bool hitHead)> handler)
     mOnClick = std::move(handler);
 }
 
+void SceneClickInput::setDevicePixelRatio(std::function<qreal()> dpr)
+{
+    mDevicePixelRatio = std::move(dpr);
+}
+
 bool SceneClickInput::mousePressed(const OgreBites::MouseButtonEvent& evt)
 {
     mDown = false;
@@ -36,6 +41,7 @@ bool SceneClickInput::mousePressed(const OgreBites::MouseButtonEvent& evt)
     mDown = true;
     mDownX = evt.x;
     mDownY = evt.y;
+    mPressedDpr = mDevicePixelRatio ? mDevicePixelRatio() : 1.0;
     return false;
 }
 
@@ -53,10 +59,16 @@ bool SceneClickInput::mouseReleased(const OgreBites::MouseButtonEvent& evt)
     if (!isSceneClick(evt.x - mDownX, evt.y - mDownY))
         return false;
 
+    // A screen change between press and release moves the physical point under
+    // the logical coordinate, so the gesture no longer picks where it started.
+    const qreal dpr = mDevicePixelRatio ? mDevicePixelRatio() : 1.0;
+    if (!samePointerScale(mPressedDpr, dpr))
+        return false;
+
     // The render window speaks physical pixels at DPR > 1 (the app adapter
     // re-describes it at the framebuffer size, issue #64) while Bites delivers
     // this event in logical ones - convert before any viewport arithmetic.
-    const QPointF pixel = windowPointToPixel(evt.x, evt.y, mDpr);
+    const QPointF pixel = windowPointToPixel(evt.x, evt.y, dpr);
     const int px = qRound(pixel.x());
     const int py = qRound(pixel.y());
 

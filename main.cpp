@@ -368,8 +368,9 @@ protected:
         mLook = std::make_unique<SceneLookInput>(mScene, *mPointer);
         mLook->setQtHost(Base::kQtWindow);
         // At DPR > 1 Bites' deltas are logical pixels of a physically larger
-        // sweep (issue #64); the look calibration is per on-screen pixel.
-        mLook->setDevicePixelRatio(this->devicePixelRatio());
+        // sweep (issue #64); the look calibration is per on-screen pixel. The
+        // ratio is read per event so a screen change needs no rewiring.
+        mLook->setDevicePixelRatio([this] { return this->devicePixelRatio(); });
         mLook->setEnabled([this] { return mModes->sceneMouse(); });
         mLook->setPitchHandler([this](double degrees) { mModes->setCameraPitch(degrees); });
         // "Reset View" is one reset for both halves of the scene: the head pose
@@ -400,7 +401,8 @@ protected:
         // The render window speaks physical pixels at DPR > 1 (the component
         // re-describes it at the framebuffer size); the pick point from Bites
         // is logical and has to be converted before the ray query (issue #64).
-        mSceneClick->setDevicePixelRatio(this->devicePixelRatio());
+        // Read the ratio per click so a screen change takes effect immediately.
+        mSceneClick->setDevicePixelRatio([this] { return this->devicePixelRatio(); });
         mSceneClick->setControlAtPoint([this](float x, float y) { return this->wantsMouse(x, y); });
         mSceneClick->setClickHandler(
             [this](bool hitHead)
