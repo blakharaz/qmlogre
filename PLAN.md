@@ -1973,6 +1973,12 @@ red on one new issue:**
   extract; both miss → both pairs, with the exact URLs
   `.../toolchain-ogre-14.5.2-qt-6.12.1-v3/{qt-6.12.1-gcc_64,ogre-v14.5.2}.tar.gz`. A failed
   download errors loudly rather than rebuilding a second toolchain in the smoke job.
+- Corrected after the next review: those two steps must be `actions/cache/restore@v5`, not
+  `actions/cache@v5` — `deps` is the single producer of the Qt/Ogre cache entries, and a cache
+  *save* by smoke after a fallback download would make smoke a second producer. IDs, keys and
+  the fallback step are unchanged; the ccache step stays `actions/cache@v5` (separate key).
+  Verified statically: the smoke job's only `actions/cache@v5` use is that ccache step,
+  `actionlint` clean and the fallback step byte-identical to the measured one.
 
 Corrected package facts (CI_PLAN §3/§4 named `libegl1-mesa`, which does not exist on the
 runner image): Ubuntu 26.04 *resolute* has no `libegl1-mesa` — it was a transitional dummy,

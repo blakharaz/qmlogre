@@ -461,16 +461,19 @@ jobs:
           sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
           sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
 
+      # Restore-only: `deps` is the single producer of these entries (see its job
+      # comment). The fallback below fetches the release tarball into *this* runner
+      # on a miss, but the post step must not publish another toolchain cache.
       - name: Cache Qt
         id: cache-qt
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ${{ env.QT_DIR }}
           key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
 
       - name: Cache Ogre
         id: cache-ogre
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ${{ env.OGRE_PREFIX }}
           key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
