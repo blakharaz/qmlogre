@@ -149,19 +149,20 @@ bool QmlRenderTarget::createQuickResources()
 
 bool QmlRenderTarget::createOgreTexture(int w, int h)
 {
-    mTexW = w;
-    mTexH = h;
-    mTexName = Ogre::String(std::format("QmlOverlay_{}", ++mTexCounter));
+    // Transactional: build the replacement under a fresh name and only publish it
+    // (and drop the previous reference) once creation succeeded, so a failed
+    // allocation never leaves mTexture empty with stale dimensions.
+    const Ogre::String name = Ogre::String(std::format("QmlOverlay_{}", ++mTexCounter));
 
     // Direct mode shares this texture's storage with the scene graph, so the image has
     // to be drawable: TU_RENDERTARGET is what gives a Vulkan image COLOR_ATTACHMENT
     // usage. It also has to be exactly the window - there is no readback into a corner
     // of a larger texture, so no UV sub-region either.
     const Ogre::uint32 usage = isDirect() ? Ogre::TU_RENDERTARGET : Ogre::TU_DYNAMIC_WRITE_ONLY;
-    mTexture = Ogre::TextureManager::getSingleton().createManual(mTexName, "General", Ogre::TEX_TYPE_2D, mTexW, mTexH,
-                                                                 1, 0, Ogre::PF_A8R8G8B8, usage);
+    Ogre::TexturePtr texture = Ogre::TextureManager::getSingleton().createManual(name, "General", Ogre::TEX_TYPE_2D, w,
+                                                                                 h, 1, 0, Ogre::PF_A8R8G8B8, usage);
 
-    if (!mTexture)
+    if (!texture)
     {
         qCritical() << "Failed to create Ogre texture for QML overlay";
         return false;
@@ -174,9 +175,13 @@ bool QmlRenderTarget::createOgreTexture(int w, int h)
         // the single-argument overload would ask for (GL silently stretched it).
         static Ogre::uint32 blank = 0;
         Ogre::PixelBox box(1, 1, 1, Ogre::PF_A8R8G8B8, &blank);
-        mTexture->getBuffer()->blitFromMemory(box, Ogre::Box(0, 0, 1, 1));
+        texture->getBuffer()->blitFromMemory(box, Ogre::Box(0, 0, 1, 1));
     }
 
+    mTexture = std::move(texture);
+    mTexName = name;
+    mTexW = w;
+    mTexH = h;
     return true;
 }
 
@@ -196,11 +201,16 @@ bool QmlRenderTarget::ensureOgreTexture(int w, int h)
 
     if (!activateOgreContext())
         return false; // no Ogre context: allocating here would write through no context
-    // createOgreTexture deliberately does not release the old texture itself -
-    // direct mode needs the old one alive until the scene graph let go of it -
-    // so the readback path releases it here, exactly as before.
-    destroyOgreTexture();
-    return createOgreTexture(plan.width, plan.height);
+    // Keep the working texture alive until its replacement exists: a failed
+    // allocation leaves the old texture and dimensions usable instead of
+    // dropping the upload target. Only then release the old name (the new one
+    // has a fresh name, so the two never collide).
+    const Ogre::String oldName = mTexName;
+    if (!createOgreTexture(plan.width, plan.height))
+        return false;
+    if (!oldName.empty() && Ogre::TextureManager::getSingletonPtr())
+        Ogre::TextureManager::getSingleton().remove(oldName);
+    return true;
 }
 
 QString QmlRenderTarget::normalizedScaleMode() const
@@ -216,17 +226,10 @@ QString QmlRenderTarget::normalizedScaleMode() const
 
 void QmlRenderTarget::setDevicePixelRatio(qreal dpr)
 {
-    const qreal normalized = normalizeDpr(dpr);
-    // Skip only when the ratio *and* the applied physical geometry match: a
-    // resize that failed after storing the ratio leaves the old extent in
-    // place, so repeating the same setter must retry instead of short-cutting.
-    if (overlayRatioApplied(mWidth, mHeight, normalized, mDpr, mPixelW, mPixelH))
-        return;
-    mDpr = normalized;
-    // A ratio change alone moves the physical size, so it is a resize: the
-    // render target and the texture have to be rebuilt at the new extent while
-    // the QML layout keeps the window size it already has.
-    resize(mWidth, mHeight);
+    // Ratio change at the current logical size: applyGeometry() decides whether
+    // the extent moves, only the installed target ratio changes, or nothing is
+    // needed - and retries a failed resize or a missing texture at the same call.
+    applyGeometry(mWidth, mHeight, dpr);
 }
 
 /// Turns the "where is the QML file" argument into a URL.
@@ -479,27 +482,72 @@ bool QmlRenderTarget::updateOgreTexture()
 
 void QmlRenderTarget::resize(int w, int h)
 {
+    applyGeometry(w, h, mDpr);
+}
+
+void QmlRenderTarget::resize(int w, int h, qreal dpr)
+{
+    applyGeometry(w, h, dpr);
+}
+
+void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
+{
+    const qreal normalized = normalizeDpr(dpr);
     if (w <= 0 || h <= 0)
+    {
+        // Deferred path before initialize(): only the ratio is known. An
+        // invalid size on a live target is ignored (as resize() always did).
+        if (!mInitialized)
+            mDpr = normalized;
         return;
-    // A ratio change at unchanged window size changes the physical size, and
-    // that alone must re-run the resize (setDevicePixelRatio() re-enters here).
-    const OverlayGeometry geom = overlayGeometry(w, h, mDpr);
-    if (w == mWidth && h == mHeight && geom.pixelW == mPixelW && geom.pixelH == mPixelH)
-        return;
+    }
 
-    // The render target is about to be recreated (and the QML layout re-laid out),
-    // so the next frame must be drawn no matter what the scene graph requested.
-    mDirty = true;
-
+    const OverlayGeometry geom = overlayGeometry(w, h, normalized);
     if (!mInitialized)
     {
+        mDpr = normalized;
         // Nothing to resize yet: these are the dimensions initialize() will use.
+        if (w == mWidth && h == mHeight && geom.pixelW == mPixelW && geom.pixelH == mPixelH)
+            return;
+        mDirty = true;
         mWidth = w;
         mHeight = h;
         mPixelW = geom.pixelW;
         mPixelH = geom.pixelH;
         return;
     }
+
+    const QQuickRenderTarget installed = mQuickWindow ? mQuickWindow->renderTarget() : QQuickRenderTarget();
+    const qreal installedRatio = installed.isNull() ? mDpr : normalizeDpr(installed.devicePixelRatio());
+    const OverlayAppliedState applied{mWidth, mHeight, mPixelW, mPixelH, installedRatio, mTexture.get() != nullptr};
+    OverlayResizeAction action = overlayResizeAction(w, h, normalized, applied);
+    // A live target always has one installed; if it is missing, rebuild it
+    // rather than trying a ratio-only update on a null QQuickRenderTarget.
+    if (installed.isNull())
+        action = OverlayResizeAction::Resize;
+    if (action == OverlayResizeAction::None)
+    {
+        mDpr = normalized;
+        return;
+    }
+
+    if (action == OverlayResizeAction::UpdateTargetRatio)
+    {
+        // Same physical extent (e.g. a 1x1 window where 1.25 still rounds to
+        // 1x1), so no backend resize is needed - only the installed target's
+        // ratio and a redraw.
+        mDpr = normalized;
+        mDirty = true;
+        QQuickRenderTarget target = installed;
+        target.setDevicePixelRatio(normalized);
+        mQuickWindow->setRenderTarget(target);
+        return;
+    }
+
+    // The render target is about to be recreated (and the QML layout re-laid out),
+    // so the next frame must be drawn no matter what the scene graph requested.
+    mDirty = true;
+    mDpr = normalized;
 
     if (isDirect())
     {

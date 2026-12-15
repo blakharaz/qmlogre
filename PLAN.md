@@ -2010,6 +2010,15 @@ XTEST warp probe via `/tmp/opencode/winprobe` + window-geometry dump):
   against the wrong extent.
 - Bites' Qt bridge event coordinates are **logical** (a warp to window-relative
   physical (1200,600) arrives as event (800,400); (300,200) arrives as (200,133)).
+- Qt's `QMouseEvent::position()` keeps the **fractional** logical coordinates that
+  Bites' bridge loses by forwarding the rounded integer `x()/y()`: on a 1000x600
+  QWindow at DPR 1.5 (1500x900 X11 drawable), a warp to window-relative physical
+  (1201,600) arrived as `position() = (800.666667, 400.0)` with `x() = 801`;
+  scaling the rounded integer gives 801 × 1.5 = 1201.5 → physical 1202 instead of
+  1201 (and the last valid column 1021 of a 1022-pixel drawable, logical 680.666…,
+  rounds to 681 → 1022, rejected by the viewport check). Measured with a temporary
+  Qt/XCB probe under `QT_QPA_PLATFORM=xcb QT_SCALE_FACTOR=1.5` plus the XTEST warp
+  probe (not part of the repo).
 - The Vulkan RS differs: its external window already reports the **physical** surface
   extent (1536x1152 for a 1024x768 @1.5 window), so the overlay must not derive the
   logical size from `RenderWindow::getWidth()` there either.
@@ -2034,9 +2043,19 @@ Design — two spaces, math in the tested seam `ogreqml/src/HiDpiScaling.h`
   after the overlay is created and on every `windowResized`, and hands the overlay the
   `QWindow`'s logical size instead — `QmlOverlayHost/Target::initialize()` gained
   explicit logical size parameters (required by the Vulkan RS, see above).
+- The adapter also installs an application-level event watch for the primary QWindow:
+  Bites' Qt bridge only handles `QEvent::Resize` and rounds mouse positions to ints, so
+  the watch catches `QEvent::DevicePixelRatioChange` (screen move without a resize) and
+  stores `QMouseEvent::position()` before Bites' filter runs. Logical size + ratio are
+  applied through the combined `resize(w, h, dpr)` path, so only the final geometry
+  allocates. The readback texture replacement is transactional (old texture kept until
+  the new one exists) and the live-target guard also checks the installed target's
+  ratio and that a working texture exists.
 - Demo side: `SceneClickInput` converts the event point with `windowPointToPixel`
   before the viewport/ray math, `SceneLookInput` multiplies the turn's motion by the
   ratio (so `kLookDegPerPointerPx` stays calibrated per physical on-screen pixel).
+  On the Qt host the click listener reads the event watch's fractional position instead
+  of Bites' rounded event ints.
 
 Measured results (not eyeballed):
 
@@ -2050,6 +2069,11 @@ Measured results (not eyeballed):
   `true`; the QML marker (resetButton center, 693.5x36 logical → physical 1040,54) →
   event (693,36) → QML `resetView` reached, and the scene pick stayed vetoed on that
   press (the `wantsMouse` veto works in the logical space unchanged).
+- Fractional-position pick at DPR 1.5 (temporary probe removed afterwards): warp to
+  window-relative physical (1201,600) on the 1536x1022 drawable → Bites event
+  (801,400), app watch `pointerPosition() = (800.666667, 400.0)` → converted
+  `pixel = (1201.0, 600.0)` → click pick `(1201,600)` (the rounded int alone would
+  have produced 1202).
 - Text crispness at DPR 2 is the user's visual check (see the PR checklist); the
   measured part is that the render target really is 2048x1536 for a 1024x768 window.
 

@@ -71,21 +71,47 @@ private slots:
         QVERIFY(qFuzzyCompare(p.x(), 123.0) && qFuzzyCompare(p.y(), 45.0));
     }
 
-    void repeatedRatioRetriesAfterFailedResize() const
+    void fractionalQtPositionsRecoverTheirExactPhysicalPixel() const
     {
+        // The measured decoding (PLAN.md §18): physical x1201 arrives through Qt as the raw
+        // logical position 1201 / 1.5 = 800.666..., which scales back to 1201.
+        // Bites' rounded int (801) would instead multiply to 1201.5 and pick
+        // pixel 1202. The last valid pixel of a 1022-pixel drawable (1021) maps
+        // from 680.666..., whereas the rounded int 681 maps to 1022 and is
+        // rejected as outside the viewport.
+        const QPointF interior = windowPointToPixel(1201.0 / 1.5, 600.0 / 1.5, 1.5);
+        QCOMPARE(qRound(interior.x()), 1201);
+        QCOMPARE(qRound(interior.y()), 600);
+        QCOMPARE(qRound(windowPointToPixel(801.0, 400.0, 1.5).x()), 1202);
+
+        const QPointF edge = windowPointToPixel(1021.0 / 1.5, 0.0, 1.5);
+        QCOMPARE(qRound(edge.x()), 1021);
+        QVERIFY(qRound(edge.x()) < 1022);
+        QCOMPARE(qRound(windowPointToPixel(681.0, 0.0, 1.5).x()), 1022);
+    }
+
+    void ratioOnlyChangeUpdatesTheInstalledTargetRatio() const
+    {
+        // A 1x1 window at ratio 1.25 still rounds to 1x1 pixels: there is no
+        // extent change to trigger a backend resize, but the installed
+        // QQuickRenderTarget must still get the new ratio.
+        QCOMPARE(overlayResizeAction(1, 1, 1.25, {1, 1, 1, 1, 1.0, true}), OverlayResizeAction::UpdateTargetRatio);
+        QCOMPARE(overlayResizeAction(1, 1, 1.25, {1, 1, 1, 1, 1.25, true}), OverlayResizeAction::None);
+
+        // Once the installed target carries the ratio and the extent matches,
+        // repeating the same request is a no-op.
+        QCOMPARE(overlayResizeAction(1024, 768, 2.0, {1024, 768, 2048, 1536, 2.0, true}), OverlayResizeAction::None);
+
         // A failed resize stored the new ratio but kept the old physical extent
-        // (1024x768 from ratio 1). Repeating the same setter must report "not
-        // applied" so the resize runs again; once the extent matches, the same
-        // call is a no-op.
-        QVERIFY(!overlayRatioApplied(1024, 768, 2.0, 2.0, 1024, 768));
-        QVERIFY(overlayRatioApplied(1024, 768, 2.0, 2.0, 2048, 1536));
+        // (1024x768 from ratio 1): the same request must still resize.
+        QCOMPARE(overlayResizeAction(1024, 768, 2.0, {1024, 768, 1024, 768, 1.0, true}), OverlayResizeAction::Resize);
+    }
 
-        // A different ratio is never applied even if the pixel extents happen
-        // to coincide (1x1 rounded at 1.4 is still 1x1).
-        QVERIFY(!overlayRatioApplied(1, 1, 1.4, 1.0, 1, 1));
-
-        // Deferred resize before initialize(): 0x0 window, no pixels yet.
-        QVERIFY(overlayRatioApplied(0, 0, 2.0, 2.0, 0, 0));
+    void missingWorkingTextureIsRecoveredEvenWhenGeometryMatches() const
+    {
+        // A lost texture with dimensions and ratio already matching must not hit
+        // the no-op branch: the resize path has to run to create it again.
+        QCOMPARE(overlayResizeAction(1024, 768, 1.5, {1024, 768, 1536, 1152, 1.5, false}), OverlayResizeAction::Resize);
     }
 
     void lookScaleCarriesRatioAndReprimesOnChange() const

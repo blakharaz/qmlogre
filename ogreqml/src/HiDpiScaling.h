@@ -53,17 +53,45 @@ inline QPointF windowPointToPixel(qreal x, qreal y, qreal dpr)
     return QPointF(x * d, y * d);
 }
 
-/// True when the window at `winW x winH` with ratio `dpr` already has its
-/// physical geometry applied to the target: the ratio matches and the last
-/// applied pixel extent equals overlayGeometry(winW, winH, dpr). A ratio match
-/// alone is not enough - a resize that failed after storing the new ratio keeps
-/// the old pixel extent, so repeating the same setter has to retry the resize.
-inline bool overlayRatioApplied(int winW, int winH, qreal dpr, qreal appliedDpr, int appliedPixelW, int appliedPixelH)
+/// What a geometry/ratio request has to do to a live target.
+enum class OverlayResizeAction
 {
-    if (!qFuzzyCompare(normalizeDpr(dpr), normalizeDpr(appliedDpr)))
-        return false;
+    None,              ///< applied geometry, ratio and working texture already match
+    UpdateTargetRatio, ///< same extents, but the installed QQuickRenderTarget has the old ratio
+    Resize,            ///< extent changed, or the working texture is missing and must be recreated
+};
+
+/// What a live target currently has applied, as recorded when a geometry
+/// request last committed (winW/winH and pixelW/pixelH), plus the ratio found
+/// on the installed QQuickRenderTarget and whether its working Ogre texture is
+/// still present.
+struct OverlayAppliedState
+{
+    int winW = 0;
+    int winH = 0;
+    int pixelW = 0;
+    int pixelH = 0;
+    qreal targetDpr = 1.0;
+    bool hasTexture = false;
+};
+
+/// Decides whether an initialized target is already current for a `winW x winH`
+/// window at `dpr`. Skipping only on matching dimensions is not enough:
+///  - a ratio-only change can round to the same physical extent (a 1x1 window
+///    at 1.25 stays 1x1), yet the installed QQuickRenderTarget still carries the
+///    old ratio;
+///  - a target whose working Ogre texture is gone must run the resize path again
+///    to restore it even when the dimensions still match the last commit.
+inline OverlayResizeAction overlayResizeAction(int winW, int winH, qreal dpr, const OverlayAppliedState& applied)
+{
     const OverlayGeometry geom = overlayGeometry(winW, winH, dpr);
-    return geom.pixelW == appliedPixelW && geom.pixelH == appliedPixelH;
+    if (winW != applied.winW || winH != applied.winH || geom.pixelW != applied.pixelW || geom.pixelH != applied.pixelH)
+        return OverlayResizeAction::Resize;
+    if (!applied.hasTexture)
+        return OverlayResizeAction::Resize;
+    if (!qFuzzyCompare(normalizeDpr(dpr), normalizeDpr(applied.targetDpr)))
+        return OverlayResizeAction::UpdateTargetRatio;
+    return OverlayResizeAction::None;
 }
 
 /// True when two events saw the same window ratio. A ratio change between two

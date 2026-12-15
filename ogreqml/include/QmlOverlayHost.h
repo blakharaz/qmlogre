@@ -144,6 +144,10 @@ public:
     /// Window geometry changed (in the window's own - logical - pixels, the same
     /// space the Bites input arrives in): re-layout the QML and re-map the panel.
     void resize(int w, int h);
+    /// Logical window size and device pixel ratio changed together: apply both
+    /// in one step so the render target allocates only for the final geometry.
+    /// Also updates the cached ratio for a host whose overlay is not live yet.
+    void resize(int w, int h, qreal dpr);
 
     /// One frame: the QML scene when it asked for one, then Ogre. Ends the
     /// application when the render system goes away (renderOneFrame() -> false).

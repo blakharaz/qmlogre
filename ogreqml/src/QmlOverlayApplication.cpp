@@ -12,6 +12,7 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QMouseEvent>
 
 #include <memory>
 
@@ -116,6 +117,73 @@ void installXcbSyncAck(const QWindow* window)
         return filter;
     }();
     (void)ack;
+}
+
+namespace
+{
+    /// Application-level filter for the primary QWindow. It has to sit on the
+    /// application object, not the window: Bites installs its own filter there
+    /// when it creates the first window, and Qt runs application filters in
+    /// reverse installation order followed by the window's own filters. Being
+    /// installed afterwards means this one sees every mouse event before Bites
+    /// rounds QMouseEvent::x()/y() to int and dispatches it to InputListeners.
+    class QtPrimaryWindowWatch final : public QObject
+    {
+    public:
+        QtPrimaryWindowWatch(QWindow* primary, std::function<void()> onGeometryChanged,
+                             std::function<void(const QPointF&)> onPointerPosition)
+            : mPrimary(primary), mOnGeometryChanged(std::move(onGeometryChanged)),
+              mOnPointerPosition(std::move(onPointerPosition))
+        {
+        }
+
+        bool eventFilter(QObject* watched, QEvent* event) override
+        {
+            if (watched != mPrimary)
+                return false;
+
+            switch (event->type())
+            {
+            case QEvent::DevicePixelRatioChange:
+                if (mOnGeometryChanged)
+                    mOnGeometryChanged();
+                break;
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonRelease:
+            case QEvent::MouseMove:
+                if (mOnPointerPosition)
+                    mOnPointerPosition(static_cast<const QMouseEvent*>(event)->position());
+                break;
+            default:
+                break;
+            }
+            return false;
+        }
+
+    private:
+        QWindow* mPrimary = nullptr;
+        std::function<void()> mOnGeometryChanged;
+        std::function<void(const QPointF&)> mOnPointerPosition;
+    };
+} // namespace
+
+QObject* installQtPrimaryWindowWatch(QWindow* primary, std::function<void()> onGeometryChanged,
+                                     std::function<void(const QPointF&)> onPointerPosition)
+{
+    if (!primary || !QCoreApplication::instance())
+        return nullptr;
+    auto* watch = new QtPrimaryWindowWatch(primary, std::move(onGeometryChanged), std::move(onPointerPosition));
+    QCoreApplication::instance()->installEventFilter(watch);
+    return watch;
+}
+
+void uninstallQtPrimaryWindowWatch(QObject* watch)
+{
+    if (!watch)
+        return;
+    if (QCoreApplication* app = QCoreApplication::instance())
+        app->removeEventFilter(watch);
+    delete watch;
 }
 
 void resizeOgreWindowToPixels(Ogre::RenderWindow* win, const QWindow* qtWindow, qreal dpr)

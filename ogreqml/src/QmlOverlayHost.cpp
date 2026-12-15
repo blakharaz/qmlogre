@@ -166,10 +166,18 @@ void QmlOverlayHost::attachSceneManager(Ogre::SceneManager* smgr, Ogre::OverlayS
 
 void QmlOverlayHost::resize(int w, int h)
 {
+    resize(w, h, mDpr);
+}
+
+void QmlOverlayHost::resize(int w, int h, qreal dpr)
+{
+    mDpr = dpr;
     if (!mTarget || !mTarget->isInitialized() || w <= 0 || h <= 0)
         return;
 
-    mTarget->resize(w, h);
+    // One geometry update for both: a simultaneous size + ratio change must not
+    // first allocate the old logical size at the new ratio and then resize.
+    mTarget->resize(w, h, dpr);
     // Map the dimensions the target actually kept, not the requested ones: a
     // failed resize leaves the old FBO/texture in place and pixelWidth()/
     // pixelHeight() report that state (physical pixels, see above).

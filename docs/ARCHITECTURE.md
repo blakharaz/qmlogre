@@ -107,14 +107,17 @@ spaces, and the public API says which one each call speaks:
   UV, i.e. `pixelWidth()/pixelHeight()` = logical × ratio, rounded to the
   framebuffer.
 
-The host supplies the ratio through `setDevicePixelRatio()` (the application
-adapter reads it from the Qt window; the component never inspects the platform
-window). The ratio rides on the `QQuickRenderTarget`, which scales the scene
-graph without touching the window's logical geometry. The demo's own scene
-listeners convert event points with the same math (`HiDpiScaling.h`, unit
-tested); the application adapter also re-describes the render window at the
-physical size, since Qt's framebuffer is physical while Bites describes it in
-logical ones. Measured details: PLAN.md §19.
+The host supplies the ratio through `setDevicePixelRatio()` or the combined
+`resize(w, h, dpr)` path (the application adapter reads it from the Qt window;
+the component never inspects the platform window). The ratio rides on the
+`QQuickRenderTarget`, which scales the scene graph without touching the window's
+logical geometry. The demo's own scene listeners convert event points with the
+same math (`HiDpiScaling.h`, unit tested); the application adapter also
+re-describes the render window at the physical size, since Qt's framebuffer is
+physical while Bites describes it in logical ones, watches the Qt primary window
+for ratio-only changes (`QEvent::DevicePixelRatioChange`, which Bites' bridge
+does not forward), and preserves Qt's fractional `QMouseEvent::position()` for
+scene picking before Bites rounds it to int. Measured details: PLAN.md §19.
 
 ## The `OverlayBackend` seam
 

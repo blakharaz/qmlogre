@@ -7,10 +7,12 @@
 
 #include <QDebug>
 #include <QObject>
+#include <QPointF>
 #include <QString>
 #include <QStringList>
 #include <QWindow>
 
+#include <functional>
 #include <optional>
 #include <type_traits>
 
@@ -29,6 +31,15 @@ Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested,
 /// Re-describes the render window to the render system at the framebuffer's
 /// physical size (Qt host; see `windowResized` and PLAN.md §19).
 void resizeOgreWindowToPixels(Ogre::RenderWindow* win, const QWindow* qtWindow, qreal dpr);
+/// @internal Installs the Qt primary-window event watch on the application
+/// object. It reports QEvent::DevicePixelRatioChange (which Bites' filter does
+/// not forward) and the raw fractional pointer position (before Bites rounds
+/// QMouseEvent::x()/y() to int). Installed after Bites installed its own filter
+/// so the reverse-order filter list runs this one first. Returns the filter
+/// object for uninstallQtPrimaryWindowWatch().
+QObject* installQtPrimaryWindowWatch(QWindow* primary, std::function<void()> onGeometryChanged,
+                                     std::function<void(const QPointF&)> onPointerPosition);
+void uninstallQtPrimaryWindowWatch(QObject* watch);
 
 /// Bites application context with a QML overlay on top - the "new Bite" of
 /// PLAN.md §13.
@@ -74,6 +85,8 @@ public:
 
     ~QmlOverlayApplicationT() override
     {
+        uninstallQtPrimaryWindowWatch(mQtWatch);
+        mQtWatch = nullptr;
         // Unhook the overlay's input listener before the base takes the window down:
         // Bites dispatches to its listener list, and the forwarder dies with the host.
         // Qualified call (not through this->): the listener API is virtual, but the
@@ -185,6 +198,17 @@ public:
     qreal devicePixelRatio() const
     {
         return mHost.devicePixelRatio();
+    }
+
+    /// The primary window's last mouse position as Qt delivered it, in
+    /// fractional window-logical pixels (Qt host). Bites forwards
+    /// QMouseEvent::x()/y(), which Qt rounds to int; scaling that rounded value
+    /// by a fractional DPR can land on the wrong physical pixel or one past the
+    /// window edge, so scene picking uses this exact position instead. Unused
+    /// on the SDL host, whose deltas and coordinates are already exact.
+    QPointF pointerPosition() const
+    {
+        return mPointerPosition;
     }
 
     /// True when an interactive QML control is under this window position - what a
@@ -322,12 +346,12 @@ public:
             // pixels (measured, PLAN.md §19). Re-read the ratio (a move to a
             // differently scaled screen changes it), put the render window back
             // at the drawable's physical size, and hand the overlay the logical
-            // size - the space its layout and forwarded input live in.
-            mHost.setDevicePixelRatio(dpr);
+            // size and ratio together - one geometry update, so only the final
+            // physical extent is allocated.
             if (qt)
-                mHost.resize(qt->width(), qt->height());
+                mHost.resize(qt->width(), qt->height(), dpr);
             else
-                mHost.resize(int(win->getWidth()), int(win->getHeight()));
+                mHost.resize(int(win->getWidth()), int(win->getHeight()), dpr);
         }
         else if (win == this->getRenderWindow())
             mHost.resize(int(win->getWidth()), int(win->getHeight()));
@@ -401,6 +425,15 @@ protected:
 
         if constexpr (kQtWindow)
         {
+            // Watch the primary window for ratio-only screen changes (Bites only
+            // forwards QEvent::Resize) and for raw fractional pointer positions
+            // before Bites' filter rounds and dispatches them. Installed after
+            // Base::setup(), which made Bites install its own application filter.
+            if (QWindow* qt = nativeWindow())
+                mQtWatch = installQtPrimaryWindowWatch(
+                    qt, [this] { applyPrimaryWindowGeometry(); },
+                    [this](const QPointF& position) { mPointerPosition = position; });
+
             // The device pixel ratio has to reach the host before the overlay is
             // built - its texture and render target are allocated at the
             // physical size from the first frame (issue #64). The render window
@@ -449,6 +482,24 @@ protected:
     }
 
 private:
+    /// Re-reads the primary window's logical size, ratio and physical drawable
+    /// size and updates the render window and overlay once - shared by the
+    /// resize callback and a DPR-only screen change (which Qt signals without a
+    /// QResizeEvent, so Bites' resize hook never runs).
+    void applyPrimaryWindowGeometry()
+    {
+        if constexpr (kQtWindow)
+        {
+            const QWindow* qt = nativeWindow();
+            Ogre::RenderWindow* win = this->getRenderWindow();
+            if (!qt || !win)
+                return;
+            const qreal dpr = qt->devicePixelRatio();
+            resizeOgreWindowToPixels(win, qt, dpr);
+            mHost.resize(qt->width(), qt->height(), dpr);
+        }
+    }
+
     /// The QWindow paired with `win` in Bites' window list, or nullptr when the
     /// render window has no Qt native window (secondary windows created through
     /// a non-Qt path on the Qt host, or an unknown handle).
@@ -490,6 +541,11 @@ private:
     }
 
     QmlOverlayHost mHost;
+
+    /// Qt host: the raw pointer position from the primary window's event watch,
+    /// in fractional window-logical pixels (see pointerPosition()).
+    QPointF mPointerPosition;
+    QObject* mQtWatch = nullptr;
 
     QString mRenderer;
     bool mVSyncOn = true;

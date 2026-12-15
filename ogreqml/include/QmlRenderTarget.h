@@ -69,6 +69,11 @@ public:
     }
 
     void resize(int w, int h);
+    /// Re-describes the window's logical size *and* device pixel ratio as one
+    /// geometry change, so only the final physical extent drives texture/target
+    /// allocation (a simultaneous DPR + size change must not allocate an
+    /// intermediate extent first).
+    void resize(int w, int h, qreal dpr);
 
     /// True when an interactive Qt Quick control is under this window position.
     /// The position is a Bites event coordinate (window logical pixels, measured
@@ -160,7 +165,8 @@ public:
     /// overlay is physically right-sized and the text crisp on HiDPI displays.
     /// The host supplies it from its own window (the component never inspects
     /// the platform window); callable before initialize() or mid-run - a change
-    /// re-runs the resize with the new geometry.
+    /// updates the target's ratio and, when the physical extent moves, re-runs
+    /// the resize with the new geometry.
     void setDevicePixelRatio(qreal dpr);
     qreal devicePixelRatio() const
     {
@@ -256,6 +262,9 @@ private:
     /// freed once the scene graph is done with it.
     void resizeDirect(int w, int h);
     void destroyOgreTexture();
+    /// Shared implementation of resize()/setDevicePixelRatio(): applies a logical
+    /// size and ratio together and only allocates once at the final geometry.
+    void applyGeometry(int w, int h, qreal dpr);
 
     /// Validates mUiScaleMode, warning and falling back to "none" if unknown.
     QString normalizedScaleMode() const;

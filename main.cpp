@@ -403,6 +403,8 @@ protected:
         // is logical and has to be converted before the ray query (issue #64).
         // Read the ratio per click so a screen change takes effect immediately.
         mSceneClick->setDevicePixelRatio([this] { return this->devicePixelRatio(); });
+        if constexpr (Base::kQtWindow)
+            mSceneClick->setPointerPosition([this] { return this->pointerPosition(); });
         mSceneClick->setControlAtPoint([this](float x, float y) { return this->wantsMouse(x, y); });
         mSceneClick->setClickHandler(
             [this](bool hitHead)

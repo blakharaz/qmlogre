@@ -2,6 +2,8 @@
 
 #include <functional>
 
+#include <QPointF>
+
 #include <Ogre.h>
 #include <OgreInput.h>
 #include <QtGlobal>
@@ -52,6 +54,12 @@ public:
     /// scaled screen takes effect without waiting for another createScene().
     void setDevicePixelRatio(std::function<qreal()> dpr);
 
+    /// Reads the primary window's exact pointer position in fractional
+    /// window-logical pixels (the Qt host's event watch updates it before Bites
+    /// forwards the rounded int event). When unset, the event's integer x/y are
+    /// used - exact on the SDL host, where the ratio is 1.
+    void setPointerPosition(std::function<QPointF()> position);
+
     bool mousePressed(const OgreBites::MouseButtonEvent& evt) override;
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt) override;
 
@@ -65,6 +73,7 @@ private:
     std::function<bool(float, float)> mControlAtPoint;
     std::function<void(bool)> mOnClick;
     std::function<qreal()> mDevicePixelRatio;
+    std::function<QPointF()> mPointerPosition;
     bool mDown = false;
     int mDownX = 0;
     int mDownY = 0;
