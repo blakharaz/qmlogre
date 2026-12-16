@@ -20,7 +20,7 @@ Rectangle {
     objectName: "root"
     color: "transparent"
 
-    // Lets the file also run without the C++ bridge (qmlscene overlay.qml).
+    // Lets the file also run without the C++ bridge (qmlscene demo/overlay.qml).
     QtObject {
         id: inertScene
         property real rotationX: 0

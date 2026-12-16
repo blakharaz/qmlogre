@@ -238,32 +238,32 @@ install(FILES
 # The prototype application: scene + QML UI, built on ogreqml.
 # ---------------------------------------------------------------------------
 qt_add_executable(${PROJECT_NAME}
-    main.cpp
-    OgreApp.h
-    OgreApp.cpp
-    SceneControls.h
-    SceneControls.cpp
-    FpsCounters.h
-    FpsCounters.cpp
-    LoopControls.h
-    LoopControls.cpp
-    InputModeControls.h
-    InputModeControls.cpp
-    HostPointer.h
-    HostPointer.cpp
-    SceneClickInput.h
-    SceneClickInput.cpp
-    SceneFireInput.h
-    SceneFireInput.cpp
-    SceneInputRules.h
-    SceneLookInput.h
-    SceneLookInput.cpp
-    CameraMoveInput.h
-    CameraMoveInput.cpp
-    SmokeRules.h
-    HeavyScene.h
-    HeavyScene.cpp
-    overlay.qml
+    demo/main.cpp
+    demo/OgreApp.h
+    demo/OgreApp.cpp
+    demo/SceneControls.h
+    demo/SceneControls.cpp
+    demo/FpsCounters.h
+    demo/FpsCounters.cpp
+    demo/LoopControls.h
+    demo/LoopControls.cpp
+    demo/InputModeControls.h
+    demo/InputModeControls.cpp
+    demo/HostPointer.h
+    demo/HostPointer.cpp
+    demo/SceneClickInput.h
+    demo/SceneClickInput.cpp
+    demo/SceneFireInput.h
+    demo/SceneFireInput.cpp
+    demo/SceneInputRules.h
+    demo/SceneLookInput.h
+    demo/SceneLookInput.cpp
+    demo/CameraMoveInput.h
+    demo/CameraMoveInput.cpp
+    demo/SmokeRules.h
+    demo/HeavyScene.h
+    demo/HeavyScene.cpp
+    demo/overlay.qml
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
@@ -284,7 +284,8 @@ endif()
 
 qt_add_resources(${PROJECT_NAME} "qml_overlay"
     PREFIX "/"
-    FILES overlay.qml
+    BASE demo
+    FILES demo/overlay.qml
 )
 
 # ---------------------------------------------------------------------------
