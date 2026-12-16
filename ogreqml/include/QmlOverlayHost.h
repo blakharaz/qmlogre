@@ -84,6 +84,11 @@ public:
         return mDpr;
     }
 
+    /// Exact pointer position for forwarded mouse events (fractional window-logical
+    /// pixels); see QmlRenderTarget::setPointerPositionProvider(). Callable before
+    /// initialize() or while the overlay is live.
+    void setPointerPositionProvider(std::function<QPointF()> position);
+
     /// What to do with a render system the component has no backend for: by default
     /// the overlay stays off with a clear message, `BackendFallback::Gl` assumes the
     /// OpenGL backend so an untested renderer can be tried out.
@@ -235,4 +240,6 @@ private:
     bool mUiKeysEnabled = true;
     /// Cached device pixel ratio, see setDevicePixelRatio(); 1 = no scaling.
     qreal mDpr = 1.0;
+    /// Optional exact pointer-position provider, see setPointerPositionProvider().
+    std::function<QPointF()> mPointerPosition;
 };

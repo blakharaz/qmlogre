@@ -33,8 +33,9 @@ public:
 
     /// Maps the window-sized sub-region of the (possibly larger) texture onto the
     /// full panel, and rebinds the material's sampler when the texture object
-    /// itself changed.
-    void resize(const Ogre::TexturePtr& tex, int winW, int winH, bool flipV = false);
+    /// itself changed. Returns false when the sampler could not be adopted (the
+    /// panel then keeps its previous material and UV region; retry later).
+    bool resize(const Ogre::TexturePtr& tex, int winW, int winH, bool flipV = false);
 
     /// Removes overlay and element from `OverlayManager`.
     void hide();

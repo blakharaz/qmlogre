@@ -91,6 +91,13 @@ void QmlOverlayHost::setDevicePixelRatio(qreal dpr)
                       mTarget->textureIsBottomUp());
 }
 
+void QmlOverlayHost::setPointerPositionProvider(std::function<QPointF()> position)
+{
+    mPointerPosition = std::move(position);
+    if (mTarget)
+        mTarget->setPointerPositionProvider(mPointerPosition);
+}
+
 bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener& addInputListener, int winW, int winH)
 {
     if (mTarget)
@@ -107,6 +114,8 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
     }
 
     mTarget = std::make_unique<QmlRenderTarget>(win, mBackendFallback, mRenderPath);
+    if (mPointerPosition)
+        mTarget->setPointerPositionProvider(mPointerPosition);
 
     // The Qt Quick scene graph has to speak the same graphics API as the render
     // system Ogre ended up with, because that is the context the overlay's backend

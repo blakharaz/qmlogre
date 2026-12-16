@@ -803,6 +803,11 @@ QQuickItem* QmlRenderTarget::itemByName(const QString& objectName) const
     return findItemByName(mQuickWindow->contentItem(), objectName);
 }
 
+QPointF QmlRenderTarget::eventPosition(int x, int y) const
+{
+    return mPointerPosition ? mPointerPosition() : QPointF(x, y);
+}
+
 bool QmlRenderTarget::mousePressed(const OgreBites::MouseButtonEvent& evt)
 {
     if (!UiInputOwnership{mUiMouseEnabled, mUiKeysEnabled}.acceptsMouse() || !mInitialized || !mQuickWindow)
@@ -814,8 +819,9 @@ bool QmlRenderTarget::mousePressed(const OgreBites::MouseButtonEvent& evt)
 
     mButtons |= btn;
 
-    auto qEvt = std::make_unique<QMouseEvent>(QEvent::MouseButtonPress, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y),
-                                              btn, mButtons, Qt::NoModifier);
+    const QPointF position = eventPosition(evt.x, evt.y);
+    auto qEvt =
+        std::make_unique<QMouseEvent>(QEvent::MouseButtonPress, position, position, btn, mButtons, Qt::NoModifier);
     deliverToQuick(*qEvt);
     if (!mUiMouseEnabled)
     {
@@ -845,8 +851,8 @@ bool QmlRenderTarget::mouseReleased(const OgreBites::MouseButtonEvent& evt)
 
     mButtons &= ~btn;
 
-    QMouseEvent qEvt(QEvent::MouseButtonRelease, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), btn, mButtons,
-                     Qt::NoModifier);
+    const QPointF position = eventPosition(evt.x, evt.y);
+    QMouseEvent qEvt(QEvent::MouseButtonRelease, position, position, btn, mButtons, Qt::NoModifier);
     deliverToQuick(qEvt);
     mPressedEvents->release(btn);
     return true;
@@ -859,8 +865,8 @@ bool QmlRenderTarget::mouseMoved(const OgreBites::MouseMotionEvent& evt) const
 
     // Carrying mButtons is what makes drags (slider handles etc.) work;
     // Qt Quick treats a move with no buttons as plain hover.
-    QMouseEvent qEvt(QEvent::MouseMove, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), Qt::NoButton, mButtons,
-                     Qt::NoModifier);
+    const QPointF position = eventPosition(evt.x, evt.y);
+    QMouseEvent qEvt(QEvent::MouseMove, position, position, Qt::NoButton, mButtons, Qt::NoModifier);
     deliverToQuick(qEvt);
     return true;
 }

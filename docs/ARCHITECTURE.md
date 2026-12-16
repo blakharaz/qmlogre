@@ -117,7 +117,9 @@ re-describes the render window at the physical size, since Qt's framebuffer is
 physical while Bites describes it in logical ones, watches the Qt primary window
 for ratio-only changes (`QEvent::DevicePixelRatioChange`, which Bites' bridge
 does not forward), and preserves Qt's fractional `QMouseEvent::position()` for
-scene picking before Bites rounds it to int. Measured details: PLAN.md §19.
+both scene picking and forwarded QML events before Bites rounds it to int. The
+panel applies new UVs only after confirming its sampler adopted the texture.
+Measured details: PLAN.md §19.
 
 ## The `OverlayBackend` seam
 

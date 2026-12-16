@@ -443,6 +443,9 @@ protected:
                         mHost.resize(window->width(), window->height(), dpr);
                     },
                     [this](const QPointF& position) { mPointerPosition = position; });
+            // QML delivery and the demo's control veto must see the same exact
+            // logical point (Bites' event ints are rounded; see PLAN.md §19).
+            mHost.setPointerPositionProvider([this] { return mPointerPosition; });
 
             // The device pixel ratio has to reach the host before the overlay is
             // built - its texture and render target are allocated at the

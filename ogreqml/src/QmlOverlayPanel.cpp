@@ -46,18 +46,20 @@ void QmlOverlayPanel::show(const Ogre::TexturePtr& tex, int winW, int winH, bool
     // the panel until some resize event fixes the UV. The Qt host happens to get
     // a resize event while its window is created; SDL does not, which is where
     // this showed up as "rendered at half size until the first resize".
-    resize(tex, winW, winH, flipV);
+    (void)resize(tex, winW, winH, flipV);
 }
 
-void QmlOverlayPanel::resize(const Ogre::TexturePtr& tex, int winW, int winH, bool flipV)
+bool QmlOverlayPanel::resize(const Ogre::TexturePtr& tex, int winW, int winH, bool flipV)
 {
     // The UV mapping and the sampler-swap rule live in mapQmlPanelTexture,
     // shared with QmlPanelOverlayElement so both paths map the region identically.
     // mMaterialName is both the handle hide() removes by and the ownership marker -
     // a swap moves it to the clone this class created, an application material never
     // lands in it.
-    if (const Ogre::String name = mapQmlPanelTexture(mPanel, tex, winW, winH, flipV, mMaterialName); !name.empty())
-        mMaterialName = name;
+    const QmlPanelMapping mapped = mapQmlPanelTexture(mPanel, tex, winW, winH, flipV, mMaterialName);
+    if (!mapped.materialName.empty())
+        mMaterialName = mapped.materialName;
+    return mapped.mapped;
 }
 
 void QmlOverlayPanel::hide()

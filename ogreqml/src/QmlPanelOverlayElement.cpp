@@ -162,10 +162,14 @@ void QmlPanelOverlayElement::_update()
             // created - it is also what marks that material as ours to remove.
             // The sampled region is the physical-pixel extent (issue #64) - the
             // frame the render target produced, not the logical window size.
-            if (const Ogre::String name = mapQmlPanelTexture(this, tex, mTarget->pixelWidth(), mTarget->pixelHeight(),
-                                                             mTarget->textureIsBottomUp(), mAutoMaterialName);
-                !name.empty())
-                mAutoMaterialName = name;
+            const QmlPanelMapping mapped = mapQmlPanelTexture(this, tex, mTarget->pixelWidth(), mTarget->pixelHeight(),
+                                                              mTarget->textureIsBottomUp(), mAutoMaterialName);
+            if (!mapped.materialName.empty())
+                mAutoMaterialName = mapped.materialName;
+            // Do not draw an old sampler through a new texture's UV region; the next
+            // update retries the handoff once the material can be adopted.
+            if (!mapped.mapped)
+                mTargetAvailable = false;
         }
     }
 

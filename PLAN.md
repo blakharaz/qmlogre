@@ -2036,7 +2036,8 @@ Design — two spaces, math in the tested seam `ogreqml/src/HiDpiScaling.h`
 - The ratio rides on the **`QQuickRenderTarget`** (`setDevicePixelRatio`) — that is
   Qt's supported route for an offscreen render-control window: `QWindow` has no public
   DPR setter and an offscreen window is always DPR 1, while the target's ratio makes
-  the scene graph lay out and rasterize at the physical scale (crisp text at 2.0).
+  the scene graph lay out and rasterize at the physical scale (text is expected to be
+  crisp at 2.0; the visual check is still pending).
 - The app adapter re-describes the render window at the drawable size
   (`resizeOgreWindowToPixels`; `RenderWindow::resize` is pure bookkeeping — extent +
   viewport dimensions, it never touches the native window, which stays Qt's) once
@@ -2050,11 +2051,14 @@ Design — two spaces, math in the tested seam `ogreqml/src/HiDpiScaling.h`
   applied through the combined `resize(w, h, dpr)` path, so only the final geometry
   allocates. The readback texture replacement is transactional (old texture kept until
   the new one exists) and the live-target guard also checks the installed target's
-  ratio and that a working texture exists.
+  ratio and that a working texture exists. The panel mapping confirms its material
+  samples the committed texture before applying the UV region, so a failed sampler swap
+  cannot mismatch UVs and sampler; the host's panel retries on the next geometry call.
 - Demo side: `SceneClickInput` converts the event point with `windowPointToPixel`
   before the viewport/ray math, `SceneLookInput` multiplies the turn's motion by the
   ratio (so `kLookDegPerPointerPx` stays calibrated per physical on-screen pixel).
-  On the Qt host the click listener reads the event watch's fractional position instead
+  On the Qt host the click listener and the forwarded QML events both read the event
+  watch's exact logical position through the host's pointer-position provider, instead
   of Bites' rounded event ints.
 
 Measured results (not eyeballed):
@@ -2063,12 +2067,16 @@ Measured results (not eyeballed):
   `QmlRenderTarget::initialize`): all four configs (GL3+/Vulkan × qt/sdl) × DPR
   {1, 1.25, 1.5, 2.0} come up with the expected physical sizes, exit 124 + `Overlay
   path:` line; SDL stays at DPR 1 in all of them.
-- Pixel-exact click hit-test at DPR 1.5 (the §14 XTEST-warp method, with temporary
-  probes since removed): a warp to window-relative physical (768,511) → event
-  (512,341) logical → converted viewport point (768,512) of 1536x1022 → head ray hit
-  `true`; the QML marker (resetButton center, 693.5x36 logical → physical 1040,54) →
-  event (693,36) → QML `resetView` reached, and the scene pick stayed vetoed on that
-  press (the `wantsMouse` veto works in the logical space unchanged).
+- Click hit-test at DPR 1.5 through Bites' integer event path (the §14 XTEST-warp
+  method, with temporary probes since removed): a warp to window-relative physical
+  (768,511) arrived as Bites event (512,341) logical (511/1.5 = 340.666... rounds to
+  341) → converted viewport point (768,512) of 1536x1022, a one-pixel y difference
+  from the warp → head ray still hit `true`; the QML marker (resetButton center,
+  693.5x36 logical → physical 1040,54) → event (693,36) → QML `resetView` reached,
+  and the scene pick stayed vetoed on that press (the `wantsMouse` veto works in the
+  logical space unchanged). This is the rounding the fractional-position path below
+  removes from scene picking; QML delivery now uses the same exact logical point via
+  the host's pointer-position provider (wired on the Qt host).
 - Fractional-position pick at DPR 1.5 (temporary probe removed afterwards): warp to
   window-relative physical (1201,600) on the 1536x1022 drawable → Bites event
   (801,400), app watch `pointerPosition() = (800.666667, 400.0)` → converted

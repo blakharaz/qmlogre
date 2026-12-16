@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QImage>
 #include <QObject>
+#include <QPointF>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickRenderControl>
@@ -13,6 +14,7 @@
 #include <QQuickWindow>
 #include <QSize>
 
+#include <functional>
 #include <memory>
 
 #include <Ogre.h>
@@ -209,6 +211,16 @@ public:
     // Input forwarding. Event positions are window logical pixels, like
     // wantsMouse(); the Quick window carries the device pixel ratio, so they
     // need no rescale on the way in (measured per host, PLAN.md §19).
+    //
+    /// Exact pointer position for the event being forwarded, in fractional
+    /// window-logical pixels. Bites' Qt bridge rounds QMouseEvent::position() to
+    /// ints; when the host can supply the unrounded position, forwarding and
+    /// wantsMouse() then evaluate the same logical point. Unset falls back to the
+    /// event's integer x/y (exact on the SDL host, ratio 1).
+    void setPointerPositionProvider(std::function<QPointF()> position)
+    {
+        mPointerPosition = std::move(position);
+    }
     bool mousePressed(const OgreBites::MouseButtonEvent& evt);
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt);
     bool mouseMoved(const OgreBites::MouseMotionEvent& evt) const;
@@ -230,6 +242,10 @@ private:
     /// Shared conversion + gated delivery for both key ends; returns false
     /// when the event was not handed to Quick (off switch, unknown sym).
     bool deliverKeyEvent(const OgreBites::KeyboardEvent& evt, QEvent::Type type) const;
+
+    /// The logical point Bites' integer event should be delivered at: the exact
+    /// host pointer when available, otherwise the event ints.
+    QPointF eventPosition(int x, int y) const;
 
     /// The two halves of a QML frame; only renderIfDirty() calls them, so the
     /// readback can never run against an FBO that was not just redrawn. Each
@@ -325,6 +341,9 @@ private:
     /// Defined in the src/ seam so the public header stays free of Qt GUI
     /// event types and internal ownership rules.
     std::unique_ptr<HeldPressEvents> mPressedEvents;
+
+    /// Exact host pointer position provider, see setPointerPositionProvider().
+    std::function<QPointF()> mPointerPosition;
 
     /// The rules these two flags drive live in the headless-tested
     /// UiInputOwnership seam (src/InputOwnership.h).

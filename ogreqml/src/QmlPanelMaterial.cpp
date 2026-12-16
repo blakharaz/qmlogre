@@ -108,6 +108,21 @@ namespace
         return {};
     }
 
+    /// True when the material's first technique/pass/unit samples exactly `tex`.
+    bool materialSamplesTexture(const Ogre::MaterialPtr& mat, const Ogre::TexturePtr& tex)
+    {
+        if (!mat || mat->getNumTechniques() == 0)
+            return false;
+        const Ogre::Technique* tech = mat->getTechnique(0);
+        if (!tech || tech->getNumPasses() == 0)
+            return false;
+        const Ogre::Pass* pass = tech->getPass(0);
+        if (!pass || pass->getNumTextureUnitStates() == 0)
+            return false;
+        const Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
+        return tu && tu->_getTexturePtr().get() == tex.get();
+    }
+
     /// Rebinds the panel's sampler by cloning, and returns the material the plumbing
     /// owns afterwards (`ownedName` moved to the clone, or unchanged when nothing was
     /// done). Ownership is explicit because MaterialManager has no way to ask who
@@ -182,11 +197,25 @@ void createQmlPanelMaterial(const Ogre::String& name, const Ogre::TexturePtr& te
     tu->setTextureAddressingMode(Ogre::TextureUnitState::TAM_CLAMP);
 }
 
-Ogre::String mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH,
-                                bool flipV, const Ogre::String& ownedName)
+QmlPanelMapping mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::TexturePtr& tex, int winW, int winH,
+                                   bool flipV, const Ogre::String& ownedName)
 {
     if (!panel || !tex)
-        return {};
+        return {ownedName, false};
+
+    // Rebind when the texture object changed, and adopt the material when the panel
+    // samples one this plumbing did not create (see swapPanelMaterial for the measured
+    // why); an ordinary readback resize keeps the same object and never reaches a clone.
+    Ogre::String currentName = ownedName;
+    if (const Ogre::MaterialPtr mat = panel->getMaterial(); mat)
+        currentName = swapPanelMaterial(mat, panel, tex, ownedName);
+
+    // Apply the UVs only after confirming the sampler adoption succeeded: mapping a
+    // new texture's region through an old sampler would show the wrong frame while
+    // input keeps using the new layout. On failure the caller retries the handoff.
+    const Ogre::MaterialPtr bound = panel->getMaterial();
+    if (!bound || !materialSamplesTexture(bound, tex))
+        return {currentName, false};
 
     // The texture is a fixed allocation that only ever grows; the window-sized
     // image is written into its top-left. Map exactly that sub-region onto the
@@ -201,11 +230,5 @@ Ogre::String mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre::Te
         panel->setUV(uv.left, uv.top, uv.right, uv.bottom);
     }
 
-    // Rebind when the texture object changed, and adopt the material when the panel
-    // samples one this plumbing did not create (see swapPanelMaterial for the measured
-    // why); an ordinary readback resize keeps the same object and never reaches a clone.
-    if (const Ogre::MaterialPtr mat = panel->getMaterial(); mat)
-        return swapPanelMaterial(mat, panel, tex, ownedName);
-
-    return ownedName; // nothing to rebind: the caller's handle stays what it was
+    return {currentName, true};
 }
