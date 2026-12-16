@@ -213,8 +213,7 @@ QmlPanelMapping mapQmlPanelTexture(Ogre::PanelOverlayElement* panel, const Ogre:
     // Apply the UVs only after confirming the sampler adoption succeeded: mapping a
     // new texture's region through an old sampler would show the wrong frame while
     // input keeps using the new layout. On failure the caller retries the handoff.
-    const Ogre::MaterialPtr bound = panel->getMaterial();
-    if (!bound || !materialSamplesTexture(bound, tex))
+    if (const Ogre::MaterialPtr bound = panel->getMaterial(); !bound || !materialSamplesTexture(bound, tex))
         return {currentName, false};
 
     // The texture is a fixed allocation that only ever grows; the window-sized
