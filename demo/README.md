@@ -105,15 +105,21 @@ in [`../ogreqml/README.md`](../ogreqml/README.md).
 4. Start and stop it in the documented order:
 
    ```cpp
-   MyApp app("MyApp");
-   app.setQmlSource(":/ui/main.qml");
-   app.initApp();
-   if (app.configFailed())
-       return 1;
-   app.startRenderLoop();
-   QGuiApplication::exec();
-   app.shutdownOverlay();
-   app.shutdown();
+   int main(int argc, char** argv)
+   {
+       QGuiApplication guiApp(argc, argv);
+
+       MyApp app("MyApp");
+       app.setQmlSource(":/ui/main.qml");
+       app.initApp();
+       if (app.configFailed())
+           return 1;
+       app.startRenderLoop();
+       QGuiApplication::exec();
+       app.shutdownOverlay();
+       app.shutdown();
+       return 0;
+   }
    ```
 
 5. On the QML side, read the context objects by name and tolerate their absence
