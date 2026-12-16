@@ -810,7 +810,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcovr
           gcovr --root . --object-dir build-sonar \
-            --filter 'ogreqml/' --exclude 'tests/' \
+            --filter 'ogreqml/' --exclude 'demo/' --exclude 'tests/' \
             --sonar --output coverage.xml
           test -s coverage.xml   # fail loudly instead of scanning without coverage
 
@@ -827,6 +827,7 @@ jobs:
             -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'blakharaz' }}
             -Dsonar.cfamily.compile-commands=build-sonar/compile_commands.json
             -Dsonar.coverageReportPaths=coverage.xml
+            -Dsonar.coverage.exclusions=demo/**
             -Dsonar.qualitygate.wait=true
 
   # One stable required check for branch protection: matrix job names are

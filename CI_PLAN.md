@@ -320,6 +320,7 @@ sonar.projectKey=blakharaz_qmlogre
 sonar.organization=blakharaz
 sonar.sources=.
 sonar.exclusions=build/**,build-sonar/**,**/vulkan-shim/**,PLAN.md,CI_PLAN.md
+sonar.coverage.exclusions=demo/**
 sonar.sourceEncoding=UTF-8
 sonar.qualitygate.wait=true
 ```
