@@ -85,6 +85,9 @@ in [`../ogreqml/README.md`](../ogreqml/README.md).
    ```cpp
    class MyApp : public QmlOverlayApplication
    {
+   public:
+       using QmlOverlayApplication::QmlOverlayApplication;
+
    protected:
        void createScene() override
        {
