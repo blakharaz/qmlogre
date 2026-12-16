@@ -95,6 +95,32 @@ Everything above the `OverlayBackend` line uses only render-system-agnostic
 Ogre calls (`createManual`, `blitFromMemory`, overlay/panel plumbing). A grep
 for `QOpenGL` or `OgreGLContext` in `QmlRenderTarget.cpp` is empty by design.
 
+## Two size spaces (HiDPI)
+
+With a `devicePixelRatio > 1` window the overlay works in two coordinate
+spaces, and the public API says which one each call speaks:
+
+- **window-logical** — the QML layout, the design size, `resize(w, h)`,
+  `wantsMouse` and every forwarded input position (Bites' Qt bridge delivers
+  logical coordinates);
+- **window-pixel** — the backend render target, the Ogre texture and the panel
+  UV, i.e. `pixelWidth()/pixelHeight()` = logical × ratio, rounded to the
+  framebuffer.
+
+The host supplies the ratio through `setDevicePixelRatio()` or the combined
+`resize(w, h, dpr)` path (the application adapter reads it from the Qt window;
+the component never inspects the platform window). The ratio rides on the
+`QQuickRenderTarget`, which scales the scene graph without touching the window's
+logical geometry. The demo's own scene listeners convert event points with the
+same math (`HiDpiScaling.h`, unit tested); the application adapter also
+re-describes the render window at the physical size, since Qt's framebuffer is
+physical while Bites describes it in logical ones, watches the Qt primary window
+for ratio-only changes (`QEvent::DevicePixelRatioChange`, which Bites' bridge
+does not forward), and preserves Qt's fractional `QMouseEvent::position()` for
+both scene picking and forwarded QML events before Bites rounds it to int. The
+panel applies new UVs only after confirming its sampler adopted the texture.
+Measured details: PLAN.md §19.
+
 ## The `OverlayBackend` seam
 
 Every backend implements the base contract: `graphicsApi()`, `create()`

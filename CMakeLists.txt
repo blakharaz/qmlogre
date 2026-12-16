@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(OgreQmlProto VERSION 1.0.0 LANGUAGES CXX)
+project(OgreQmlProto VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -183,11 +183,13 @@ endif()
 
 if(OGREQML_SHARED)
     set_target_properties(ogreqml PROPERTIES
-        # New ABI (readbackInto's bool result, changed header layouts): both the
-        # SONAME and the real file name change, so an old .so.0 alias cannot be
-        # left pointing at a newer ELF (or vice versa) in the same prefix.
-        VERSION 1.0.0
-        SOVERSION 1
+        # New ABI (HiDPI: changed public header layouts and the QmlOverlayHost/
+        # QmlRenderTarget initialize() signatures gained logical-size parameters):
+        # both the SONAME and the real file name change, so an old .so.1 alias
+        # cannot be left pointing at a newer ELF (or vice versa) in the same
+        # prefix.
+        VERSION 2.0.0
+        SOVERSION 2
     )
 endif()
 
@@ -269,6 +271,12 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     PkgConfig::OGRE_RTSS
     Qt6::QuickControls2
 )
+
+# The demo's HiDPI input conversion reuses the component's tested seam (it links
+# the component from this tree, not the installed package, so the component-
+# internal header directory is available to it - tests/CMakeLists.txt does the
+# same for the headless suites).
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/src)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra)
