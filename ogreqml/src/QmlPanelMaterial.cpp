@@ -1,10 +1,11 @@
 #include "QmlPanelMaterial.h"
 
+#include "OverlayNaming.h"
 #include "OverlayScaling.h"
+#include "PanelMaterialRules.h"
 
 #include <OgreRTShaderSystem.h>
 #include <QDebug>
-#include <format>
 
 namespace
 {
@@ -16,12 +17,14 @@ namespace
     /// "Default" technique would leave an unbindable clone.
     bool isShaderGenerated(const Ogre::Technique* tech)
     {
-        if (tech->getSchemeName() == Ogre::MaterialManager::DEFAULT_SCHEME_NAME)
-            return false;
+        bool hasProgram = false;
         for (size_t p = 0; p < tech->getNumPasses(); ++p)
             if (tech->getPass(p)->hasVertexProgram() || tech->getPass(p)->hasFragmentProgram())
-                return true;
-        return false;
+            {
+                hasProgram = true;
+                break;
+            }
+        return isShaderGeneratedTechnique(tech->getSchemeName(), hasProgram);
     }
 
     /// Drops the RTSS-generated techniques from a cloned panel material.
@@ -43,29 +46,19 @@ namespace
     /// its vertex program - so the copies are dropped by hand.
     void dropShaderGeneratedTechniques(Ogre::Material& mat)
     {
-        // Only when at least one technique survives: a material whose recipe is entirely
-        // generated would otherwise leave an empty clone that cannot be rebound, and the
-        // swap would fail (32 name attempts plus a warning) instead of carrying the
-        // smaller problem of a stale sampler.
-        bool anyAuthored = false;
+        // The decision (including the all-generated guard) lives in
+        // PanelMaterialRules.h, unit tested in tests/.
+        std::vector<PanelTechniqueInfo> techniques;
+        techniques.reserve(mat.getNumTechniques());
         for (size_t i = 0; i < mat.getNumTechniques(); ++i)
-        {
-            if (!isShaderGenerated(mat.getTechnique(i)))
-            {
-                anyAuthored = true;
-                break;
-            }
-        }
-        if (!anyAuthored)
-            return;
+            techniques.push_back({isShaderGenerated(mat.getTechnique(i))});
 
-        // Backwards, so removing one does not move the ones still to visit; size_t for
-        // the counter (getNumTechniques/getTechnique are size_t in 14.5, S5276 forbids
-        // narrowing it) while removeTechnique is the odd one out and takes an unsigned
-        // short index - a material never approaches 2^16 techniques.
-        for (size_t i = mat.getNumTechniques(); i > 0; --i)
-            if (isShaderGenerated(mat.getTechnique(i - 1)))
-                mat.removeTechnique(static_cast<unsigned short>(i - 1));
+        // Backwards, so removing one does not move the ones still to visit; size_t
+        // for the counter (getNumTechniques/getTechnique are size_t in 14.5, S5276
+        // forbids narrowing it) while removeTechnique is the odd one out and takes
+        // an unsigned short index - a material never approaches 2^16 techniques.
+        for (const size_t index : shaderGeneratedTechniqueRemovals(techniques))
+            mat.removeTechnique(static_cast<unsigned short>(index));
     }
 
     /// Fresh clone of `current` under an unused name, sampling `tex` through its first
@@ -80,9 +73,9 @@ namespace
     {
         Ogre::MaterialManager& mm = Ogre::MaterialManager::getSingleton();
         const Ogre::String base = current->getName() + "_" + tex->getName();
-        for (int attempt = 0; attempt < 32; ++attempt)
+        for (int attempt = 0; attempt < overlayMaterialNameAttempts; ++attempt)
         {
-            const Ogre::String name = attempt == 0 ? base : std::format("{}_{}", base, attempt);
+            const Ogre::String name = cloneMaterialCandidate(base, attempt);
             if (mm.getByName(name))
                 continue; // someone else's material owns this name - never take it over
 
@@ -162,7 +155,7 @@ namespace
         // Only the material this plumbing created goes away - the superseded one when it
         // was ours, the previous clone when the application had replaced it in the
         // meantime. A material the application assigned is left registered.
-        if (!ownedName.empty() && ownedName != replacementName)
+        if (shouldRemoveSupersededMaterial(ownedName, replacementName))
             if (Ogre::MaterialManager* mm = Ogre::MaterialManager::getSingletonPtr(); mm && mm->getByName(ownedName))
                 mm->remove(ownedName);
 

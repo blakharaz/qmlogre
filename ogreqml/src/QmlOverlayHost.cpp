@@ -1,4 +1,5 @@
 #include "QmlOverlayHost.h"
+#include "HostPumpRules.h"
 
 #include <OgreOverlaySystem.h>
 #include <OgreRoot.h>
@@ -208,7 +209,7 @@ void QmlOverlayHost::renderFrame(Ogre::Root* root)
         return;
     }
 
-    if (mTarget && mOverlayPumpInterval == 0)
+    if (mTarget && sharedLoopRendersQuickFrame(mOverlayPumpInterval))
     {
         // Shared loop: the QML frame goes into this same frame. With a separate
         // pump rate the pump timer did it on its own tick instead, and this
@@ -253,23 +254,15 @@ void QmlOverlayHost::startRenderLoop(Ogre::Root* root, std::function<void()> pol
                                                 mPollHostEvents();
                                             renderFrame(root);
                                         });
-    mTimer.start(intervalMs.value_or(mPinnedIntervalMs.value_or(16)));
+    mTimer.start(frameTimerIntervalMs(intervalMs, mPinnedIntervalMs));
     applyPumpTimer();
 }
 
 void QmlOverlayHost::setRenderLoopInterval(int intervalMs)
 {
-    if (intervalMs <= 0)
-    {
-        // No pin: a running timer keeps its current rate (a zero-delay re-arm
-        // would spin), and the next start uses its own explicit interval or 16.
-        mPinnedIntervalMs.reset();
-        return;
-    }
-    mPinnedIntervalMs = intervalMs;
-    // Re-arm a running loop; a not-yet-started one picks the pin up in
-    // startRenderLoop() instead.
-    if (mTimer.isActive())
+    const RenderLoopIntervalUpdate update = applyRenderLoopInterval(intervalMs, mTimer.isActive());
+    mPinnedIntervalMs = update.pinnedIntervalMs;
+    if (update.rearm)
         mTimer.start(intervalMs);
 }
 
@@ -284,7 +277,7 @@ void QmlOverlayHost::stopRenderLoop()
 
 void QmlOverlayHost::setOverlayPumpInterval(int ms)
 {
-    mOverlayPumpInterval = ms > 0 ? ms : 0;
+    mOverlayPumpInterval = normalizedPumpIntervalMs(ms);
     applyPumpTimer();
 }
 
@@ -292,7 +285,7 @@ void QmlOverlayHost::applyPumpTimer()
 {
     // The pump only runs while the frame loop runs (quit handling and the host
     // event poll stay on the frame timer) and only for a non-zero interval.
-    if (mOverlayPumpInterval <= 0 || !mTimer.isActive())
+    if (!overlayPumpShouldRun(mOverlayPumpInterval, mTimer.isActive()))
     {
         mPumpTimer.stop();
         QObject::disconnect(mPumpConnection);

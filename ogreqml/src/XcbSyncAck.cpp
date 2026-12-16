@@ -60,8 +60,7 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
         return false;
 
     auto* ev = static_cast<xcb_generic_event_t*>(message);
-    if ((ev->response_type & 0x7f) != XCB_CLIENT_MESSAGE) // NOSONAR: response_type is a raw X protocol byte; masking
-                                                          // the extended-event bit is the documented XCB idiom
+    if (!isXcbClientMessageEvent(eventType, ev->response_type))
         return false;
 
     // xcb_generic_event_t -> concrete event struct: required by the XCB API,
@@ -73,7 +72,8 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
             Display* dpy = x11Display();
             return dpy ? static_cast<xcb_atom_t>(XInternAtom(dpy, "WM_PROTOCOLS", False)) : 0;
         }();
-        cm->window != mWinId || cm->type != wmProtocolsAtom || cm->format != 32)
+        !isWmProtocolsClientMessage(cm->window, static_cast<uint32_t>(mWinId), cm->type,
+                                    static_cast<uint32_t>(wmProtocolsAtom), cm->format))
         return false;
 
     // _NET_WM_SYNC_REQUEST: data32[0] = _NET_WM_SYNC_REQUEST atom,
@@ -90,7 +90,7 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
             Display* dpy = x11Display();
             return dpy ? static_cast<xcb_atom_t>(XInternAtom(dpy, "_NET_WM_SYNC_REQUEST", False)) : 0;
         }();
-        !syncReqAtom || cm->data.data32[0] != static_cast<uint32_t>(syncReqAtom))
+        !isSyncRequestAtomMessage(cm->data.data32[0], static_cast<uint32_t>(syncReqAtom)))
         return false;
 
     // Set once by Qt when the window is created (QXcbWindow::create) and never

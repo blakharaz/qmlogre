@@ -9,7 +9,11 @@ find_package(Qt6 REQUIRED COMPONENTS Test Gui Quick)
 
 foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_hidpi_scaling test_sync_ack test_input_translation
              test_input_ownership test_direct_handover test_input_focus test_held_press_events
-             test_scene_input_rules test_camera_move_rules test_smoke_rules)
+             test_scene_input_rules test_camera_move_rules test_smoke_rules
+             test_backend_selection test_swapchain_log_filter test_primary_window_watch
+             test_panel_material_rules test_overlay_naming test_target_registry
+             test_host_pump_rules test_qml_source_resolution test_item_tree_lookup
+             test_pixel_layout)
     add_executable(${name} ${name}.cpp)
     set_target_properties(${name} PROPERTIES AUTOMOC ON)
     # The pure helpers are component-internal headers; tests include them from
@@ -18,11 +22,10 @@ foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_hidpi_sc
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ogreqml/src
                                                ${CMAKE_CURRENT_SOURCE_DIR}/..)
     target_link_libraries(${name} PRIVATE Qt6::Test Qt6::Gui)
-    if(name STREQUAL test_input_focus)
-        # The one test that needs a real QQuickWindow (InputFocus.h). The
-        # window is never shown and QPA is forced offscreen by the test, so
-        # still no display, no scene graph and no GPU - but Qt Quick itself
-        # has to link.
+    if(name STREQUAL test_input_focus OR name STREQUAL test_item_tree_lookup)
+        # The tests that need a real QQuickWindow/QQuickItem tree. The window
+        # is never shown and QPA is forced offscreen by the test, so still no
+        # display, no scene graph and no GPU - but Qt Quick itself has to link.
         target_link_libraries(${name} PRIVATE Qt6::Quick)
     endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

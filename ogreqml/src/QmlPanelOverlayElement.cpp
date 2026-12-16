@@ -1,15 +1,15 @@
 #include "QmlPanelOverlayElement.h"
 
+#include "OverlayNaming.h"
 #include "QmlPanelMaterial.h"
 #include "QmlRenderTarget.h"
+#include "TargetRegistry.h"
 
 #include <OgreOverlayManager.h>
 
 #include <QDebug>
 
 #include <atomic>
-#include <format>
-#include <map>
 #include <memory>
 
 const Ogre::String QmlPanelOverlayElement::sTypeName = "QmlPanel";
@@ -31,12 +31,13 @@ namespace
         }
     };
 
-    /// Name -> target. QPointer, not a raw pointer: elements resolve through this map
-    /// every frame, and a destroyed QmlRenderTarget must resolve to null rather than
-    /// dangle. Accessed only from the main thread, like everything else here.
-    std::map<Ogre::String, QPointer<QmlRenderTarget>, std::less<>>& targetRegistry()
+    /// Name -> target. QPointer semantics live in TargetRegistry.h (unit tested
+    /// in tests/); elements resolve through this map every frame, and a destroyed
+    /// QmlRenderTarget resolves to null rather than dangling. Accessed only from
+    /// the main thread, like everything else here.
+    TargetRegistry<QmlRenderTarget>& targetRegistry()
     {
-        static std::map<Ogre::String, QPointer<QmlRenderTarget>, std::less<>> registry;
+        static TargetRegistry<QmlRenderTarget> registry;
         return registry;
     }
 
@@ -51,9 +52,9 @@ namespace
             return {};
 
         static std::atomic<int> nextId{0};
-        for (int attempt = 0; attempt < 32; ++attempt)
+        for (int attempt = 0; attempt < overlayMaterialNameAttempts; ++attempt)
         {
-            const Ogre::String name = std::format("{}_QmlPanelMat{}", elementName, nextId.fetch_add(1));
+            const Ogre::String name = privatePanelMaterialName(elementName, nextId.fetch_add(1));
             if (mm->getByName(name))
                 continue; // an application material owns this name - try the next one
 
@@ -78,20 +79,17 @@ namespace
 
 void QmlPanelOverlayElement::registerTarget(const Ogre::String& name, QmlRenderTarget* target)
 {
-    if (name.empty() || !target)
-        return;
-    targetRegistry()[name] = target;
+    targetRegistry().registerTarget(name, target);
 }
 
 void QmlPanelOverlayElement::unregisterTarget(const Ogre::String& name)
 {
-    targetRegistry().erase(name);
+    targetRegistry().unregisterTarget(name);
 }
 
 QmlRenderTarget* QmlPanelOverlayElement::findTarget(const Ogre::String& name)
 {
-    auto it = targetRegistry().find(name);
-    return it == targetRegistry().end() ? nullptr : it->second;
+    return targetRegistry().findTarget(name);
 }
 
 void QmlPanelOverlayElement::installFactory()

@@ -44,6 +44,15 @@ inline OverlayGeometry overlayGeometry(int winW, int winH, qreal dpr)
     return {winW, winH, qRound(winW * d), qRound(winH * d)};
 }
 
+/// True when Ogre's render window has to be re-described at the window's
+/// physical-pixel extent (`overlayGeometry`): the resize is pure bookkeeping
+/// (extent + viewport dimensions), the native window stays Qt's.
+inline bool needsOgreWindowResize(int currentPixelW, int currentPixelH, int winW, int winH, qreal dpr)
+{
+    const OverlayGeometry geom = overlayGeometry(winW, winH, dpr);
+    return geom.pixelW != currentPixelW || geom.pixelH != currentPixelH;
+}
+
 /// A window position as Bites delivers it (logical pixels) in the window-pixel
 /// space the ogre render window describes once the overlay carries the ratio -
 /// what a viewport ray or a viewport bounds check needs (issue #64).

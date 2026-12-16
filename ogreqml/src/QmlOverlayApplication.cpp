@@ -1,7 +1,9 @@
 #include "QmlOverlayApplication.h"
 
 #include "HiDpiScaling.h"
+#include "PrimaryWindowWatch.h"
 #include "RendererSelection.h"
+#include "SwapchainLogRules.h"
 #include "XcbSyncAck.h"
 
 #include <OgreLogManager.h>
@@ -12,7 +14,6 @@
 
 #include <QCoreApplication>
 #include <QDebug>
-#include <QMouseEvent>
 
 #include <memory>
 
@@ -46,22 +47,15 @@ Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested,
 // Vulkan log noise
 // ---------------------------------------------------------------------------
 
-/// Ogre's Vulkan window logs its present mode every time the swapchain is
-/// recreated, and sometimes a "swapchain suboptimal" line when present reports the
-/// old size. Both are the normal consequence of a resize, but they fire once per
-/// resize step, so dragging the window fills the console with them. Drop exactly
-/// those two messages at LML_NORMAL: the render system's real failures are logged
-/// at LML_CRITICAL and stay visible, as does everything else.
+/// Adapts the pure predicate in SwapchainLogRules.h (unit tested in tests/) to
+/// Ogre's log listener API.
 class SwapchainLogFilter final : public Ogre::LogListener
 {
 public:
     void messageLogged(const Ogre::String& message, Ogre::LogMessageLevel level, bool, const Ogre::String&,
                        bool& skipThisMessage) override
     {
-        if (level != Ogre::LML_NORMAL)
-            return;
-        if (message.find("] presentMode = ") != Ogre::String::npos ||
-            message.find("] swapchain suboptimal or out fo date") != Ogre::String::npos)
+        if (shouldSkipSwapchainLog(message, level == Ogre::LML_NORMAL))
             skipThisMessage = true;
     }
 };
@@ -119,54 +113,6 @@ void installXcbSyncAck(const QWindow* window)
     (void)ack;
 }
 
-namespace
-{
-    /// Application-level filter for the primary QWindow. It has to sit on the
-    /// application object, not the window: Bites installs its own filter there
-    /// when it creates the first window, and Qt runs application filters in
-    /// reverse installation order followed by the window's own filters. Being
-    /// installed afterwards means this one sees every mouse event before Bites
-    /// rounds QMouseEvent::x()/y() to int and dispatches it to InputListeners.
-    class QtPrimaryWindowWatch final : public QObject
-    {
-    public:
-        QtPrimaryWindowWatch(QWindow* primary, std::function<void()> onGeometryChanged,
-                             std::function<void(const QPointF&)> onPointerPosition)
-            : mPrimary(primary), mOnGeometryChanged(std::move(onGeometryChanged)),
-              mOnPointerPosition(std::move(onPointerPosition))
-        {
-        }
-
-        bool eventFilter(QObject* watched, QEvent* event) override
-        {
-            if (watched != mPrimary)
-                return false;
-
-            switch (event->type())
-            {
-            case QEvent::DevicePixelRatioChange:
-                if (mOnGeometryChanged)
-                    mOnGeometryChanged();
-                break;
-            case QEvent::MouseButtonPress:
-            case QEvent::MouseButtonRelease:
-            case QEvent::MouseMove:
-                if (mOnPointerPosition)
-                    mOnPointerPosition(static_cast<const QMouseEvent*>(event)->position());
-                break;
-            default:
-                break;
-            }
-            return false;
-        }
-
-    private:
-        QWindow* mPrimary = nullptr;
-        std::function<void()> mOnGeometryChanged;
-        std::function<void(const QPointF&)> mOnPointerPosition;
-    };
-} // namespace
-
 QObject* installQtPrimaryWindowWatch(QWindow* primary, std::function<void()> onGeometryChanged,
                                      std::function<void(const QPointF&)> onPointerPosition)
 {
@@ -199,10 +145,10 @@ void resizeOgreWindowToPixels(Ogre::RenderWindow* win, const QWindow* qtWindow, 
     // scene draws into two thirds of the window, and picking reads the wrong
     // viewport fractions. Re-describe the window at the drawable size; the
     // overlay keeps working in logical pixels (QmlRenderTarget's own geometry).
-    const OverlayGeometry geom = overlayGeometry(qtWindow->width(), qtWindow->height(), dpr);
-    if (geom.pixelW == int(win->getWidth()) && geom.pixelH == int(win->getHeight()))
+    if (!needsOgreWindowResize(int(win->getWidth()), int(win->getHeight()), qtWindow->width(), qtWindow->height(), dpr))
         return;
 
+    const OverlayGeometry geom = overlayGeometry(qtWindow->width(), qtWindow->height(), dpr);
     // Pure bookkeeping (extent + viewport dimensions) - RenderWindow::resize
     // never touches the native window, which stays Qt's.
     win->resize(unsigned(geom.pixelW), unsigned(geom.pixelH));

@@ -5,7 +5,9 @@
 #include "InputFocus.h"
 #include "InputOwnership.h"
 #include "InputTranslation.h"
+#include "ItemTreeLookup.h"
 #include "OverlayScaling.h"
+#include "QmlSourceResolution.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -232,32 +234,6 @@ void QmlRenderTarget::setDevicePixelRatio(qreal dpr)
     applyGeometry(mWidth, mHeight, dpr);
 }
 
-/// Turns the "where is the QML file" argument into a URL.
-///
-/// Accepted forms, in the order they are tried:
-///  * a URL with a scheme already - "qrc:/ui/overlay.qml", "file:///..." - used as given;
-///  * a bare Qt resource path - ":/overlay.qml" (the "qrc" scheme is implied, and
-///    prefixing it is what QUrl needs; treating it as a file name was the bug);
-///  * a bare name that resolves inside the resource system (our overlay.qml is
-///    compiled in with qt_add_resources);
-///  * a local path, relative to the working directory, then relative to the binary.
-static QUrl qmlUrlFor(const QString& qmlFile)
-{
-    if (const QUrl asUrl(qmlFile); !asUrl.scheme().isEmpty() && asUrl.isValid())
-        return asUrl;
-
-    if (qmlFile.startsWith(QLatin1Char(':')))
-        return QUrl(QStringLiteral("qrc") + qmlFile);
-
-    if (QFile::exists(QStringLiteral(":/") + qmlFile))
-        return QUrl(QStringLiteral("qrc:/") + qmlFile);
-
-    if (QFile::exists(qmlFile))
-        return QUrl::fromLocalFile(qmlFile);
-
-    return QUrl::fromLocalFile(QCoreApplication::applicationDirPath() + QLatin1Char('/') + qmlFile);
-}
-
 bool QmlRenderTarget::allocateDirectTexture()
 {
     // The scene graph is pointed at this texture's own storage, so it has to exist
@@ -343,7 +319,8 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
         mQmlEngine->rootContext()->setContextProperty(it.key(), it.value());
     mQmlComponent = new QQmlComponent(mQmlEngine.get());
 
-    QUrl url = qmlUrlFor(qmlFile);
+    QUrl url = qmlUrlFor(
+        qmlFile, [](const QString& path) { return QFile::exists(path); }, QCoreApplication::applicationDirPath());
 
     mQmlComponent->loadUrl(url);
 
@@ -703,30 +680,6 @@ static_assert(ogreButtonToQt(OgreBites::BUTTON_RIGHT) == Qt::RightButton);
 static_assert(ogreButtonToQt(OgreBites::BUTTON_MIDDLE) == Qt::MiddleButton);
 static_assert(ogreButtonToQt(int(Qt::MiddleButton)) == Qt::MiddleButton);
 
-static bool itemWantsMouse(const QQuickItem* item, const QPointF& point)
-{
-    const QList<QQuickItem*> children = item->childItems();
-    for (auto it = children.crbegin(); it != children.crend(); ++it)
-    {
-        const QQuickItem* child = *it;
-        if (!child->isVisible())
-            continue;
-
-        QPointF local = child->mapFromItem(item, point);
-        if (local.x() < 0 || local.y() < 0 || local.x() > child->width() || local.y() > child->height())
-            continue;
-
-        // Only items that actually take mouse buttons count as "the UI wants
-        // this click"; plain layout items and background Rectangles do not.
-        if (child->acceptedMouseButtons() != Qt::NoButton)
-            return true;
-
-        if (itemWantsMouse(child, local))
-            return true;
-    }
-    return false;
-}
-
 void QmlRenderTarget::setUiMouseEnabled(bool on)
 {
     if (on == mUiMouseEnabled)
@@ -782,18 +735,6 @@ bool QmlRenderTarget::wantsMouse(float x, float y) const
         return false;
 
     return ownership.wantsMouse(itemWantsMouse(root, QPointF(x, y)));
-}
-
-static QQuickItem* findItemByName(QQuickItem* item, const QString& objectName)
-{
-    if (item->objectName() == objectName)
-        return item;
-
-    for (QQuickItem* child : item->childItems())
-        if (QQuickItem* found = findItemByName(child, objectName))
-            return found;
-
-    return nullptr;
 }
 
 QQuickItem* QmlRenderTarget::itemByName(const QString& objectName) const
