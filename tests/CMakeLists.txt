@@ -18,9 +18,9 @@ foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_hidpi_sc
     set_target_properties(${name} PROPERTIES AUTOMOC ON)
     # The pure helpers are component-internal headers; tests include them from
     # the same tree (they are not part of the installed package). The demo-side
-    # seams (SceneInputRules.h) sit in the project root.
+    # seams (SceneInputRules.h) live in demo/.
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ogreqml/src
-                                               ${CMAKE_CURRENT_SOURCE_DIR}/..)
+                                               ${CMAKE_CURRENT_SOURCE_DIR}/../demo)
     target_link_libraries(${name} PRIVATE Qt6::Test Qt6::Gui)
     if(name STREQUAL test_input_focus OR name STREQUAL test_item_tree_lookup)
         # The tests that need a real QQuickWindow/QQuickItem tree. The window
@@ -42,9 +42,9 @@ endforeach()
 
 # One suite covers a demo class rather than a header-only seam: compile that one
 # translation unit (Qt-only, no Ogre) straight into the test.
-add_executable(test_input_mode_controls test_input_mode_controls.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../InputModeControls.cpp)
+add_executable(test_input_mode_controls test_input_mode_controls.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../demo/InputModeControls.cpp)
 set_target_properties(test_input_mode_controls PROPERTIES AUTOMOC ON)
-target_include_directories(test_input_mode_controls PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_include_directories(test_input_mode_controls PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../demo)
 target_link_libraries(test_input_mode_controls PRIVATE Qt6::Test Qt6::Gui)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_input_mode_controls PRIVATE -Wall -Wextra)

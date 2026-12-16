@@ -11,7 +11,7 @@ Consult this when the diff touches `*.qml`, `QmlRenderTarget`, `QmlOverlayHost`,
   exists, from the already-chosen Ogre render system.
 - Frames are driven by an application timer; `renderRequested` and `sceneChanged`
   only set a dirty flag, which `renderIfDirty()` consumes.
-- `overlay.qml` tolerates a missing `sceneControls` bridge (`typeof === "object"`)
+- `demo/overlay.qml` tolerates a missing `sceneControls` bridge (`typeof === "object"`)
   and is laid out for 1024x768 with `overlayConfig.uiScaleMode`.
 - CI runs `qmllint` on tracked `*.qml` with `LANG`/`LC_ALL` set to `C.UTF-8`.
 

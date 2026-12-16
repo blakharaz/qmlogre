@@ -71,7 +71,7 @@ enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
 |---|---|
 | `ogreqml/include/` | public API (the layering + backend contract are documented there) |
 | `ogreqml/src/` | internals; `*Backend.*` are the driver-specific layer; `vulkan-shim/` vendors the volk/vk_mem_alloc names Ogre's plugin headers need (excluded from clang-format) |
-| `main.cpp`, `HeavyScene.*`, `overlay.qml`, `*Controls.*`, `FpsCounters.*` | demo app (measurement toggles live here) |
+| `demo/` | demo app (scene, QML overlay, measurement toggles; see `demo/README.md`) |
 | `tests/` | headless Qt Test suites (`ctest`) |
 | `examples/consumer/` | minimal external consumer of the installed package |
 | `docs/ARCHITECTURE.md` | pipeline, layers, seam, future Windows/macOS platforms |
@@ -97,7 +97,7 @@ enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
   (`XcbSyncAck.*`, `_NET_WM_SYNC_REQUEST`). Porting to another OS is still
   more than that file: the component also links `x11 xext xcb` via
   `pkg_check_modules` in `CMakeLists.txt` (OS-gate it), and the demo's
-  platform checks in `main.cpp` (Qt `xcb` plugin, SDL's x11 video driver,
+  platform checks in `demo/main.cpp` (Qt `xcb` plugin, SDL's x11 video driver,
   X11-display presence) are X11 assumptions too.
 - Docs-only PRs (markdown under `ogreqml/**` counts as docs) stay in the fast
   lane (build matrix skipped) but the Sonar gate still runs and must pass —
