@@ -40,6 +40,8 @@ inline OverlayBackendDecision selectOverlayBackend(std::string_view renderSystem
     constexpr std::string_view gl3Plus = "OpenGL 3+ Rendering Subsystem";
     constexpr std::string_view glLegacy = "OpenGL Rendering Subsystem";
 
+    using enum OverlayBackendChoice;
+
     OverlayBackendDecision decision;
     if (renderSystemName == vulkan)
     {
@@ -47,16 +49,16 @@ inline OverlayBackendDecision selectOverlayBackend(std::string_view renderSystem
         {
             if (hasVulkanDirect)
             {
-                decision.choice = OverlayBackendChoice::VulkanDirect;
+                decision.choice = VulkanDirect;
             }
             else
             {
-                decision.choice = OverlayBackendChoice::VulkanReadback;
+                decision.choice = VulkanReadback;
                 decision.directMissingFromBuild = true;
             }
             return decision;
         }
-        decision.choice = OverlayBackendChoice::VulkanReadback;
+        decision.choice = VulkanReadback;
         return decision;
     }
 
@@ -68,23 +70,23 @@ inline OverlayBackendDecision selectOverlayBackend(std::string_view renderSystem
     // its plugin's own context header (PLAN.md §10).
     if (renderSystemName == gl3Plus)
     {
-        decision.choice = OverlayBackendChoice::Gl3Plus;
+        decision.choice = Gl3Plus;
         return decision;
     }
     if (renderSystemName == glLegacy)
     {
-        decision.choice = OverlayBackendChoice::GlLegacy;
+        decision.choice = GlLegacy;
         return decision;
     }
 
     if (glFallback)
     {
-        decision.choice = OverlayBackendChoice::Gl3Plus;
+        decision.choice = Gl3Plus;
         decision.unknownFellBackToGl = true;
         return decision;
     }
 
-    decision.choice = OverlayBackendChoice::None;
+    decision.choice = None;
     decision.unknownStayedOff = true;
     return decision;
 }

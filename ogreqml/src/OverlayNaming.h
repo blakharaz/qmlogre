@@ -1,5 +1,6 @@
 #pragma once
 
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -19,11 +20,10 @@ struct OverlayInstanceNames
 
 inline OverlayInstanceNames overlayInstanceNames(int id)
 {
-    const std::string suffix = std::to_string(id);
-    return {"QmlOverlay" + suffix, "QmlPanel" + suffix, "QmlOverlayMaterial" + suffix};
+    return {std::format("QmlOverlay{}", id), std::format("QmlPanel{}", id), std::format("QmlOverlayMaterial{}", id)};
 }
 
 inline std::string privatePanelMaterialName(std::string_view elementName, int id)
 {
-    return std::string(elementName) + "_QmlPanelMat" + std::to_string(id);
+    return std::format("{}_QmlPanelMat{}", elementName, id);
 }

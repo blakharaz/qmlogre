@@ -60,7 +60,7 @@ bool XcbSyncAck::nativeEventFilter(const QByteArray& eventType, void* message, q
         return false;
 
     auto* ev = static_cast<xcb_generic_event_t*>(message);
-    if (!isXcbClientMessageEvent(eventType, ev->response_type))
+    if (!isXcbClientMessageEvent(eventType, static_cast<std::byte>(ev->response_type)))
         return false;
 
     // xcb_generic_event_t -> concrete event struct: required by the XCB API,

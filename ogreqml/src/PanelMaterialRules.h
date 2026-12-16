@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <format>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -55,7 +56,7 @@ inline std::string cloneMaterialCandidate(std::string_view base, int attempt)
 {
     if (attempt == 0)
         return std::string(base);
-    return std::string(base) + "_" + std::to_string(attempt);
+    return std::format("{}_{}", base, attempt);
 }
 
 /// The ownership removal rule: only a material this plumbing created earlier

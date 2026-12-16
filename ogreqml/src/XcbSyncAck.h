@@ -3,6 +3,7 @@
 #include <QAbstractNativeEventFilter>
 #include <QByteArray>
 
+#include <cstddef>
 #include <cstdint>
 
 /// The counter value a `_NET_WM_SYNC_REQUEST` ClientMessage asks for:
@@ -24,16 +25,15 @@ inline XcbSyncCounterValue syncCounterFromData32(const uint32_t data32[4])
 }
 
 /// The raw XCB response code for a ClientMessage (XCB_CLIENT_MESSAGE).
-inline constexpr uint8_t xcbClientMessageResponseType = 33;
+inline constexpr std::byte xcbClientMessageResponseType{33};
+inline constexpr std::byte xcbResponseTypeMask{0x7f};
 
 /// True when a Qt native event is an XCB ClientMessage. The high bit marks an
 /// extended event and is masked off before the comparison (the documented XCB
 /// idiom). Kept free of xcb types so the filter decision is unit tested headless.
-inline bool isXcbClientMessageEvent(const QByteArray& eventType, uint8_t responseType)
+inline bool isXcbClientMessageEvent(const QByteArray& eventType, std::byte responseType)
 {
-    // NOSONAR: response_type is a raw X protocol byte; masking the extended-event
-    // bit is the documented XCB idiom.
-    return eventType == "xcb_generic_event_t" && (responseType & 0x7f) == xcbClientMessageResponseType;
+    return eventType == "xcb_generic_event_t" && (responseType & xcbResponseTypeMask) == xcbClientMessageResponseType;
 }
 
 /// A ClientMessage carrying WM_PROTOCOLS for this window with a 32-bit data

@@ -3,8 +3,6 @@
 #include <QString>
 #include <QUrl>
 
-#include <functional>
-
 /// Turns the "where is the QML file" argument into a URL (issues #3/#87).
 ///
 /// Accepted forms, in the order they are tried:
@@ -19,7 +17,7 @@
 ///
 /// `exists` and `appDir` are injected so the resolution order can be unit tested
 /// without touching the filesystem or a QCoreApplication.
-inline QUrl qmlUrlFor(const QString& qmlFile, const std::function<bool(const QString&)>& exists, const QString& appDir)
+template <typename Exists> inline QUrl qmlUrlFor(const QString& qmlFile, Exists&& exists, const QString& appDir)
 {
     if (const QUrl asUrl(qmlFile); !asUrl.scheme().isEmpty() && asUrl.isValid())
         return asUrl;

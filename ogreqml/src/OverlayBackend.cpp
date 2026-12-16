@@ -106,21 +106,22 @@ std::unique_ptr<OverlayBackend> createOverlayBackend(const Ogre::RenderSystem& r
                    << "- the overlay stays off. Backends exist for"
                    << knownOverlayBackends().join(QStringLiteral(", "));
 
+    using enum OverlayBackendChoice;
     switch (decision.choice)
     {
-    case OverlayBackendChoice::VulkanDirect:
+    case VulkanDirect:
 #if OGREQML_HAS_VULKAN_DIRECT
         return std::make_unique<VulkanDirectBackend>();
 #else
         break;
 #endif
-    case OverlayBackendChoice::VulkanReadback:
+    case VulkanReadback:
         return std::make_unique<VulkanBackend>();
-    case OverlayBackendChoice::Gl3Plus:
+    case Gl3Plus:
         return std::make_unique<Gl3PlusBackend>();
-    case OverlayBackendChoice::GlLegacy:
+    case GlLegacy:
         return std::make_unique<GlLegacyBackend>();
-    case OverlayBackendChoice::None:
+    case None:
         break;
     }
     return nullptr;

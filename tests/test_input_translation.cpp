@@ -5,6 +5,8 @@
 // fail this test (issue #3's acceptance condition).
 #include <QtTest>
 
+#include <array>
+
 #include "InputTranslation.h"
 
 class TestInputTranslation : public QObject
@@ -97,10 +99,16 @@ private slots:
             Qt::Key key;
             int sdlScancode;
         };
-        const Case cases[] = {
-            {Qt::Key_Insert, 0x49}, {Qt::Key_Home, 0x4A},  {Qt::Key_PageUp, 0x4B}, {Qt::Key_End, 0x4D},
-            {Qt::Key_Left, 0x50},   {Qt::Key_Right, 0x4F}, {Qt::Key_Up, 0x52},     {Qt::Key_Down, 0x51},
-        };
+        constexpr std::array<Case, 8> cases{{
+            {Qt::Key_Insert, 0x49},
+            {Qt::Key_Home, 0x4A},
+            {Qt::Key_PageUp, 0x4B},
+            {Qt::Key_End, 0x4D},
+            {Qt::Key_Left, 0x50},
+            {Qt::Key_Right, 0x4F},
+            {Qt::Key_Up, 0x52},
+            {Qt::Key_Down, 0x51},
+        }};
         for (const Case& c : cases)
         {
             const KeyTranslation qt = ogreKeySymToQt(int(c.key));

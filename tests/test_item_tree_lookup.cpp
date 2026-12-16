@@ -18,7 +18,7 @@ private slots:
     void noChildrenMeansNoMouseTarget() const
     {
         QQuickWindow window;
-        QQuickItem* root = window.contentItem();
+        const QQuickItem* root = window.contentItem();
         QVERIFY(!itemWantsMouse(root, QPointF(10, 10)));
     }
 

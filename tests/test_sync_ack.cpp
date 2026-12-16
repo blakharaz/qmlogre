@@ -4,6 +4,7 @@
 #include <QtTest>
 
 #include <array>
+#include <cstddef>
 
 #include "XcbSyncAck.h"
 
@@ -55,12 +56,12 @@ private slots:
     {
         // XCB_CLIENT_MESSAGE is 33; the high bit marks an extended event and is
         // masked off before the comparison.
-        QVERIFY(isXcbClientMessageEvent("xcb_generic_event_t", 33));
-        QVERIFY(isXcbClientMessageEvent("xcb_generic_event_t", 0x80 | 33));
-        QVERIFY(!isXcbClientMessageEvent("xcb_generic_event_t", 32));
-        QVERIFY(!isXcbClientMessageEvent("xcb_generic_event_t", 34));
-        QVERIFY(!isXcbClientMessageEvent("windows_generic_MSG", 33));
-        QVERIFY(!isXcbClientMessageEvent("", 33));
+        QVERIFY(isXcbClientMessageEvent("xcb_generic_event_t", std::byte{33}));
+        QVERIFY(isXcbClientMessageEvent("xcb_generic_event_t", std::byte{0x80 | 33}));
+        QVERIFY(!isXcbClientMessageEvent("xcb_generic_event_t", std::byte{32}));
+        QVERIFY(!isXcbClientMessageEvent("xcb_generic_event_t", std::byte{34}));
+        QVERIFY(!isXcbClientMessageEvent("windows_generic_MSG", std::byte{33}));
+        QVERIFY(!isXcbClientMessageEvent("", std::byte{33}));
     }
 
     void wmProtocolsClientMessageMustMatchWindowTypeAndFormat() const

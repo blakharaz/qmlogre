@@ -3,6 +3,8 @@
 // system first, then as a working-directory path, then next to the binary.
 #include <QtTest>
 
+#include <functional>
+
 #include "QmlSourceResolution.h"
 
 namespace
