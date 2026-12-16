@@ -141,6 +141,21 @@ private slots:
         // An unset ratio is guarded to 1, so it matches an explicit 1.0.
         QVERIFY(samePointerScale(0.0, 1.0));
     }
+
+    void ogreWindowNeedsResizeOnlyWhenThePixelExtentMoves() const
+    {
+        // The drawable size is qRound(logical * dpr): 1024x681 at 1.5 -> 1536x1022.
+        QVERIFY(!needsOgreWindowResize(1536, 1022, 1024, 681, 1.5));
+        QVERIFY(needsOgreWindowResize(1536, 1023, 1024, 681, 1.5));
+        QVERIFY(needsOgreWindowResize(1535, 1022, 1024, 681, 1.5));
+        QVERIFY(needsOgreWindowResize(1024, 681, 1024, 681, 1.5));
+        // Logical size unchanged but ratio changed and alters the extents.
+        QVERIFY(needsOgreWindowResize(1024, 768, 1024, 768, 2.0));
+        QVERIFY(!needsOgreWindowResize(2048, 1536, 1024, 768, 2.0));
+        // A non-positive ratio is guarded to 1, matching an explicit 1.0.
+        QVERIFY(!needsOgreWindowResize(800, 600, 800, 600, 0.0));
+        QVERIFY(!needsOgreWindowResize(800, 600, 800, 600, 1.0));
+    }
 };
 
 QTEST_APPLESS_MAIN(TestHiDpiScaling)

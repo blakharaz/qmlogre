@@ -1,5 +1,6 @@
 #include "QmlOverlayPanel.h"
 
+#include "OverlayNaming.h"
 #include "QmlPanelMaterial.h"
 
 #include <atomic>
@@ -9,10 +10,10 @@ QmlOverlayPanel::QmlOverlayPanel()
     // Function-local static: unique per panel, no global mutable state. The
     // suffix keeps two instances from deleting each other's global resources.
     static std::atomic<int> nextId{0};
-    const Ogre::String suffix = std::to_string(nextId.fetch_add(1));
-    mOverlayName = "QmlOverlay" + suffix;
-    mPanelName = "QmlPanel" + suffix;
-    mMaterialName = "QmlOverlayMaterial" + suffix;
+    const OverlayInstanceNames names = overlayInstanceNames(nextId.fetch_add(1));
+    mOverlayName = names.overlay;
+    mPanelName = names.panel;
+    mMaterialName = names.material;
 }
 
 void QmlOverlayPanel::show(const Ogre::TexturePtr& tex, int winW, int winH, bool flipV)

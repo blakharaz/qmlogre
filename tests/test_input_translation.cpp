@@ -5,6 +5,8 @@
 // fail this test (issue #3's acceptance condition).
 #include <QtTest>
 
+#include <array>
+
 #include "InputTranslation.h"
 
 class TestInputTranslation : public QObject
@@ -69,14 +71,56 @@ private slots:
         QCOMPARE(ogreKeySymToQt(' ').text, QStringLiteral(" "));
     }
 
-    void controlKeysUseBothEncodings() const
+    void controlKeysCoverBothHostEncodings() const
     {
-        // Escape and Return are special-cased by the Qt bridge; Delete is the
-        // ASCII DEL value in OgreInput.h. None of them produces typed text.
+        // Escape and Return are special-cased by the Qt bridge; Tab and
+        // Backspace are their ASCII control codes on SDL and raw Qt::Key values
+        // on the Qt host; Delete is ASCII DEL. None produces typed text.
         QCOMPARE(ogreKeySymToQt(27).key, Qt::Key_Escape);
+        QCOMPARE(ogreKeySymToQt(int(Qt::Key_Escape)).key, Qt::Key_Escape);
         QCOMPARE(ogreKeySymToQt(13).key, Qt::Key_Return);
+        QCOMPARE(ogreKeySymToQt(int(Qt::Key_Return)).key, Qt::Key_Return);
+        QCOMPARE(ogreKeySymToQt(9).key, Qt::Key_Tab);
+        QCOMPARE(ogreKeySymToQt(int(Qt::Key_Tab)).key, Qt::Key_Tab);
+        QCOMPARE(ogreKeySymToQt(8).key, Qt::Key_Backspace);
+        QCOMPARE(ogreKeySymToQt(int(Qt::Key_Backspace)).key, Qt::Key_Backspace);
         QCOMPARE(ogreKeySymToQt(127).key, Qt::Key_Delete);
-        QVERIFY(ogreKeySymToQt(27).text.isEmpty());
+        QCOMPARE(ogreKeySymToQt(int(Qt::Key_Delete)).key, Qt::Key_Delete);
+        for (int sym : {27, int(Qt::Key_Escape), 13, int(Qt::Key_Return), 9, int(Qt::Key_Tab), 8,
+                        int(Qt::Key_Backspace), 127, int(Qt::Key_Delete)})
+            QVERIFY(ogreKeySymToQt(sym).text.isEmpty());
+    }
+
+    void navigationKeysCoverBothHostEncodings() const
+    {
+        constexpr int sdlBase = 1 << 30;
+        struct Case
+        {
+            Qt::Key key;
+            int sdlScancode;
+        };
+        constexpr std::array<Case, 8> cases{{
+            {Qt::Key_Insert, 0x49},
+            {Qt::Key_Home, 0x4A},
+            {Qt::Key_PageUp, 0x4B},
+            {Qt::Key_End, 0x4D},
+            {Qt::Key_Left, 0x50},
+            {Qt::Key_Right, 0x4F},
+            {Qt::Key_Up, 0x52},
+            {Qt::Key_Down, 0x51},
+        }};
+        for (const Case& c : cases)
+        {
+            const KeyTranslation qt = ogreKeySymToQt(int(c.key));
+            QCOMPARE(qt.key, c.key);
+            QVERIFY(qt.text.isEmpty());
+            const KeyTranslation sdl = ogreKeySymToQt(sdlBase | c.sdlScancode);
+            QCOMPARE(sdl.key, c.key);
+            QVERIFY(sdl.text.isEmpty());
+        }
+        // PageDown's SDL scancode (0x4E) is distinct from End's (0x4D).
+        QCOMPARE(ogreKeySymToQt(sdlBase | 0x4E).key, Qt::Key_PageDown);
+        QCOMPARE(ogreKeySymToQt(int(Qt::Key_PageDown)).key, Qt::Key_PageDown);
     }
 
     void qtBridgeSendsRawQtKeys() const
@@ -131,6 +175,21 @@ private slots:
         // Keypad Enter has its own Qt code; it must not be swallowed.
         QCOMPARE(ogreKeySymToQt(sdlBase | 0x58).key, Qt::Key_Enter); // SDLK_KP_ENTER
         QCOMPARE(ogreKeySymToQt(int(Qt::Key_Enter)).key, Qt::Key_Enter);
+    }
+
+    void sdlKeypadMapsEveryDigitIncludingTheMiddleOfThePad() const
+    {
+        // KP_1 is 0x59 .. KP_9 is 0x61, KP_0 is 0x62. The middle digits 2-8
+        // have their own switch cases and must carry both key and text.
+        constexpr int sdlBase = 1 << 30;
+        for (int digit = 0; digit <= 9; ++digit)
+        {
+            const int scancode = digit == 0 ? 0x62 : 0x59 + (digit - 1);
+            const KeyTranslation translated = ogreKeySymToQt(sdlBase | scancode);
+            QVERIFY(translated.isValid());
+            QCOMPARE(int(translated.key), int(Qt::Key_0) + digit);
+            QCOMPARE(translated.text, QString::number(digit));
+        }
     }
 
     void unusableKeysAreRejected() const
