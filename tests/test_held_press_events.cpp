@@ -62,8 +62,37 @@ private slots:
         auto events = held.takeAll();
         QCOMPARE(events.size(), 2);
         QVERIFY(held.empty());
+        QCOMPARE(held.count(), 0);
         for (const auto& event : events)
             QVERIFY(event != nullptr);
+    }
+
+    void takingFromAnEmptySetYieldsNoEvents() const
+    {
+        HeldPressEvents held;
+        QVERIFY(held.empty());
+        QCOMPARE(held.count(), 0);
+        QVERIFY(held.takeAll().empty());
+        QVERIFY(held.takeAll().empty());
+    }
+
+    void repeatedTakeAllStaysEmptyAndReleaseFindsNothing() const
+    {
+        HeldPressEvents held;
+        held.press(Qt::LeftButton, makePress(Qt::LeftButton));
+        auto first = held.takeAll();
+        QCOMPARE(first.size(), 1);
+        QVERIFY(first.front() != nullptr);
+        QVERIFY(held.takeAll().empty());
+        QVERIFY(held.release(Qt::LeftButton) == nullptr);
+
+        // The set is reusable after it was drained.
+        held.press(Qt::RightButton, makePress(Qt::RightButton));
+        QCOMPARE(held.count(), 1);
+        auto right = held.release(Qt::RightButton);
+        QVERIFY(right);
+        QCOMPARE(right->button(), Qt::RightButton);
+        QVERIFY(held.empty());
     }
 };
 

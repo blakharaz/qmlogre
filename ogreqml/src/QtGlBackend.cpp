@@ -1,5 +1,7 @@
 #include "QtGlBackend.h"
 
+#include "PixelLayout.h"
+
 #include <QDebug>
 #include <QOpenGLFunctions>
 
@@ -27,18 +29,6 @@ namespace
         while (gl->glGetError() != GL_NO_ERROR)
             ++drained;
         return drained;
-    }
-
-    /// In-place R/B swap turning RGBA rows (the ES guaranteed read format) into the
-    /// B,G,R,A byte order the premultiplied A8R8G8B8 upload convention uses.
-    void swapRbInPlace(uchar* dst, size_t dstRowBytes, int w, int h)
-    {
-        for (int row = 0; row < h; ++row)
-        {
-            uchar* p = dst + size_t(row) * dstRowBytes;
-            for (int col = 0; col < w; ++col, p += 4)
-                std::swap(p[0], p[2]);
-        }
     }
 } // namespace
 
@@ -266,7 +256,7 @@ bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, 
         // RGBA lands as R,G,B,A bytes; everything downstream (the premultiplied
         // A8R8G8B8 upload convention) wants B,G,R,A. ES is the fallback tier in
         // this project, so the in-place swap is acceptable there.
-        swapRbInPlace(dst, dstRowBytes, w, h);
+        swapRedBlueInPlace(dst, dstRowBytes, w, h);
 
     // Only the ES tier checks: the desktop form/type pair is core-guaranteed,
     // and glGetError() is an implicit sync point that would stall the tight

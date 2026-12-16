@@ -4,6 +4,7 @@
 #include <QtTest>
 
 #include <array>
+#include <cstddef>
 
 #include "XcbSyncAck.h"
 
@@ -49,6 +50,44 @@ private slots:
         QCOMPARE(a.hi, b.hi);
         QCOMPARE(a.lo, c.lo);
         QCOMPARE(a.hi, c.hi);
+    }
+
+    void onlyXcbClientMessagesAreClassified() const
+    {
+        // XCB_CLIENT_MESSAGE is 33; the high bit marks an extended event and is
+        // masked off before the comparison.
+        QVERIFY(isXcbClientMessageEvent("xcb_generic_event_t", std::byte{33}));
+        QVERIFY(isXcbClientMessageEvent("xcb_generic_event_t", std::byte{0x80 | 33}));
+        QVERIFY(!isXcbClientMessageEvent("xcb_generic_event_t", std::byte{32}));
+        QVERIFY(!isXcbClientMessageEvent("xcb_generic_event_t", std::byte{34}));
+        QVERIFY(!isXcbClientMessageEvent("windows_generic_MSG", std::byte{33}));
+        QVERIFY(!isXcbClientMessageEvent("", std::byte{33}));
+    }
+
+    void wmProtocolsClientMessageMustMatchWindowTypeAndFormat() const
+    {
+        constexpr uint32_t win = 0x1234;
+        constexpr uint32_t wmProtocols = 0x1A0;
+        QVERIFY(isWmProtocolsClientMessage(win, win, wmProtocols, wmProtocols, 32));
+        QVERIFY(!isWmProtocolsClientMessage(win + 1, win, wmProtocols, wmProtocols, 32));
+        QVERIFY(!isWmProtocolsClientMessage(win, win, wmProtocols + 1, wmProtocols, 32));
+        QVERIFY(!isWmProtocolsClientMessage(win, win, wmProtocols, wmProtocols, 8));
+        QVERIFY(!isWmProtocolsClientMessage(win, win, wmProtocols, wmProtocols, 16));
+        // Without a resolved WM_PROTOCOLS atom no message can match it - even a
+        // malformed type 0 must not pass when the atom is missing.
+        QVERIFY(!isWmProtocolsClientMessage(win, win, 0, 0, 32));
+        QVERIFY(!isWmProtocolsClientMessage(win, win, wmProtocols, 0, 32));
+    }
+
+    void syncRequestBodyMustCarryTheSyncRequestAtom() const
+    {
+        constexpr uint32_t syncRequest = 0x1A1;
+        QVERIFY(isSyncRequestAtomMessage(syncRequest, syncRequest));
+        QVERIFY(!isSyncRequestAtomMessage(0xdeadbeefu, syncRequest)); // timestamp or other message
+        QVERIFY(!isSyncRequestAtomMessage(0, syncRequest));
+        // Without a resolved _NET_WM_SYNC_REQUEST atom, reject even data32[0] == 0.
+        QVERIFY(!isSyncRequestAtomMessage(0, 0));
+        QVERIFY(!isSyncRequestAtomMessage(syncRequest, 0));
     }
 };
 

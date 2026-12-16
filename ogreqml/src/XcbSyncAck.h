@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QAbstractNativeEventFilter>
+#include <QByteArray>
 
+#include <cstddef>
 #include <cstdint>
 
 /// The counter value a `_NET_WM_SYNC_REQUEST` ClientMessage asks for:
@@ -20,6 +22,33 @@ inline XcbSyncCounterValue syncCounterFromData32(const uint32_t data32[4])
 {
     return {static_cast<int>(static_cast<unsigned int>(data32[2])),
             static_cast<int>(static_cast<unsigned int>(data32[3]))};
+}
+
+/// The raw XCB response code for a ClientMessage (XCB_CLIENT_MESSAGE).
+inline constexpr std::byte xcbClientMessageResponseType{33};
+inline constexpr std::byte xcbResponseTypeMask{0x7f};
+
+/// True when a Qt native event is an XCB ClientMessage. The high bit marks an
+/// extended event and is masked off before the comparison (the documented XCB
+/// idiom). Kept free of xcb types so the filter decision is unit tested headless.
+inline bool isXcbClientMessageEvent(const QByteArray& eventType, std::byte responseType)
+{
+    return eventType == "xcb_generic_event_t" && (responseType & xcbResponseTypeMask) == xcbClientMessageResponseType;
+}
+
+/// A ClientMessage carrying WM_PROTOCOLS for this window with a 32-bit data
+/// payload. A missing WM_PROTOCOLS atom (0) rejects every message.
+inline bool isWmProtocolsClientMessage(uint32_t window, uint32_t targetWindow, uint32_t type, uint32_t wmProtocolsAtom,
+                                       uint8_t format)
+{
+    return wmProtocolsAtom != 0 && window == targetWindow && type == wmProtocolsAtom && format == 32;
+}
+
+/// True when the message's first data word names `_NET_WM_SYNC_REQUEST`. A
+/// missing atom (0) rejects even data32[0] == 0.
+inline bool isSyncRequestAtomMessage(uint32_t firstDataWord, uint32_t syncRequestAtom)
+{
+    return syncRequestAtom != 0 && firstDataWord == syncRequestAtom;
 }
 
 /// Answers the window manager's `_NET_WM_SYNC_REQUEST` during an interactive
