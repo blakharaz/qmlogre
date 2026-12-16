@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QImage>
 #include <QObject>
+#include <QPointF>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickRenderControl>
@@ -13,6 +14,7 @@
 #include <QQuickWindow>
 #include <QSize>
 
+#include <functional>
 #include <memory>
 
 #include <Ogre.h>
@@ -46,8 +48,14 @@ public:
     /// before any other QQuickWindow exists).
     QSGRendererInterface::GraphicsApi graphicsApi() const;
 
-    bool initialize(const QString& qmlFile);
-
+    /// Build the overlay: backend + Qt resources, the QML component, and the
+    /// Ogre texture it feeds. `winW`/`winH` are the window's **logical** size -
+    /// the size the QML layout and the forwarded input work in. Pass them when
+    /// the render window does not report logical pixels (the Qt host's window
+    /// is re-described in physical ones at DPR > 1, and the Vulkan RS already
+    /// reports the physical surface extent); without them the current window
+    /// extent is used, which is right while both spaces coincide.
+    bool initialize(const QString& qmlFile, int winW = 0, int winH = 0);
     /// The per-frame entry point: renders the QML scene into the FBO and copies
     /// it into the Ogre texture, but only when the scene graph actually asked
     /// for a new frame (see mDirty). Cheap to call every timer tick.
@@ -63,6 +71,18 @@ public:
     }
 
     void resize(int w, int h);
+    /// Re-describes the window's logical size *and* device pixel ratio as one
+    /// geometry change, so only the final physical extent drives texture/target
+    /// allocation (a simultaneous DPR + size change must not allocate an
+    /// intermediate extent first).
+    void resize(int w, int h, qreal dpr);
+
+    /// True when an interactive Qt Quick control is under this window position.
+    /// The position is a Bites event coordinate (window logical pixels, measured
+    /// per host in PLAN.md §19) - the same space the QML layout and the
+    /// forwarded input live in. Used to keep scene-orbiting and UI handling from
+    /// fighting; always false while the mouse belongs to the scene.
+    bool wantsMouse(float x, float y) const;
 
     /// How the QML UI scales with the window: "none" (fixed pixel design),
     /// "area", "width" or "height". Must be set before initialize(); it is
@@ -117,8 +137,10 @@ public:
         return mBackend && mBackend->isDirect();
     }
 
-    /// The overlay's current pixel size - the window size it renders and lays the
-    /// QML out at. Valid after initialize(); follows resize().
+    /// The overlay's current size in the QML layout / input space (window
+    /// logical pixels; at devicePixelRatio > 1 the render target and texture are
+    /// larger, see pixelWidth()/pixelHeight()). Valid after initialize();
+    /// follows resize().
     int width() const
     {
         return mWidth;
@@ -126,6 +148,31 @@ public:
     int height() const
     {
         return mHeight;
+    }
+
+    /// The physical size the render target and the Ogre texture work at: the
+    /// window size times the device pixel ratio, rounded to the framebuffer
+    /// (HiDpiScaling.h; issue #64). Equals width()/height() at ratio 1.
+    int pixelWidth() const
+    {
+        return mPixelW;
+    }
+    int pixelHeight() const
+    {
+        return mPixelH;
+    }
+
+    /// The window's device pixel ratio: 1 (the default) keeps every space
+    /// identical; > 1 renders the QML scene at `ratio x` the layout size, so the
+    /// overlay is physically right-sized and the text crisp on HiDPI displays.
+    /// The host supplies it from its own window (the component never inspects
+    /// the platform window); callable before initialize() or mid-run - a change
+    /// updates the target's ratio and, when the physical extent moves, re-runs
+    /// the resize with the new geometry.
+    void setDevicePixelRatio(qreal dpr);
+    qreal devicePixelRatio() const
+    {
+        return mDpr;
     }
 
     /// Look up a QML item by its objectName (used to wire controls from C++).
@@ -161,12 +208,19 @@ public:
         return mUiKeysEnabled;
     }
 
-    /// True when an interactive Qt Quick control is under this window position.
-    /// Used to keep scene-orbiting and UI handling from fighting; always false
-    /// while the mouse belongs to the scene.
-    bool wantsMouse(float x, float y) const;
-
-    // Input forwarding
+    // Input forwarding. Event positions are window logical pixels, like
+    // wantsMouse(); the Quick window carries the device pixel ratio, so they
+    // need no rescale on the way in (measured per host, PLAN.md §19).
+    //
+    /// Exact pointer position for the event being forwarded, in fractional
+    /// window-logical pixels. Bites' Qt bridge rounds QMouseEvent::position() to
+    /// ints; when the host can supply the unrounded position, forwarding and
+    /// wantsMouse() then evaluate the same logical point. Unset falls back to the
+    /// event's integer x/y (exact on the SDL host, ratio 1).
+    void setPointerPositionProvider(std::function<QPointF()> position)
+    {
+        mPointerPosition = std::move(position);
+    }
     bool mousePressed(const OgreBites::MouseButtonEvent& evt);
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt);
     bool mouseMoved(const OgreBites::MouseMotionEvent& evt) const;
@@ -174,6 +228,13 @@ public:
     bool keyReleased(const OgreBites::KeyboardEvent& evt) const;
 
 private:
+    /// The two Ogre-texture allocation halves of initialize(): direct mode wants
+    /// exactly the window's physical extent before the scene graph is pointed at
+    /// it; readback wants the grow-only blit target, big enough for any window
+    /// on this screen. Each reports its own failure and returns false.
+    bool allocateDirectTexture();
+    bool allocateReadbackTexture();
+
     /// Hands an input event (mouse or key) to the Quick window, see the
     /// definition for why synchronous delivery is required. The event is
     /// borrowed, not owned.
@@ -181,6 +242,10 @@ private:
     /// Shared conversion + gated delivery for both key ends; returns false
     /// when the event was not handed to Quick (off switch, unknown sym).
     bool deliverKeyEvent(const OgreBites::KeyboardEvent& evt, QEvent::Type type) const;
+
+    /// The logical point Bites' integer event should be delivered at: the exact
+    /// host pointer when available, otherwise the event ints.
+    QPointF eventPosition(int x, int y) const;
 
     /// The two halves of a QML frame; only renderIfDirty() calls them, so the
     /// readback can never run against an FBO that was not just redrawn. Each
@@ -213,6 +278,9 @@ private:
     /// freed once the scene graph is done with it.
     void resizeDirect(int w, int h);
     void destroyOgreTexture();
+    /// Shared implementation of resize()/setDevicePixelRatio(): applies a logical
+    /// size and ratio together and only allocates once at the final geometry.
+    void applyGeometry(int w, int h, qreal dpr);
 
     /// Validates mUiScaleMode, warning and falling back to "none" if unknown.
     QString normalizedScaleMode() const;
@@ -243,6 +311,11 @@ private:
 
     int mWidth = 0;
     int mHeight = 0;
+    /// The physical size last applied to target and texture (HiDpiScaling.h).
+    int mPixelW = 0;
+    int mPixelH = 0;
+    /// The window's device pixel ratio, see setDevicePixelRatio(); 1 = no scaling.
+    qreal mDpr = 1.0;
     bool mInitialized = false;
 
     /// Set whenever the scene graph needs a new frame (Qt's
@@ -268,6 +341,9 @@ private:
     /// Defined in the src/ seam so the public header stays free of Qt GUI
     /// event types and internal ownership rules.
     std::unique_ptr<HeldPressEvents> mPressedEvents;
+
+    /// Exact host pointer position provider, see setPointerPositionProvider().
+    std::function<QPointF()> mPointerPosition;
 
     /// The rules these two flags drive live in the headless-tested
     /// UiInputOwnership seam (src/InputOwnership.h).

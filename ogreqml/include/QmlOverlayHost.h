@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QMetaObject>
 #include <QObject>
+#include <QSize>
 #include <QString>
 #include <QTimer>
 
@@ -54,16 +55,15 @@ public:
     /// size for the host. Defaults to 1024x768.
     void setDesignSize(int w, int h)
     {
-        mDesignW = w;
-        mDesignH = h;
+        mDesign = QSize(w, h);
     }
     int designWidth() const
     {
-        return mDesignW;
+        return mDesign.width();
     }
     int designHeight() const
     {
-        return mDesignH;
+        return mDesign.height();
     }
 
     /// "none" (reflow, fixed text) | "area" | "width" | "height".
@@ -71,6 +71,23 @@ public:
     {
         mUiScaleMode = mode;
     }
+
+    /// The window's device pixel ratio (issue #64): the overlay's texture and
+    /// render target follow it (physical pixels) while the QML layout and the
+    /// forwarded input stay at the window's own size. Callable before
+    /// initialize() or mid-run; the host caches it and applies it to a live
+    /// target immediately. 1 is the default - the ratio arrives from the
+    /// windowing host, which is the only side that can know it.
+    void setDevicePixelRatio(qreal dpr);
+    qreal devicePixelRatio() const
+    {
+        return mDpr;
+    }
+
+    /// Exact pointer position for forwarded mouse events (fractional window-logical
+    /// pixels); see QmlRenderTarget::setPointerPositionProvider(). Call after
+    /// initialize() while the overlay is live (ignored when there is no target).
+    void setPointerPositionProvider(std::function<QPointF()> position);
 
     /// What to do with a render system the component has no backend for: by default
     /// the overlay stays off with a clear message, `BackendFallback::Gl` assumes the
@@ -113,11 +130,15 @@ public:
     /// must be set here, before any other QQuickWindow exists), and registers the
     /// input forwarder through `addInputListener`.
     ///
+    /// `winW`/`winH` are the window's logical size - pass them when the render
+    /// window does not report logical pixels at DPR > 1 (Qt host with the app
+    /// adapter, Vulkan RS; see QmlRenderTarget::initialize).
+    ///
     /// Returns false when the overlay could not be created. The host can carry on
     /// without it - renderFrame() still renders the scene. A second call while the
     /// overlay is live is rejected: call shutdown() first (the application then has
     /// to unregister the old input forwarder before re-registering the new one).
-    bool initialize(Ogre::RenderWindow* win, const AddInputListener& addInputListener);
+    bool initialize(Ogre::RenderWindow* win, const AddInputListener& addInputListener, int winW = 0, int winH = 0);
 
     /// The overlay is drawn by the `OverlaySystem` render-queue listener, and Bites
     /// registers that on its internal dummy scene only. Every scene manager that
@@ -125,8 +146,13 @@ public:
     /// "texture has content but nothing is drawn" failure.
     void attachSceneManager(Ogre::SceneManager* smgr, Ogre::OverlaySystem* overlaySystem);
 
-    /// Window geometry changed: re-layout the QML and re-map the panel.
+    /// Window geometry changed (in the window's own - logical - pixels, the same
+    /// space the Bites input arrives in): re-layout the QML and re-map the panel.
     void resize(int w, int h);
+    /// Logical window size and device pixel ratio changed together: apply both
+    /// in one step so the render target allocates only for the final geometry.
+    /// Also updates the cached ratio for a host whose overlay is not live yet.
+    void resize(int w, int h, qreal dpr);
 
     /// One frame: the QML scene when it asked for one, then Ogre. Ends the
     /// application when the render system goes away (renderOneFrame() -> false).
@@ -206,10 +232,12 @@ private:
     QString mQmlSource;
     QString mUiScaleMode = QStringLiteral("none");
     QHash<QString, QObject*> mContextObjects;
-    int mDesignW = 1024;
-    int mDesignH = 768;
+    /// The design size, see setDesignSize().
+    QSize mDesign{1024, 768};
     BackendFallback mBackendFallback = BackendFallback::None;
     OverlayRenderPath mRenderPath = OverlayRenderPath::Readback;
     bool mUiMouseEnabled = true;
     bool mUiKeysEnabled = true;
+    /// Cached device pixel ratio, see setDevicePixelRatio(); 1 = no scaling.
+    qreal mDpr = 1.0;
 };

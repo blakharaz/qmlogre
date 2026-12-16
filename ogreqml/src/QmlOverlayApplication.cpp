@@ -1,15 +1,18 @@
 #include "QmlOverlayApplication.h"
 
+#include "HiDpiScaling.h"
 #include "RendererSelection.h"
 #include "XcbSyncAck.h"
 
 #include <OgreLogManager.h>
+#include <OgreRenderWindow.h>
 #include <OgreRoot.h>
 
 #include <SDL.h>
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QMouseEvent>
 
 #include <memory>
 
@@ -114,4 +117,93 @@ void installXcbSyncAck(const QWindow* window)
         return filter;
     }();
     (void)ack;
+}
+
+namespace
+{
+    /// Application-level filter for the primary QWindow. It has to sit on the
+    /// application object, not the window: Bites installs its own filter there
+    /// when it creates the first window, and Qt runs application filters in
+    /// reverse installation order followed by the window's own filters. Being
+    /// installed afterwards means this one sees every mouse event before Bites
+    /// rounds QMouseEvent::x()/y() to int and dispatches it to InputListeners.
+    class QtPrimaryWindowWatch final : public QObject
+    {
+    public:
+        QtPrimaryWindowWatch(QWindow* primary, std::function<void()> onGeometryChanged,
+                             std::function<void(const QPointF&)> onPointerPosition)
+            : mPrimary(primary), mOnGeometryChanged(std::move(onGeometryChanged)),
+              mOnPointerPosition(std::move(onPointerPosition))
+        {
+        }
+
+        bool eventFilter(QObject* watched, QEvent* event) override
+        {
+            if (watched != mPrimary)
+                return false;
+
+            switch (event->type())
+            {
+            case QEvent::DevicePixelRatioChange:
+                if (mOnGeometryChanged)
+                    mOnGeometryChanged();
+                break;
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonRelease:
+            case QEvent::MouseMove:
+                if (mOnPointerPosition)
+                    mOnPointerPosition(static_cast<const QMouseEvent*>(event)->position());
+                break;
+            default:
+                break;
+            }
+            return false;
+        }
+
+    private:
+        QWindow* mPrimary = nullptr;
+        std::function<void()> mOnGeometryChanged;
+        std::function<void(const QPointF&)> mOnPointerPosition;
+    };
+} // namespace
+
+QObject* installQtPrimaryWindowWatch(QWindow* primary, std::function<void()> onGeometryChanged,
+                                     std::function<void(const QPointF&)> onPointerPosition)
+{
+    if (!primary || !QCoreApplication::instance())
+        return nullptr;
+    auto* watch = new QtPrimaryWindowWatch(primary, std::move(onGeometryChanged), std::move(onPointerPosition));
+    QCoreApplication::instance()->installEventFilter(watch);
+    return watch;
+}
+
+void uninstallQtPrimaryWindowWatch(QObject* watch)
+{
+    if (!watch)
+        return;
+    std::unique_ptr<QObject> owned(watch);
+    if (QCoreApplication* app = QCoreApplication::instance())
+        app->removeEventFilter(watch);
+}
+
+void resizeOgreWindowToPixels(Ogre::RenderWindow* win, const QWindow* qtWindow, qreal dpr)
+{
+    if (!win || !qtWindow)
+        return;
+
+    // Measured (PLAN.md §19): the Qt/X11 window's X11 drawable is
+    // qRound(QWindow::size() * devicePixelRatio) - Qt resizes the native window
+    // to physical pixels - while Bites describes that same window to the render
+    // system at the QWindow's logical size. Every viewport Ogre computes is then
+    // a logical-sized rectangle over a physical framebuffer: at ratio 1.5 the
+    // scene draws into two thirds of the window, and picking reads the wrong
+    // viewport fractions. Re-describe the window at the drawable size; the
+    // overlay keeps working in logical pixels (QmlRenderTarget's own geometry).
+    const OverlayGeometry geom = overlayGeometry(qtWindow->width(), qtWindow->height(), dpr);
+    if (geom.pixelW == int(win->getWidth()) && geom.pixelH == int(win->getHeight()))
+        return;
+
+    // Pure bookkeeping (extent + viewport dimensions) - RenderWindow::resize
+    // never touches the native window, which stays Qt's.
+    win->resize(unsigned(geom.pixelW), unsigned(geom.pixelH));
 }

@@ -1,6 +1,7 @@
 #include "QmlRenderTarget.h"
 
 #include "HeldPressEvents.h"
+#include "HiDpiScaling.h"
 #include "InputFocus.h"
 #include "InputOwnership.h"
 #include "InputTranslation.h"
@@ -76,12 +77,18 @@ bool QmlRenderTarget::createQuickResources()
     }
 
     // On success the backend leaves its device current, which the steps below need.
-    if (!mBackend->create(mWindow, mWidth, mHeight))
+    // The render target is sized in physical pixels (HiDpiScaling.h); the QML
+    // layout below runs at the logical window size with the ratio applied.
+    if (!mBackend->create(mWindow, mPixelW, mPixelH))
         return false;
 
     mRenderControl = std::make_unique<QQuickRenderControl>();
     mQuickWindow = std::make_unique<QQuickWindow>(mRenderControl.get());
     mQuickWindow->setColor(Qt::transparent);
+    // The window stays in logical pixels (the QML layout and the forwarded input
+    // space); the ratio rides on the render target, which is sized in physical
+    // pixels - Qt's supported HiDPI route for an offscreen (render-control)
+    // window, whose own devicePixelRatio stays 1 (issue #64).
     mQuickWindow->setGeometry(0, 0, mWidth, mHeight);
 
     // The application drives the render loop, so all Qt can tell us is when a
@@ -120,9 +127,9 @@ bool QmlRenderTarget::createQuickResources()
     // Direct mode: the target is the Ogre texture's own storage, which the caller has
     // to have created before this (see initialize()). Readback: a target of the
     // backend's own, whose pixels are copied out afterwards.
-    const QQuickRenderTarget target = mBackend->isDirect()
-                                          ? mBackend->renderTargetForOgreTexture(mTexture.get(), mWidth, mHeight)
-                                          : mBackend->renderTarget();
+    QQuickRenderTarget target = mBackend->isDirect()
+                                    ? mBackend->renderTargetForOgreTexture(mTexture.get(), mPixelW, mPixelH)
+                                    : mBackend->renderTarget();
     if (target.isNull())
     {
         qCritical() << "QmlRenderTarget: the backend produced no render target";
@@ -130,6 +137,10 @@ bool QmlRenderTarget::createQuickResources()
         return false;
     }
 
+    // The target is sized in physical pixels; telling it the ratio makes the
+    // scene graph lay out and rasterize the QML at that scale (crisp text at
+    // ratio 2), while the window keeps its logical size (issue #64).
+    target.setDevicePixelRatio(mDpr);
     mQuickWindow->setRenderTarget(target);
 
     mBackend->doneCurrent();
@@ -138,19 +149,20 @@ bool QmlRenderTarget::createQuickResources()
 
 bool QmlRenderTarget::createOgreTexture(int w, int h)
 {
-    mTexW = w;
-    mTexH = h;
-    mTexName = Ogre::String(std::format("QmlOverlay_{}", ++mTexCounter));
+    // Transactional: build the replacement under a fresh name and only publish it
+    // (and drop the previous reference) once creation succeeded, so a failed
+    // allocation never leaves mTexture empty with stale dimensions.
+    const auto name = Ogre::String(std::format("QmlOverlay_{}", ++mTexCounter));
 
     // Direct mode shares this texture's storage with the scene graph, so the image has
     // to be drawable: TU_RENDERTARGET is what gives a Vulkan image COLOR_ATTACHMENT
     // usage. It also has to be exactly the window - there is no readback into a corner
     // of a larger texture, so no UV sub-region either.
     const Ogre::uint32 usage = isDirect() ? Ogre::TU_RENDERTARGET : Ogre::TU_DYNAMIC_WRITE_ONLY;
-    mTexture = Ogre::TextureManager::getSingleton().createManual(mTexName, "General", Ogre::TEX_TYPE_2D, mTexW, mTexH,
-                                                                 1, 0, Ogre::PF_A8R8G8B8, usage);
+    auto texture = Ogre::TextureManager::getSingleton().createManual(name, "General", Ogre::TEX_TYPE_2D, w, h, 1, 0,
+                                                                     Ogre::PF_A8R8G8B8, usage);
 
-    if (!mTexture)
+    if (!texture)
     {
         qCritical() << "Failed to create Ogre texture for QML overlay";
         return false;
@@ -163,9 +175,13 @@ bool QmlRenderTarget::createOgreTexture(int w, int h)
         // the single-argument overload would ask for (GL silently stretched it).
         static Ogre::uint32 blank = 0;
         Ogre::PixelBox box(1, 1, 1, Ogre::PF_A8R8G8B8, &blank);
-        mTexture->getBuffer()->blitFromMemory(box, Ogre::Box(0, 0, 1, 1));
+        texture->getBuffer()->blitFromMemory(box, Ogre::Box(0, 0, 1, 1));
     }
 
+    mTexture = texture;
+    mTexName = name;
+    mTexW = w;
+    mTexH = h;
     return true;
 }
 
@@ -185,11 +201,16 @@ bool QmlRenderTarget::ensureOgreTexture(int w, int h)
 
     if (!activateOgreContext())
         return false; // no Ogre context: allocating here would write through no context
-    // createOgreTexture deliberately does not release the old texture itself -
-    // direct mode needs the old one alive until the scene graph let go of it -
-    // so the readback path releases it here, exactly as before.
-    destroyOgreTexture();
-    return createOgreTexture(plan.width, plan.height);
+    // Keep the working texture alive until its replacement exists: a failed
+    // allocation leaves the old texture and dimensions usable instead of
+    // dropping the upload target. Only then release the old name (the new one
+    // has a fresh name, so the two never collide).
+    const Ogre::String oldName = mTexName;
+    if (!createOgreTexture(plan.width, plan.height))
+        return false;
+    if (!oldName.empty() && Ogre::TextureManager::getSingletonPtr())
+        Ogre::TextureManager::getSingleton().remove(oldName);
+    return true;
 }
 
 QString QmlRenderTarget::normalizedScaleMode() const
@@ -201,6 +222,14 @@ QString QmlRenderTarget::normalizedScaleMode() const
     if (unknown)
         qWarning() << "QmlRenderTarget: unknown uiScaleMode" << mUiScaleMode << "- using 'none'";
     return mode;
+}
+
+void QmlRenderTarget::setDevicePixelRatio(qreal dpr)
+{
+    // Ratio change at the current logical size: applyGeometry() decides whether
+    // the extent moves, only the installed target ratio changes, or nothing is
+    // needed - and retries a failed resize or a missing texture at the same call.
+    applyGeometry(mWidth, mHeight, dpr);
 }
 
 /// Turns the "where is the QML file" argument into a URL.
@@ -229,28 +258,69 @@ static QUrl qmlUrlFor(const QString& qmlFile)
     return QUrl::fromLocalFile(QCoreApplication::applicationDirPath() + QLatin1Char('/') + qmlFile);
 }
 
-bool QmlRenderTarget::initialize(const QString& qmlFile)
+bool QmlRenderTarget::allocateDirectTexture()
+{
+    // The scene graph is pointed at this texture's own storage, so it has to exist
+    // before createQuickResources() describes it as the render target. Direct mode
+    // has no grow-only allocation either: the texture is exactly the window - in
+    // physical pixels, which is where the framebuffer lives.
+    if (!activateOgreContext())
+    {
+        qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
+                       "the render system does not match the backend";
+        return false;
+    }
+    return createOgreTexture(mPixelW, mPixelH);
+}
+
+bool QmlRenderTarget::allocateReadbackTexture()
+{
+    // createManual() allocates the GL texture immediately, so Ogre's context
+    // must be current here. An untested renderer accepted through the GL fallback
+    // may have no GLCONTEXT at all: fail loudly instead of allocating through it.
+    if (!activateOgreContext())
+    {
+        qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
+                       "the render system does not match the backend";
+        mBackend->doneCurrent();
+        return false;
+    }
+
+    // Allocate the blit target once, big enough for any window on this screen.
+    // The panel's sampler only ever binds this one texture; a runtime rebind to a
+    // recreated manual texture does not take on this GL/RTSS path, so we must not
+    // change the texture object. Resizes then only update its UV sub-region and
+    // its pixels, never the texture identity. The allocation and the UV region are
+    // both in physical pixels (HiDpiScaling.h): QGuiApplication::primaryScreen()
+    // reports the logical screen, so the ratio is applied here too.
+    const QSize screenLogical =
+        mWindow && QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->size() : QSize(mWidth, mHeight);
+    const OverlayGeometry screenGeom = overlayGeometry(screenLogical.width(), screenLogical.height(), mDpr);
+    return createOgreTexture(qMax(mPixelW, screenGeom.pixelW), qMax(mPixelH, screenGeom.pixelH));
+}
+
+bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
 {
     if (mInitialized)
         return true;
 
-    mWidth = mWindow->getWidth();
-    mHeight = mWindow->getHeight();
+    // The logical window size: the caller's when it knows one (the Qt host and
+    // the Vulkan RS describe their window in physical pixels at DPR > 1), the
+    // render window's own extent otherwise.
+    mWidth = winW > 0 ? winW : mWindow->getWidth();
+    mHeight = winH > 0 ? winH : mWindow->getHeight();
+    const OverlayGeometry geom = overlayGeometry(mWidth, mHeight, mDpr);
+    mPixelW = geom.pixelW;
+    mPixelH = geom.pixelH;
 
-    if (isDirect())
-    {
-        // The scene graph is pointed at this texture's own storage, so it has to exist
-        // before createQuickResources() describes it as the render target. Direct mode
-        // has no grow-only allocation either: the texture is exactly the window.
-        if (!activateOgreContext())
-        {
-            qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
-                           "the render system does not match the backend";
-            return false;
-        }
-        if (!createOgreTexture(mWidth, mHeight))
-            return false;
-    }
+    // The measurement line for a HiDPI pass (issue #64): the window size Bites
+    // reports, the ratio the host supplies, and the physical size target,
+    // texture and viewport end up at.
+    qInfo().noquote() << "Overlay geometry:" << mWidth << "x" << mHeight << "at DPR" << mDpr << "-> render target"
+                      << mPixelW << "x" << mPixelH;
+
+    if (isDirect() && !allocateDirectTexture())
+        return false;
 
     if (!createQuickResources())
         return false;
@@ -309,30 +379,8 @@ bool QmlRenderTarget::initialize(const QString& qmlFile)
 
     mBackend->doneCurrent();
 
-    if (!isDirect())
-    {
-        // createManual() allocates the GL texture immediately, so Ogre's context
-        // must be current here. An untested renderer accepted through the GL fallback
-        // may have no GLCONTEXT at all: fail loudly instead of allocating through it.
-        if (!activateOgreContext())
-        {
-            qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
-                           "the render system does not match the backend";
-            mBackend->doneCurrent();
-            return false;
-        }
-
-        // Allocate the blit target once, big enough for any window on this screen.
-        // The panel's sampler only ever binds this one texture; a runtime rebind to a
-        // recreated manual texture does not take on this GL/RTSS path, so we must not
-        // change the texture object. Resizes then only update its UV sub-region and
-        // its pixels, never the texture identity.
-        if (const QSize screenSize = mWindow && QGuiApplication::primaryScreen()
-                                         ? QGuiApplication::primaryScreen()->size()
-                                         : QSize(mWidth, mHeight);
-            !createOgreTexture(qMax(mWidth, screenSize.width()), qMax(mHeight, screenSize.height())))
-            return false;
-    }
+    if (!isDirect() && !allocateReadbackTexture())
+        return false;
 
     mInitialized = true;
     return true;
@@ -434,22 +482,72 @@ bool QmlRenderTarget::updateOgreTexture()
 
 void QmlRenderTarget::resize(int w, int h)
 {
+    applyGeometry(w, h, mDpr);
+}
+
+void QmlRenderTarget::resize(int w, int h, qreal dpr)
+{
+    applyGeometry(w, h, dpr);
+}
+
+void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
+{
+    const qreal normalized = normalizeDpr(dpr);
     if (w <= 0 || h <= 0)
+    {
+        // Deferred path before initialize(): only the ratio is known. An
+        // invalid size on a live target is ignored (as resize() always did).
+        if (!mInitialized)
+            mDpr = normalized;
         return;
-    if (w == mWidth && h == mHeight)
+    }
+
+    const OverlayGeometry geom = overlayGeometry(w, h, normalized);
+    if (!mInitialized)
+    {
+        mDpr = normalized;
+        // Nothing to resize yet: these are the dimensions initialize() will use.
+        if (w == mWidth && h == mHeight && geom.pixelW == mPixelW && geom.pixelH == mPixelH)
+            return;
+        mDirty = true;
+        mWidth = w;
+        mHeight = h;
+        mPixelW = geom.pixelW;
+        mPixelH = geom.pixelH;
         return;
+    }
+
+    const QQuickRenderTarget installed = mQuickWindow ? mQuickWindow->renderTarget() : QQuickRenderTarget();
+    const qreal installedRatio = installed.isNull() ? mDpr : normalizeDpr(installed.devicePixelRatio());
+    const OverlayAppliedState applied{mWidth, mHeight, mPixelW, mPixelH, installedRatio, mTexture.get() != nullptr};
+    OverlayResizeAction action = overlayResizeAction(w, h, normalized, applied);
+    // A live target always has one installed; if it is missing, rebuild it
+    // rather than trying a ratio-only update on a null QQuickRenderTarget.
+    if (installed.isNull())
+        action = OverlayResizeAction::Resize;
+    if (action == OverlayResizeAction::None)
+    {
+        mDpr = normalized;
+        return;
+    }
+
+    if (action == OverlayResizeAction::UpdateTargetRatio)
+    {
+        // Same physical extent (e.g. a 1x1 window where 1.25 still rounds to
+        // 1x1), so no backend resize is needed - only the installed target's
+        // ratio and a redraw.
+        mDpr = normalized;
+        mDirty = true;
+        QQuickRenderTarget target = installed;
+        target.setDevicePixelRatio(normalized);
+        mQuickWindow->setRenderTarget(target);
+        return;
+    }
 
     // The render target is about to be recreated (and the QML layout re-laid out),
     // so the next frame must be drawn no matter what the scene graph requested.
     mDirty = true;
-
-    if (!mInitialized)
-    {
-        // Nothing to resize yet: these are the dimensions initialize() will use.
-        mWidth = w;
-        mHeight = h;
-        return;
-    }
+    mDpr = normalized;
 
     if (isDirect())
     {
@@ -472,7 +570,8 @@ void QmlRenderTarget::resize(int w, int h)
     // nothing to roll back on the Qt side, and a retry at the same size will
     // grow the texture then. An early growth that succeeds but is followed by a
     // Qt failure is harmless - the texture is simply larger than needed.
-    if (!ensureOgreTexture(w, h))
+    // The frame travels and is sampled in physical pixels.
+    if (!ensureOgreTexture(geom.pixelW, geom.pixelH))
     {
         qWarning() << "QmlRenderTarget: texture growth failed, keeping the old dimensions";
         return;
@@ -480,7 +579,7 @@ void QmlRenderTarget::resize(int w, int h)
 
     // QML side: the render target the scene graph draws into has to match the new
     // size. The backend returns the new target with its device still current.
-    const QQuickRenderTarget target = mBackend->resize(w, h);
+    QQuickRenderTarget target = mBackend->resize(geom.pixelW, geom.pixelH);
     if (target.isNull())
     {
         // width()/height() must keep reporting the last *successful* size: the
@@ -490,6 +589,7 @@ void QmlRenderTarget::resize(int w, int h)
     }
 
     // The window still points at the resources the backend just released.
+    target.setDevicePixelRatio(mDpr); // see createQuickResources(): the ratio rides on the target
     mQuickWindow->setRenderTarget(target);
     mQuickWindow->setWidth(w);
     mQuickWindow->setHeight(h);
@@ -502,6 +602,8 @@ void QmlRenderTarget::resize(int w, int h)
     // Only now, after both resources are in place, report the new size.
     mWidth = w;
     mHeight = h;
+    mPixelW = geom.pixelW;
+    mPixelH = geom.pixelH;
 }
 
 /// The direct mode counterpart of resize().
@@ -518,6 +620,8 @@ void QmlRenderTarget::resizeDirect(int w, int h)
     const int oldTexW = mTexW;
     const int oldTexH = mTexH;
 
+    const OverlayGeometry geom = overlayGeometry(w, h, mDpr);
+
     mBackend->waitForPendingFrames();
 
     if (!activateOgreContext())
@@ -525,9 +629,9 @@ void QmlRenderTarget::resizeDirect(int w, int h)
         qWarning() << "QmlRenderTarget: resize skipped, no usable Ogre context";
         return;
     }
-    if (!createOgreTexture(w, h))
+    if (!createOgreTexture(geom.pixelW, geom.pixelH))
     {
-        qCritical() << "QmlRenderTarget: could not allocate the" << w << "x" << h
+        qCritical() << "QmlRenderTarget: could not allocate the" << geom.pixelW << "x" << geom.pixelH
                     << "overlay texture; keeping the previous one";
         mTexName = oldName;
         mTexture = oldTex;
@@ -536,7 +640,7 @@ void QmlRenderTarget::resizeDirect(int w, int h)
         return;
     }
 
-    const QQuickRenderTarget target = mBackend->renderTargetForOgreTexture(mTexture.get(), w, h);
+    QQuickRenderTarget target = mBackend->renderTargetForOgreTexture(mTexture.get(), geom.pixelW, geom.pixelH);
     if (target.isNull())
     {
         qWarning() << "QmlRenderTarget: the new overlay texture cannot be shared with the scene"
@@ -551,6 +655,7 @@ void QmlRenderTarget::resizeDirect(int w, int h)
         return;
     }
 
+    target.setDevicePixelRatio(mDpr); // see createQuickResources(): the ratio rides on the target
     mQuickWindow->setRenderTarget(target);
     mQuickWindow->setWidth(w);
     mQuickWindow->setHeight(h);
@@ -561,6 +666,8 @@ void QmlRenderTarget::resizeDirect(int w, int h)
     // Only now, after both sides hold the new texture, report the new size.
     mWidth = w;
     mHeight = h;
+    mPixelW = geom.pixelW;
+    mPixelH = geom.pixelH;
 
     // One frame through the new target so the scene graph releases its reference to
     // the old one, then drain the queue: the old image may not be freed while the
@@ -696,6 +803,11 @@ QQuickItem* QmlRenderTarget::itemByName(const QString& objectName) const
     return findItemByName(mQuickWindow->contentItem(), objectName);
 }
 
+QPointF QmlRenderTarget::eventPosition(int x, int y) const
+{
+    return mPointerPosition ? mPointerPosition() : QPointF(x, y);
+}
+
 bool QmlRenderTarget::mousePressed(const OgreBites::MouseButtonEvent& evt)
 {
     if (!UiInputOwnership{mUiMouseEnabled, mUiKeysEnabled}.acceptsMouse() || !mInitialized || !mQuickWindow)
@@ -707,8 +819,9 @@ bool QmlRenderTarget::mousePressed(const OgreBites::MouseButtonEvent& evt)
 
     mButtons |= btn;
 
-    auto qEvt = std::make_unique<QMouseEvent>(QEvent::MouseButtonPress, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y),
-                                              btn, mButtons, Qt::NoModifier);
+    const QPointF position = eventPosition(evt.x, evt.y);
+    auto qEvt =
+        std::make_unique<QMouseEvent>(QEvent::MouseButtonPress, position, position, btn, mButtons, Qt::NoModifier);
     deliverToQuick(*qEvt);
     if (!mUiMouseEnabled)
     {
@@ -738,8 +851,8 @@ bool QmlRenderTarget::mouseReleased(const OgreBites::MouseButtonEvent& evt)
 
     mButtons &= ~btn;
 
-    QMouseEvent qEvt(QEvent::MouseButtonRelease, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), btn, mButtons,
-                     Qt::NoModifier);
+    const QPointF position = eventPosition(evt.x, evt.y);
+    QMouseEvent qEvt(QEvent::MouseButtonRelease, position, position, btn, mButtons, Qt::NoModifier);
     deliverToQuick(qEvt);
     mPressedEvents->release(btn);
     return true;
@@ -752,8 +865,8 @@ bool QmlRenderTarget::mouseMoved(const OgreBites::MouseMotionEvent& evt) const
 
     // Carrying mButtons is what makes drags (slider handles etc.) work;
     // Qt Quick treats a move with no buttons as plain hover.
-    QMouseEvent qEvt(QEvent::MouseMove, QPointF(evt.x, evt.y), QPointF(evt.x, evt.y), Qt::NoButton, mButtons,
-                     Qt::NoModifier);
+    const QPointF position = eventPosition(evt.x, evt.y);
+    QMouseEvent qEvt(QEvent::MouseMove, position, position, Qt::NoButton, mButtons, Qt::NoModifier);
     deliverToQuick(qEvt);
     return true;
 }

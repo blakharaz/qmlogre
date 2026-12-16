@@ -2,8 +2,11 @@
 
 #include <functional>
 
+#include <QPointF>
+
 #include <Ogre.h>
 #include <OgreInput.h>
+#include <QtGlobal>
 
 #include "OgreApp.h"
 
@@ -43,6 +46,20 @@ public:
     /// ray struck the head) - the hud counter and the wireframe toggle.
     void setClickHandler(std::function<void(bool hitHead)> handler);
 
+    /// Reads the window's current device pixel ratio (issue #64). Event
+    /// coordinates are window logical pixels while the render window - and with
+    /// it the viewport the ray is cast against - is described in physical pixels
+    /// at ratio > 1, so the pick point is converted before the ray query. The
+    /// callback is read per event, not cached, so a move to a differently
+    /// scaled screen takes effect without waiting for another createScene().
+    void setDevicePixelRatio(std::function<qreal()> dpr);
+
+    /// Reads the primary window's exact pointer position in fractional
+    /// window-logical pixels (the Qt host's event watch updates it before Bites
+    /// forwards the rounded int event). When unset, the event's integer x/y are
+    /// used - exact on the SDL host, where the ratio is 1.
+    void setPointerPosition(std::function<QPointF()> position);
+
     bool mousePressed(const OgreBites::MouseButtonEvent& evt) override;
     bool mouseReleased(const OgreBites::MouseButtonEvent& evt) override;
 
@@ -55,7 +72,11 @@ private:
     std::function<bool()> mSceneOwnsMouse;
     std::function<bool(float, float)> mControlAtPoint;
     std::function<void(bool)> mOnClick;
+    std::function<qreal()> mDevicePixelRatio;
+    std::function<QPointF()> mPointerPosition;
     bool mDown = false;
     int mDownX = 0;
     int mDownY = 0;
+    /// Ratio seen at the press; a release after a scale change is not this click.
+    qreal mPressedDpr = 1.0;
 };
