@@ -139,6 +139,9 @@ jobs:
               - 'cmake/**'
               - 'ogreqml/**'
               - '!ogreqml/**/*.md'    # component docs are docs-only: keep the fast lane (CI_PLAN §2.1)
+              - 'demo/**'
+              - '!demo/**/*.md'       # the demo's README is docs-only too
+              - 'tests/**'
               - '*.cpp'
               - '*.h'
               - '*.qml'

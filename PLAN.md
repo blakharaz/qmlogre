@@ -37,6 +37,8 @@ standard C++ package managers (vcpkg, Conan, FetchContent) instead of a hand-bui
 - Smoke run (does not block forever): `timeout 5s ./run.sh`
 - A timeout exit code of `124` means "still running when killed" (good); `134`/`139` mean
   abort/segfault (bad).
+- Demo sources (C++ and QML) live in `demo/`; references in this log to `main.cpp`,
+  `overlay.qml`, `SceneControls.*` etc. at the repository root predate that move.
 
 ### General rule: visual checks are the user's
 

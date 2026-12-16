@@ -61,7 +61,7 @@ Demo options (also available as `OGREQML_*` env vars; the flag wins):
 | Path | What it is |
 |---|---|
 | `ogreqml/` | the reusable component: QML render target, `OverlayBackend` seam, Bites hosts |
-| `main.cpp`, `HeavyScene.*`, `overlay.qml`, … | the demo application: scene, FPS counters, loop toggles, measurement hooks |
+| `demo/` | the demo application: scene, QML overlay, FPS counters, input ownership and measurement hooks ([demo/README.md](demo/README.md)) |
 | `tests/` | headless Qt Test suites for the GPU-independent logic (run by `ctest`) |
 | `examples/consumer/` | a minimal external app that consumes the installed package |
 | `scripts/verify-installed-package.sh` | build → install → build consumer → smoke run, end to end |
