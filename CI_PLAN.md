@@ -178,10 +178,13 @@ Notes:
   in every job. Running the Vulkan path on a runner would need lavapipe — §4 phase 3,
   not gating.
 - `mingw` compile-only job (issue #68): required when the new `changes.ogreqml`
-  output is true. Installs `g++-mingw-w64-x86-64`, downloads Qt 6 MinGW
-  `qtbase`+`qtdeclarative` (resolved from Qt's `Updates.xml`, SHA-256 sidecars
-  verified), the hash-pinned SDL2 MinGW package, the Ogre release tarball and
-  stages Vulkan headers, then runs `scripts/verify-mingw-compile.sh` with
+  output is true (and sources exist), independent of the root `CMakeLists.txt`
+  dependency text probe; `ci-gate` fails if it is skipped while
+  `changes.ogreqml` is true. Installs `g++-mingw-w64-x86-64`, downloads Qt 6
+  MinGW `qtbase`+`qtdeclarative` (resolved from Qt's `Updates.xml`, SHA-256
+  sidecars verified), the hash-pinned SDL2 MinGW package, the Ogre release
+  tarball verified against the release's `SHA256SUMS`, and stages Vulkan
+  headers, then runs `scripts/verify-mingw-compile.sh` with
   `-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_AUTOMOC=OFF
   -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE -DOGREQML_BUILD_DEMO=OFF
   -DOGREQML_BUILD_TESTS=OFF -DOGREQML_SHARED=OFF` and builds `--target ogreqml`.

@@ -7,10 +7,12 @@ find_dependency(Qt6 COMPONENTS Core Gui Quick Qml OpenGL)
 
 # Dependencies resolve through CMake config packages first (find_package(OGRE),
 # find_package(SDL2), find_package(X11)), falling back to pkg-config per
-# dependency when a package config is unavailable (issue #68). The pkg-config
-# directory recorded at build time is only used if the fallback is taken.
+# dependency when a package config is unavailable (issue #68). The Ogre CMake
+# package directory recorded at build time is tried before the consumer's
+# search path while it still exists; the recorded pkg-config directory is only
+# used if the fallback is taken.
 include("${CMAKE_CURRENT_LIST_DIR}/OgreQmlDependencies.cmake")
-ogreqml_resolve_dependencies(OgreQmlDeps "@OGRE_PKGCONFIG_DIR@")
+ogreqml_resolve_dependencies(OgreQmlDeps "@OGRE_PKGCONFIG_DIR@" "@OGREQML_OGRE_CMAKE_DIR@")
 if(OgreQmlDeps_MISSING)
     set(OgreQml_FOUND FALSE)
     set(OgreQml_NOT_FOUND_MESSAGE "Missing dependencies: ${OgreQmlDeps_MISSING}")

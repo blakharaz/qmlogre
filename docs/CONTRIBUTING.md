@@ -45,12 +45,19 @@ component of that config, so the target is checked directly; SDL2 resolves via
 `SDL2Config.cmake` and X11 via CMake's `FindX11` (`X11::X11`, `X11::Xext`,
 `X11::xcb`), only on `UNIX AND NOT APPLE`.
 
+The installed package also records the Ogre CMake package directory that
+supplied OGRE at configure time and tries it before the consumer's normal search
+path while it still exists, so a consumer on the same machine resolves the Ogre
+the library was built against. If that path is gone, the consumer's CMake search
+(or the pkg-config fallback) applies.
+
 `/usr/local/ogre` is still not arbitrary for the pkg-config **fallback**:
 `CMakeLists.txt` bakes that prefix (or the directory that actually supplied
 `OGRE.pc` at configure time) into the installed package config, so a consumer
 that falls back to pkg-config needs no `PKG_CONFIG_PATH` setup **as long as the
-recorded path stays valid** — a consumer whose Ogre lives elsewhere must point
-its own `PKG_CONFIG_PATH` at that install's `pkgconfig` dir.
+recorded path stays valid** — a consumer whose Ogre lives elsewhere and has no
+CMake package must point its own `PKG_CONFIG_PATH` at that install's `pkgconfig`
+dir.
 
 ### Qt
 
@@ -150,8 +157,10 @@ matrix legs exclude it (`ctest -LE smoke`) — they install no display runtime.
 Everything else about rendered output stays outside `ctest`:
 `scripts/verify-installed-package.sh` smoke-runs a real window,
 `scripts/verify-dependency-paths.sh` checks both dependency-resolution paths
-(CMake packages with pkg-config absent, pkg-config fallback, non-X11 probes, and
-a config-package variable-clobber probe), and `scripts/verify-mingw-compile.sh`
+(CMake packages with pkg-config discovery disabled, pkg-config fallback, non-X11
+probes, a config-package variable-clobber probe, and synthetic Ogre packages for
+nested library dirs and the recorded-package preference), and
+`scripts/verify-mingw-compile.sh`
 cross-compiles the component (not the demo/tests) to a Windows target with
 mingw-w64 + Qt6 for `#ifdef` rot only — never port evidence. The support
 matrix in [ogreqml/README.md](../ogreqml/README.md#support-matrix) records what

@@ -433,7 +433,6 @@ jobs:
     needs: [validate, changes]
     if: >-
       needs.validate.outputs.has_sources == 'true' &&
-      needs.validate.outputs.needs_ogre_qt == 'true' &&
       needs.changes.outputs.ogreqml == 'true'
     steps:
       - uses: actions/checkout@v5
@@ -513,8 +512,12 @@ jobs:
           mkdir -p "$root"
           curl --proto '=https' --tlsv1.2 -fsSL \
             "https://github.com/${{ github.repository }}/releases/download/$tag/ogre-${OGRE_VERSION}.tar.gz" \
-            -o "$root/ogre.tar.gz"
-          tar -xzf "$root/ogre.tar.gz" -C "$root"
+            -o "$root/ogre-${OGRE_VERSION}.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/${{ github.repository }}/releases/download/$tag/SHA256SUMS" \
+            -o "$root/SHA256SUMS"
+          (cd "$root" && grep "  ogre-${OGRE_VERSION}.tar.gz\$" SHA256SUMS | sha256sum -c -)
+          tar -xzf "$root/ogre-${OGRE_VERSION}.tar.gz" -C "$root"
           test -f "$root/ogre/include/OGRE/RenderSystems/Vulkan/OgreVulkanRenderSystem.h"
 
       # Cross compilation must not search host headers; stage only Vulkan's
@@ -969,6 +972,7 @@ jobs:
       DEPS: ${{ needs.deps.result }}
       BUILD: ${{ needs.build.result }}
       MINGW: ${{ needs.mingw.result }}
+      CHANGES_OGREQML: ${{ needs.changes.outputs.ogreqml }}
       SMOKE: ${{ needs.smoke.result }}
       SONAR: ${{ needs.sonar.result }}
     steps:
@@ -983,4 +987,9 @@ jobs:
               failed=1
             fi
           done
+          if [ "$MINGW" = "skipped" ] && [ "$CHANGES_OGREQML" = "true" ]; then
+            echo "::error::MINGW was skipped although the component changed"
+            failed=1
+          fi
+          echo "CHANGES_OGREQML=$CHANGES_OGREQML"
           exit "$failed"

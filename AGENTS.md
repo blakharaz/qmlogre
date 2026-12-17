@@ -56,7 +56,7 @@ ctest --test-dir build -R smoke_overlay_gl                # the same run under x
                                                          # only registered when xvfb-run exists
 scripts/verify-installed-package.sh                      # install + external-consumer chain
                                                          # (export CMAKE_PREFIX_PATH when Qt is outside system paths)
-scripts/verify-dependency-paths.sh                       # both dependency paths + non-X11 probes
+scripts/verify-dependency-paths.sh                       # both dependency paths + non-X11/imported-target probes
 scripts/verify-mingw-compile.sh <qt-mingw> <ogre> <sdl2-root> <vulkan-include>
                                                          # compile-only Windows cross build (not port evidence)
 ```
@@ -65,9 +65,12 @@ CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_DEMO`,
 `OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`, `OGREQML_VULKAN_DIRECT` (ON default).
 Dependencies: Qt via `CMAKE_PREFIX_PATH`; Ogre/SDL2/X11 through CMake packages
 (`find_package(OGRE 14.5 …)`, `SDL2`, `FindX11`) first, pkg-config fallback
-(default `/usr/local/ogre/lib/pkgconfig`, recorded at configure time).
-`scripts/verify-dependency-paths.sh` checks both paths, the non-X11 probes and
-the config-package variable-clobber probe. `scripts/verify-mingw-compile.sh`
+(default `/usr/local/ogre/lib/pkgconfig`, recorded at configure time). The Ogre
+CMake package dir is recorded too and preferred while it exists; the Ogre
+include root comes from `OgreMain`'s imported interface includes.
+`scripts/verify-dependency-paths.sh` checks both paths, the non-X11 probes, the
+config-package variable-clobber probe, nested-libdir include reporting and the
+recorded-package preference. `scripts/verify-mingw-compile.sh`
 cross-compiles the component (mingw-w64 + Qt6 headers) for `#ifdef` rot only —
 it needs `x86_64-w64-mingw32-g++-posix` (posix threading), the Qt MinGW tree,
 an Ogre install tree, the extracted SDL2 MinGW package and a directory holding

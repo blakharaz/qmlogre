@@ -2,10 +2,10 @@
 # issue #68: the installed package's dependency resolution must work through
 # both paths, and the non-X11 surfaces must not demand X11.
 #
-#   1. find_package path: build and run examples/consumer with a hard-failing
-#      pkg-config shim first on PATH. The shim records every invocation; the
-#      mode only passes if the shim was never called and configure reports the
-#      CMake package path for OGRE/SDL2.
+#   1. find_package path: build and run examples/consumer with pkg-config
+#      masked from PATH and PkgConfig discovery disabled in CMake. The mode only
+#      passes if configure reports the CMake package path for OGRE/SDL2/X11 and
+#      the consumer builds without pkg-config.
 #   2. pkg-config fallback: same consumer with CMake's package discovery for
 #      OGRE/SDL2/X11 disabled, so the resolver has to fall back to pkg-config
 #      (using the OGRE.pc directory recorded in the installed config). Also
@@ -19,6 +19,11 @@
 #   5. config-package clobber probe: a synthetic SDL2 config package sets the
 #      generic variable `prefix` (as SDL2's sdl2-config.cmake does); the
 #      resolver must still return all its outputs to the caller.
+#   6. imported-target probe: a synthetic Ogre package with its library in a
+#      nested directory (lib/x86_64-linux-gnu) must report the include root from
+#      OgreMain's interface includes, not one derived from the library path;
+#      the recorded Ogre CMake package must win over a different one found on
+#      CMAKE_PREFIX_PATH.
 #
 #   scripts/verify-dependency-paths.sh [prefix]
 set -eu
@@ -35,6 +40,12 @@ fi
 prefix=${prefix%/}
 if [ -z "$prefix" ]; then
     echo "empty install prefix" >&2
+    exit 1
+fi
+# A caller-supplied prefix is installed into in place; never replace files in a
+# directory owned by another user (same guard as verify-installed-package.sh).
+if [ -e "$prefix" ] && [ "$(stat -c '%u' "$prefix")" != "$(id -u)" ]; then
+    echo "install prefix '$prefix' is owned by another user" >&2
     exit 1
 fi
 
@@ -61,9 +72,14 @@ cmake --build "$work/build" --parallel >"$work/build.log" 2>&1 ||
 cmake --install "$work/build" --prefix "$prefix" >"$work/install.log" 2>&1 ||
     { cat "$work/install.log" >&2; exit 1; }
 
-config_file=$(find -H "$prefix" -type f -name OgreQmlConfig.cmake -print -quit)
+# Bind the checks to the config file this install just wrote, not to the first
+# OgreQmlConfig.cmake found under a caller-supplied prefix (which may already
+# contain another installation).
+config_file=$(sed -n -e 's/^-- Installing: //p' -e 's/^-- Up-to-date: //p' \
+    "$work/install.log" | grep 'OgreQmlConfig.cmake$' | head -1)
 if [ -z "$config_file" ]; then
-    echo "no OgreQmlConfig.cmake under '$prefix'" >&2
+    echo "install log did not name the installed OgreQmlConfig.cmake:" >&2
+    tail -20 "$work/install.log" >&2
     exit 1
 fi
 config_dir=$(dirname "$config_file")
@@ -101,7 +117,8 @@ env PATH="$nopkg" PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$work/empty-pc" \
     cmake -S "$here/examples/consumer" -B "$work/consumer-cmake" $generator \
           -DCMAKE_BUILD_TYPE=Release \
           -DCMAKE_PREFIX_PATH="$prefix${qt_prefix:+;$qt_prefix}" \
-          -DOgreQml_DIR="$config_dir" >"$work/consumer-cmake-configure.log" 2>&1 ||
+          -DOgreQml_DIR="$config_dir" \
+          -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE >"$work/consumer-cmake-configure.log" 2>&1 ||
     { cat "$work/consumer-cmake-configure.log" >&2; exit 1; }
 if ! grep -q "OGRE=cmake" "$work/consumer-cmake-configure.log"; then
     echo "consumer did not resolve OGRE through the CMake package:" >&2
@@ -161,7 +178,11 @@ fi
 echo "pkg-config fallback passed (consumer + project tree)"
 
 echo "== mode 3: resolver reports Ogre include dirs on both paths =="
-pkgconfig_dir=$(sed -n 's/.*ogreqml_resolve_dependencies(OgreQmlDeps "\([^"]*\)").*/\1/p' "$config_file" | head -1)
+pkgconfig_dir=$(sed -n 's/.*ogreqml_resolve_dependencies(OgreQmlDeps "\([^"]*\)".*/\1/p' "$config_file" | head -1)
+if [ -z "$pkgconfig_dir" ]; then
+    echo "installed config did not record an OGRE pkg-config directory" >&2
+    exit 1
+fi
 mkdir -p "$work/dep-probe"
 cat >"$work/dep-probe/CMakeLists.txt" <<'EOF'
 cmake_minimum_required(VERSION 3.16)
@@ -169,13 +190,17 @@ cmake_minimum_required(VERSION 3.16)
 # language enabled. The non-X11 probes below use NONE deliberately.
 project(ogreqml_dep_probe LANGUAGES CXX)
 include("${OGREQML_DEP_MODULE}")
-ogreqml_resolve_dependencies(Probe "${OGREQML_PC_DIR}")
+ogreqml_resolve_dependencies(Probe "${OGREQML_PC_DIR}" "${OGREQML_OGRE_CMAKE_DIR}")
 message(STATUS "ogreqml-dep-probe: OGRE_MODE=${Probe_OGRE_MODE} OGRE_INCLUDE_DIRS=[${Probe_OGRE_INCLUDE_DIRS}] OGRE_TARGETS=[${Probe_OGRE_TARGETS}] SDL2_TARGETS=[${Probe_SDL2_TARGETS}] MISSING=[${Probe_MISSING}]")
 if(Probe_MISSING)
     message(FATAL_ERROR "probe missing deps: ${Probe_MISSING}")
 endif()
 if(NOT Probe_OGRE_INCLUDE_DIRS)
     message(FATAL_ERROR "resolver did not report OGRE include dirs")
+endif()
+if(OGREQML_EXPECTED_OGRE_INCLUDE AND
+   NOT Probe_OGRE_INCLUDE_DIRS STREQUAL OGREQML_EXPECTED_OGRE_INCLUDE)
+    message(FATAL_ERROR "resolver reported OGRE include dirs '${Probe_OGRE_INCLUDE_DIRS}', expected '${OGREQML_EXPECTED_OGRE_INCLUDE}'")
 endif()
 if(NOT Probe_OGRE_TARGETS OR NOT Probe_SDL2_TARGETS)
     message(FATAL_ERROR "resolver did not report dependency targets")
@@ -209,7 +234,7 @@ cat >"$work/nonx11/CMakeLists.txt" <<'EOF'
 cmake_minimum_required(VERSION 3.16)
 project(ogreqml_nonx11_probe LANGUAGES NONE)
 include("${OGREQML_DEP_MODULE}")
-ogreqml_resolve_dependencies(Probe "")
+ogreqml_resolve_dependencies(Probe "" "")
 message(STATUS "ogreqml-probe: X11=[${Probe_X11_TARGETS}] MISSING=[${Probe_MISSING}]")
 if(Probe_X11_TARGETS)
     message(FATAL_ERROR "X11 targets resolved on ${CMAKE_SYSTEM_NAME}")
@@ -252,5 +277,64 @@ if ! grep -q "SDL2_TARGETS=\[SDL2::SDL2\]" "$work/dep-probe-clobber.log"; then
     exit 1
 fi
 echo "config-package clobber probe passed"
+
+echo "== mode 6: imported-target includes and recorded Ogre package =="
+# Synthetic OGREConfig.cmake package: the imported target carries the include
+# root, as OGREConfig.cmake does, while the library lives in a nested directory
+# (lib/x86_64-linux-gnu) that must not be used to guess the prefix.
+make_fake_ogre() {
+    _dir=$1
+    _inc=$2
+    _lib=$3
+    mkdir -p "$_dir" "$_inc" "$(dirname "$_lib")"
+    : >"$_lib"
+    cat >"$_dir/OGREConfig.cmake" <<EOF
+set(OGRE_FOUND TRUE)
+add_library(OgreMain SHARED IMPORTED)
+set_target_properties(OgreMain PROPERTIES
+    IMPORTED_LOCATION "$_lib"
+    INTERFACE_INCLUDE_DIRECTORIES "$_inc")
+foreach(_target OgreBites OgreBitesQt OgreRTShaderSystem OgreOverlay)
+    add_library(\${_target} INTERFACE IMPORTED)
+endforeach()
+EOF
+    cat >"$_dir/OGREConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "14.5.2")
+set(PACKAGE_VERSION_COMPATIBLE TRUE)
+set(PACKAGE_VERSION_EXACT FALSE)
+EOF
+}
+nested_root="$work/fake-ogre-nested"
+make_fake_ogre "$nested_root/cmake" "$nested_root/include/OGRE" \
+    "$nested_root/lib/x86_64-linux-gnu/libOgreMain.so"
+env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-nested" \
+    -DOGREQML_DEP_MODULE="$dep_module" -DOGREQML_PC_DIR="" \
+    -DOGRE_DIR="$nested_root/cmake" \
+    -DOGREQML_EXPECTED_OGRE_INCLUDE="$nested_root/include/OGRE" \
+    >"$work/dep-probe-nested.log" 2>&1 ||
+    { cat "$work/dep-probe-nested.log" >&2; exit 1; }
+if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-nested.log"; then
+    echo "nested-library Ogre probe did not take the CMake package path:" >&2
+    cat "$work/dep-probe-nested.log" >&2
+    exit 1
+fi
+
+hint_root="$work/fake-ogre-hint"
+other_root="$work/fake-ogre-other"
+make_fake_ogre "$hint_root/cmake" "$hint_root/include/OGRE" "$hint_root/lib/libOgreMain.so"
+make_fake_ogre "$other_root/cmake" "$other_root/include/OGRE" "$other_root/lib/libOgreMain.so"
+env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-hint" \
+    -DOGREQML_DEP_MODULE="$dep_module" -DOGREQML_PC_DIR="" \
+    -DOGREQML_OGRE_CMAKE_DIR="$hint_root/cmake" \
+    -DCMAKE_PREFIX_PATH="$other_root" \
+    -DOGREQML_EXPECTED_OGRE_INCLUDE="$hint_root/include/OGRE" \
+    >"$work/dep-probe-hint.log" 2>&1 ||
+    { cat "$work/dep-probe-hint.log" >&2; exit 1; }
+if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-hint.log"; then
+    echo "recorded-Ogre-package probe did not take the CMake package path:" >&2
+    cat "$work/dep-probe-hint.log" >&2
+    exit 1
+fi
+echo "imported-target include root and recorded Ogre package passed"
 
 echo "dependency-path check passed: prefix $prefix"

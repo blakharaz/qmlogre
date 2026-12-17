@@ -1819,11 +1819,12 @@ Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installe
   `OGREQML_HAS_X11` (`installXcbSyncAck()` is a no-op elsewhere). Build-tree configure logs
   `ogreqml: OGRE=cmake SDL2=cmake X11=cmake`; the direct Vulkan path stayed enabled
   (`OGREQML_HAS_VULKAN_DIRECT=1`; the plugin include hint comes from `OgreMain`'s
-  `IMPORTED_LOCATION_RELEASE` because `OGRE_INCLUDE_DIRS` is empty in that package).
+  `INTERFACE_INCLUDE_DIRECTORIES` because `OGRE_INCLUDE_DIRS` is empty in that package).
 - The resolver also reports `<prefix>_OGRE_INCLUDE_DIRS`, because `OGREConfig.cmake` leaves
   `OGRE_INCLUDE_DIRS` empty while the build still needs Ogre's include root to locate the
-  Vulkan plugin headers. In the CMake path it is derived from `OgreMain`'s
-  `IMPORTED_LOCATION_RELEASE`; in the pkg-config path it comes from
+  Vulkan plugin headers. In the CMake path it is read from `OgreMain`'s imported
+  `INTERFACE_INCLUDE_DIRECTORIES` (preferring an absolute existing directory containing
+  `Ogre.h`, falling back to `OGRE_INCLUDE_DIRS`); in the pkg-config path it comes from
   `OGREQML_PC_OGRE_INCLUDE_DIRS`. Found in review: without that output the pkg-config
   fallback only kept the direct Vulkan path alive through the hard-coded
   `/usr/local/ogre/include/OGRE` hint, so a custom Ogre prefix would have lost it silently.
@@ -1892,18 +1893,55 @@ Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installe
   `CMakeLists.txt`, `cmake/**`, the script) so docs-only/other PRs skip it.
   The container probe ran the job's exact download commands (Qt SHA-256 checks,
   SDL2 SHA-256, fresh Ogre extract) and the script end to end: green.
+  After CodeRabbit review: the Ogre tarball is also checked against the
+  release's `SHA256SUMS`; the `mingw` job no longer depends on
+  `needs_ogre_qt` (only `has_sources && changes.ogreqml`), and `ci-gate` fails
+  if `mingw` is skipped while `changes.ogreqml` is true.
 - PR #90 SonarQube findings (2 new issues, exit 1 from quality gate):
   `githubactions:S4790` (critical, weak hash) flagged `sha1sum -c` on Qt's
   `.sha1` sidecar; switched to Qt's `.sha256` sidecars with `sha256sum -c`
   (sidecar's first field extracted; both archives match the hashes in the
   container). `shell:S1192` (minor) flagged the `ogreqml:` literal repeated 5×
   in `scripts/verify-dependency-paths.sh`; hoisted to `$ogreqml_tag`.
+- PR #90 CodeRabbit review (one COMMENTED review; 2 inline findings, 5
+  architecture findings):
+  - Inline `Derived Ogre include root is wrong for nested library directories`:
+    added mode 6 to `scripts/verify-dependency-paths.sh` with a synthetic
+    `OGREConfig.cmake` whose `OgreMain` library lives in
+    `lib/x86_64-linux-gnu`. Red first: the probe reported
+    `.../fake-ogre-nested/lib/include/OGRE`, expected `.../include/OGRE`.
+    Switched the resolver to `OgreMain`'s `INTERFACE_INCLUDE_DIRECTORIES`
+    (absolute existing dir containing `Ogre.h`, then any absolute existing dir,
+    then `OGRE_INCLUDE_DIRS`); mode 6 green.
+  - Inline `Disable PkgConfig discovery in the no-pkg-config probe`: mode 1's
+    configure now passes `-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE`; mode 1
+    still green.
+  - Verifier hardening: rejected caller-supplied prefixes owned by another user
+    (tested `/var/tmp`: exit 1 before install); bound config/module discovery to
+    the path parsed from the install log instead of the first recursive find
+    (tested a prefix containing a decoy `aaa/OgreQmlConfig.cmake` that
+    `FATAL_ERROR`s: passed).
+  - Recorded-Ogre preference: `OgreQmlConfig.cmake` now passes the build-time
+    `OGRE_DIR` as an optional third resolver argument; when that directory
+    still contains `OGREConfig.cmake`, the resolver calls `find_package(OGRE)`
+    with `PATHS ... NO_DEFAULT_PATH` before the consumer's normal search. Mode 6
+    configures two synthetic Ogre packages (recorded hint + another on
+    `CMAKE_PREFIX_PATH`) and asserts the recorded include root wins.
+  - Accepted residual (not changed): the MinGW lane evaluates downloaded Qt/Ogre
+    archives on the runner; Qt's `.sha256` sidecars and the Ogre release
+    `SHA256SUMS` verify consistency with the download source rather than an
+    independently pinned hash, matching the existing `deps` trust model, and
+    the lane is compile-only with a read-only token.
 - Re-verified after the resolver rename and Vulkan gate change, rebased onto
   `origin/main` (`d963ac7`, with #89): local
   `scripts/verify-dependency-paths.sh` modes 1–5 passed; fresh Release/Ninja and
   shared/Ninja builds passed all 23 `ctest` cases; actionlint clean on
   `ci.yml`; `clang-format --dry-run --Werror` clean on changed C++; `git diff
   --check` clean.
+- Re-verified after the CodeRabbit fixes: `scripts/verify-dependency-paths.sh`
+  modes 1–6 passed (also with an explicit prefix holding a decoy config); fresh
+  Release/Ninja and shared/Ninja builds passed all 23 `ctest` cases;
+  `actionlint`, `clang-format --dry-run --Werror` and `git diff --check` clean.
 
 ### 18. CI: headless smoke run (issue #4, landed)
 

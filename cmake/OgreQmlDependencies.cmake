@@ -7,7 +7,13 @@
 # package config (OgreQmlConfig.cmake), and is installed next to the latter.
 include_guard(GLOBAL)
 
-#   ogreqml_resolve_dependencies(<ogreqml_prefix> <ogreqml_ogre_pkgconfig_dir>)
+#   ogreqml_resolve_dependencies(<ogreqml_prefix> <ogreqml_ogre_pkgconfig_dir>
+#                                [<ogreqml_ogre_cmake_dir>])
+#
+# <ogreqml_ogre_cmake_dir> is the Ogre package directory recorded when
+# OgreQml was built (installed package only). When it still exists it is tried
+# before the consumer's default search, so the package config prefers the Ogre
+# the library was built against over another eligible installation.
 #
 # Outputs in the caller's scope:
 #   <ogreqml_prefix>_OGRE_TARGETS   Ogre + Bites + BitesQt + RTShaderSystem + Overlay
@@ -35,7 +41,8 @@ include_guard(GLOBAL)
 #     target exists, so the targets are checked directly;
 #   - Qt6 must already be found by the caller: OgreBitesQt's exported
 #     INTERFACE_LINK_LIBRARIES names Qt6::Gui.
-function(ogreqml_resolve_dependencies ogreqml_prefix ogreqml_ogre_pkgconfig_dir)
+function(ogreqml_resolve_dependencies ogreqml_prefix ogreqml_ogre_pkgconfig_dir
+         ogreqml_ogre_cmake_dir)
     set(_missing "")
     set(_need_pkgconfig FALSE)
 
@@ -43,25 +50,46 @@ function(ogreqml_resolve_dependencies ogreqml_prefix ogreqml_ogre_pkgconfig_dir)
     set(_ogre_targets "")
     set(_ogre_include_dirs "")
     set(_ogre_mode "")
-    find_package(OGRE 14.5 COMPONENTS Bites RTShaderSystem Overlay QUIET)
+    # Prefer the package directory recorded at build time when it is still
+    # present (installed package config only); otherwise use the consumer's
+    # normal search path.
+    if(ogreqml_ogre_cmake_dir
+       AND EXISTS "${ogreqml_ogre_cmake_dir}/OGREConfig.cmake")
+        find_package(OGRE 14.5 COMPONENTS Bites RTShaderSystem Overlay QUIET
+            PATHS "${ogreqml_ogre_cmake_dir}" NO_DEFAULT_PATH)
+    endif()
+    if(NOT OGRE_FOUND)
+        find_package(OGRE 14.5 COMPONENTS Bites RTShaderSystem Overlay QUIET)
+    endif()
     if(OGRE_FOUND AND TARGET OgreMain AND TARGET OgreBites AND TARGET OgreBitesQt
        AND TARGET OgreRTShaderSystem AND TARGET OgreOverlay)
         set(_ogre_targets OgreMain OgreBites OgreBitesQt OgreRTShaderSystem OgreOverlay)
         set(_ogre_mode "cmake")
-        # OGREConfig.cmake leaves OGRE_INCLUDE_DIRS empty, so derive the Ogre
-        # include root from the imported OgreMain location. Consumers use it to
-        # find Ogre's plugin headers (the Vulkan direct path needs them).
-        foreach(_ogre_loc_prop IMPORTED_LOCATION IMPORTED_LOCATION_RELEASE
-                 IMPORTED_LOCATION_RELWITHDEBINFO IMPORTED_LOCATION_DEBUG)
-            get_target_property(_ogre_main_location OgreMain ${_ogre_loc_prop})
-            if(_ogre_main_location)
-                break()
+        # OGREConfig.cmake leaves OGRE_INCLUDE_DIRS empty. Consumers need the
+        # include root for Ogre's plugin headers (the Vulkan direct path), so
+        # read it from OgreMain's imported include directories instead of
+        # guessing from the library path: a nested libdir (e.g.
+        # lib/x86_64-linux-gnu) is not one level below the install prefix.
+        get_target_property(_ogre_main_includes OgreMain INTERFACE_INCLUDE_DIRECTORIES)
+        if(_ogre_main_includes)
+            foreach(_ogre_inc IN LISTS _ogre_main_includes)
+                if(IS_ABSOLUTE "${_ogre_inc}" AND EXISTS "${_ogre_inc}"
+                   AND EXISTS "${_ogre_inc}/Ogre.h")
+                    set(_ogre_include_dirs "${_ogre_inc}")
+                    break()
+                endif()
+            endforeach()
+            if(NOT _ogre_include_dirs)
+                foreach(_ogre_inc IN LISTS _ogre_main_includes)
+                    if(IS_ABSOLUTE "${_ogre_inc}" AND EXISTS "${_ogre_inc}")
+                        set(_ogre_include_dirs "${_ogre_inc}")
+                        break()
+                    endif()
+                endforeach()
             endif()
-        endforeach()
-        if(_ogre_main_location)
-            get_filename_component(_ogre_main_dir "${_ogre_main_location}" DIRECTORY)
-            get_filename_component(_ogre_prefix "${_ogre_main_dir}/.." ABSOLUTE)
-            set(_ogre_include_dirs "${_ogre_prefix}/include/OGRE")
+        endif()
+        if(NOT _ogre_include_dirs AND OGRE_INCLUDE_DIRS)
+            set(_ogre_include_dirs "${OGRE_INCLUDE_DIRS}")
         endif()
     else()
         set(_need_pkgconfig TRUE)

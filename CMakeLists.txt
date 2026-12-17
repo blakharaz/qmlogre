@@ -35,9 +35,15 @@ qt_standard_project_setup(REQUIRES 6.8)
 # pkg-config per dependency (issue #68); the same module ships in the installed
 # package config.
 include(cmake/OgreQmlDependencies.cmake)
-ogreqml_resolve_dependencies(OGREQML_DEPS "${OGRE_PKGCONFIG_DIR}")
+ogreqml_resolve_dependencies(OGREQML_DEPS "${OGRE_PKGCONFIG_DIR}" "")
 if(OGREQML_DEPS_MISSING)
     message(FATAL_ERROR "ogreqml: missing dependencies: ${OGREQML_DEPS_MISSING}")
+endif()
+# Record the Ogre CMake package directory (empty on the pkg-config path) for
+# the installed package config.
+set(OGREQML_OGRE_CMAKE_DIR "")
+if(OGRE_DIR AND EXISTS "${OGRE_DIR}/OGREConfig.cmake")
+    set(OGREQML_OGRE_CMAKE_DIR "${OGRE_DIR}")
 endif()
 
 # ---------------------------------------------------------------------------

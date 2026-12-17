@@ -65,7 +65,7 @@ Demo options (also available as `OGREQML_*` env vars; the flag wins):
 | `tests/` | headless Qt Test suites for the GPU-independent logic (run by `ctest`) |
 | `examples/consumer/` | a minimal external app that consumes the installed package |
 | `scripts/verify-installed-package.sh` | build → install → build consumer → smoke run, end to end |
-| `scripts/verify-dependency-paths.sh` | CMake-package-first resolution, pkg-config fallback, non-X11 probes |
+| `scripts/verify-dependency-paths.sh` | CMake-package-first resolution, pkg-config fallback, non-X11 and imported-target probes |
 | `scripts/verify-mingw-compile.sh` | compile-only Windows cross build through mingw-w64 (not port evidence) |
 | `docs/` | [architecture](docs/ARCHITECTURE.md) and [contributing](docs/CONTRIBUTING.md) guides |
 | `PLAN.md` | the working plan and the measured-facts log — the engineering memory of this repo |
@@ -82,10 +82,11 @@ The consumer finds it through `CMAKE_PREFIX_PATH` — include the install prefix
 **and** the Qt prefix (the package config re-finds Qt6). Dependencies resolve
 through CMake config packages first — `find_package(OGRE 14.5 …)`,
 `find_package(SDL2)`, `find_package(X11)` — and fall back to pkg-config per
-dependency when a package config is unavailable. When the pkg-config fallback
-is used, the Ogre pkg-config directory recorded at build time supplies
-`OGRE.pc`, so a consumer needs no `PKG_CONFIG_PATH` setup as long as that path
-stays valid (see the caveat in
+dependency when a package config is unavailable. The Ogre CMake package
+directory recorded at build time is tried before the consumer's search path
+while it still exists; when the pkg-config fallback is used, the recorded Ogre
+pkg-config directory supplies `OGRE.pc`, so a consumer needs no
+`PKG_CONFIG_PATH` setup as long as that path stays valid (see the caveat in
 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md#ogre)):
 
 ```sh
@@ -102,8 +103,10 @@ The minimal consumer lives in `examples/consumer/`, and
 `CMAKE_PREFIX_PATH` for it when Qt lives outside CMake's system search paths —
 the fresh consumer build needs it for the package config's `find_dependency(Qt6)`).
 `scripts/verify-dependency-paths.sh` proves both dependency-resolution paths
-against that install (CMake packages with no pkg-config on `PATH`, the
-pkg-config fallback, non-X11 probes and a config-package variable-clobber probe).
+against that install (CMake packages with pkg-config discovery disabled, the
+pkg-config fallback, non-X11 probes, a config-package variable-clobber probe,
+and synthetic Ogre packages covering nested library dirs and the recorded-package
+preference).
 The short form of the API (derive from `QmlOverlayApplication`, implement
 `createScene()`, `attachSceneManager()`, `setQmlSource()`) plus the full support
 matrix is in [ogreqml/README.md](ogreqml/README.md).

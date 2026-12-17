@@ -226,8 +226,11 @@ packages first — `find_package(OGRE 14.5 COMPONENTS Bites RTShaderSystem
 Overlay)` with its unnamespaced imported targets `OgreMain`, `OgreBites`,
 `OgreBitesQt`, `OgreRTShaderSystem`, `OgreOverlay`, `find_package(SDL2)`, and
 `find_package(X11)` (`X11::X11`, `X11::Xext`, `X11::xcb`) only on X11
-platforms — with a per-dependency pkg-config fallback and the Ogre pkgconfig
-dir baked in at build time for that fallback (issue #68). `XcbSyncAck.cpp` is
+platforms — with a per-dependency pkg-config fallback, the Ogre CMake package
+directory baked in at build time and tried before the consumer's search path
+while it still exists, and the Ogre include root read from `OgreMain`'s imported
+interface includes (not derived from the library path) (issue #68).
+`XcbSyncAck.cpp` is
 compiled only when X11 resolved (`OGREQML_HAS_X11`); elsewhere
 `installXcbSyncAck()` is a no-op. The SOVERSION bump policy and its limits are
 documented in [ogreqml/README.md](../ogreqml/README.md).
