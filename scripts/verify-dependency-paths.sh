@@ -23,6 +23,7 @@
 #   scripts/verify-dependency-paths.sh [prefix]
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ogreqml_tag="ogreqml:"
 
 auto_prefix=0
 if [ "$#" -eq 0 ]; then
@@ -104,17 +105,17 @@ env PATH="$nopkg" PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$work/empty-pc" \
     { cat "$work/consumer-cmake-configure.log" >&2; exit 1; }
 if ! grep -q "OGRE=cmake" "$work/consumer-cmake-configure.log"; then
     echo "consumer did not resolve OGRE through the CMake package:" >&2
-    grep -i "ogreqml:" "$work/consumer-cmake-configure.log" >&2 || true
+    grep -i "$ogreqml_tag" "$work/consumer-cmake-configure.log" >&2 || true
     exit 1
 fi
 if ! grep -q "SDL2=cmake" "$work/consumer-cmake-configure.log"; then
     echo "consumer did not resolve SDL2 through the CMake package:" >&2
-    grep -i "ogreqml:" "$work/consumer-cmake-configure.log" >&2 || true
+    grep -i "$ogreqml_tag" "$work/consumer-cmake-configure.log" >&2 || true
     exit 1
 fi
 if [ "$(uname -s)" = "Linux" ] && ! grep -q "X11=cmake" "$work/consumer-cmake-configure.log"; then
     echo "consumer did not resolve X11 through the CMake package:" >&2
-    grep -i "ogreqml:" "$work/consumer-cmake-configure.log" >&2 || true
+    grep -i "$ogreqml_tag" "$work/consumer-cmake-configure.log" >&2 || true
     exit 1
 fi
 env PATH="$nopkg" PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$work/empty-pc" \
@@ -137,7 +138,7 @@ env -u PKG_CONFIG_PATH cmake -S "$here/examples/consumer" -B "$work/consumer-pkg
     { cat "$work/consumer-pkg-configure.log" >&2; exit 1; }
 if ! grep -q "OGRE=pkg-config" "$work/consumer-pkg-configure.log"; then
     echo "consumer did not fall back to pkg-config for OGRE:" >&2
-    grep -i "ogreqml:" "$work/consumer-pkg-configure.log" >&2 || true
+    grep -i "$ogreqml_tag" "$work/consumer-pkg-configure.log" >&2 || true
     exit 1
 fi
 cmake --build "$work/consumer-pkgconfig" --parallel >"$work/consumer-pkg-build.log" 2>&1 ||
@@ -154,7 +155,7 @@ env -u PKG_CONFIG_PATH cmake -S "$here" -B "$work/build-pkgconfig" $generator -D
     { cat "$work/root-pkg-configure.log" >&2; exit 1; }
 if ! grep -q "OGRE=pkg-config" "$work/root-pkg-configure.log"; then
     echo "project tree did not fall back to pkg-config for OGRE:" >&2
-    grep -i "ogreqml:" "$work/root-pkg-configure.log" >&2 || true
+    grep -i "$ogreqml_tag" "$work/root-pkg-configure.log" >&2 || true
     exit 1
 fi
 echo "pkg-config fallback passed (consumer + project tree)"

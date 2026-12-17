@@ -1884,14 +1884,20 @@ Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installe
   `cmake`, `ninja-build`, `python3`, `libvulkan-dev`; downloads Qt 6.12.1
   `win64_mingw` `qtbase`+`qtdeclarative` by parsing
   `qt6_6121_mingw/Updates.xml` (package `qt.qt6.6121.win64_mingw`, version
-  `6.12.1-0-202611180427`, archives verified against sibling `.sha1`), SDL2
+  `6.12.1-0-202611180427`, archives verified against sibling `.sha256`), SDL2
   `2.32.10` MinGW tarball (SHA-256 pinned in `ci.yml`), the
   `toolchain-ogre-…-qt-…-<revision>` Ogre tarball, and copies
   `/usr/include/{vulkan,vk_video}` into a staging include dir. Added to
   `ci-gate`; gated by new `changes.ogreqml` paths-filter output (component,
   `CMakeLists.txt`, `cmake/**`, the script) so docs-only/other PRs skip it.
-  The container probe ran the job's exact download commands (Qt SHA-1 checks,
+  The container probe ran the job's exact download commands (Qt SHA-256 checks,
   SDL2 SHA-256, fresh Ogre extract) and the script end to end: green.
+- PR #90 SonarQube findings (2 new issues, exit 1 from quality gate):
+  `githubactions:S4790` (critical, weak hash) flagged `sha1sum -c` on Qt's
+  `.sha1` sidecar; switched to Qt's `.sha256` sidecars with `sha256sum -c`
+  (sidecar's first field extracted; both archives match the hashes in the
+  container). `shell:S1192` (minor) flagged the `ogreqml:` literal repeated 5×
+  in `scripts/verify-dependency-paths.sh`; hoisted to `$ogreqml_tag`.
 - Re-verified after the resolver rename and Vulkan gate change, rebased onto
   `origin/main` (`d963ac7`, with #89): local
   `scripts/verify-dependency-paths.sh` modes 1–5 passed; fresh Release/Ninja and

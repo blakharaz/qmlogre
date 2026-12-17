@@ -482,8 +482,8 @@ jobs:
           while IFS= read -r url; do
             file="$root/archives/$(basename "$url")"
             curl --proto '=https' --tlsv1.2 -fsSL "$url" -o "$file"
-            expected=$(curl --proto '=https' --tlsv1.2 -fsSL "$url.sha1")
-            echo "$expected  $file" | sha1sum -c -
+            expected=$(curl --proto '=https' --tlsv1.2 -fsSL "$url.sha256" | awk '{print $1}')
+            echo "$expected  $file" | sha256sum -c -
           done < "$root/urls.txt"
           for archive in "$root/archives/"*.7z; do
             7z x -y -o"$root/$QT_VERSION/mingw_64" "$archive" > /dev/null

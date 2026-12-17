@@ -179,7 +179,7 @@ Notes:
   not gating.
 - `mingw` compile-only job (issue #68): required when the new `changes.ogreqml`
   output is true. Installs `g++-mingw-w64-x86-64`, downloads Qt 6 MinGW
-  `qtbase`+`qtdeclarative` (resolved from Qt's `Updates.xml`, SHA-1 sidecars
+  `qtbase`+`qtdeclarative` (resolved from Qt's `Updates.xml`, SHA-256 sidecars
   verified), the hash-pinned SDL2 MinGW package, the Ogre release tarball and
   stages Vulkan headers, then runs `scripts/verify-mingw-compile.sh` with
   `-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_AUTOMOC=OFF
