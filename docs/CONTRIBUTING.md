@@ -17,7 +17,8 @@ toolchain recipe below mirrors it.
 Ogre must be built from source — with **BitesQt**, which only builds when Qt is
 already findable at configure time, so install Qt first. The option set below
 is exactly what `.github/workflows/ci.yml` uses; every component listed there
-is a `pkg_check_modules()` call in `CMakeLists.txt`:
+is resolved by `cmake/OgreQmlDependencies.cmake` (CMake package first,
+pkg-config fallback):
 
 ```sh
 git clone --depth 1 --branch v14.5.2 https://github.com/OGRECave/ogre   # same pin as CI
@@ -35,9 +36,19 @@ cmake -S ogre -B ogre-build -G Ninja \
 cmake --build ogre-build --parallel && cmake --install ogre-build
 ```
 
-`/usr/local/ogre` is not arbitrary: `CMakeLists.txt` bakes that prefix (or the
-directory that actually supplied `OGRE.pc` at configure time) into the installed
-package config, so a consumer needs no `PKG_CONFIG_PATH` setup **as long as the
+The preferred dependency path needs no pkg-config at all: the installed Ogre
+package (`OGREConfig.cmake`, package name uppercase `OGRE`, version 14.5.2) is
+found with `find_package(OGRE 14.5 COMPONENTS Bites RTShaderSystem Overlay)`
+and supplies the unnamespaced imported targets `OgreMain`, `OgreBites`,
+`OgreBitesQt`, `OgreRTShaderSystem`, `OgreOverlay`. `BitesQt` is not a declared
+component of that config, so the target is checked directly; SDL2 resolves via
+`SDL2Config.cmake` and X11 via CMake's `FindX11` (`X11::X11`, `X11::Xext`,
+`X11::xcb`), only on `UNIX AND NOT APPLE`.
+
+`/usr/local/ogre` is still not arbitrary for the pkg-config **fallback**:
+`CMakeLists.txt` bakes that prefix (or the directory that actually supplied
+`OGRE.pc` at configure time) into the installed package config, so a consumer
+that falls back to pkg-config needs no `PKG_CONFIG_PATH` setup **as long as the
 recorded path stays valid** — a consumer whose Ogre lives elsewhere must point
 its own `PKG_CONFIG_PATH` at that install's `pkgconfig` dir.
 
@@ -67,10 +78,12 @@ ctest --test-dir build --output-on-failure    # headless unit tests
 ```
 
 Useful CMake options: `OGREQML_SHARED=ON` (component as shared library),
-`OGREQML_BUILD_TESTS=OFF`, `OGREQML_COVERAGE=ON` (gcov instrumentation — the CI
-coverage leg), `OGREQML_VULKAN_DIRECT` (ON by default; the zero-copy backend
-compiles only when Vulkan headers resolve). `CMAKE_PREFIX_PATH` must point at
-Qt; Ogre is found via pkg-config.
+`OGREQML_BUILD_DEMO=OFF` (component only), `OGREQML_BUILD_TESTS=OFF`,
+`OGREQML_COVERAGE=ON` (gcov instrumentation — the CI coverage leg),
+`OGREQML_VULKAN_DIRECT` (ON by default; the zero-copy backend compiles only when
+Vulkan headers resolve). `CMAKE_PREFIX_PATH` must point at Qt; Ogre is found
+through its CMake package (`find_package(OGRE)`) with a pkg-config fallback
+(issue #68).
 
 ### Why `run.sh` is required
 
@@ -135,7 +148,12 @@ it). Under `xvfb-run` it runs the binary with
 its exit status is the verdict: 0 only if the QML overlay pumped a frame. The
 matrix legs exclude it (`ctest -LE smoke`) — they install no display runtime.
 Everything else about rendered output stays outside `ctest`:
-`scripts/verify-installed-package.sh` smoke-runs a real window, and the support
+`scripts/verify-installed-package.sh` smoke-runs a real window,
+`scripts/verify-dependency-paths.sh` checks both dependency-resolution paths
+(CMake packages with pkg-config absent, pkg-config fallback, non-X11 probes, and
+a config-package variable-clobber probe), and `scripts/verify-mingw-compile.sh`
+cross-compiles the component (not the demo/tests) to a Windows target with
+mingw-w64 + Qt6 for `#ifdef` rot only — never port evidence. The support
 matrix in [ogreqml/README.md](../ogreqml/README.md#support-matrix) records what
 needs which environment.
 
@@ -166,6 +184,11 @@ needs which environment.
 - `build` — 4-leg matrix (gcc/clang × Release/Debug × static/shared) + `ctest -LE smoke`
   in each leg (the smoke case is registered there too, but these legs install no display
   runtime — the `smoke` job owns it).
+- `mingw` — required when the component/path filter `changes.ogreqml` is true:
+  cross-compiles `ogreqml` with `x86_64-w64-mingw32-g++-posix` against Qt 6 MinGW
+  headers, SDL2 MinGW, Ogre headers and staged Vulkan headers
+  (`scripts/verify-mingw-compile.sh`). Compile-only validation of the Windows
+  `#ifdef` surface, not port evidence.
 - `smoke` — one gcc/Release build, then `ctest -R '^smoke_overlay_gl$'` under Xvfb
   with Mesa software GL (llvmpipe): the real binary composites 60 frames and the run
   is green only if the overlay pump produced a frame. Also grabs one frame and uploads

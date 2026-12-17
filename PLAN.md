@@ -1783,8 +1783,9 @@ Facts (checked against both registries):
 
 Realistic order (each stage independently useful, strictly in this dependency order):
 
-- [ ] Dependency-resolution-agnostic `OgreQmlConfig`: `find_package(Ogre COMPONENTS ...)` /
-      imported targets first, the pkg-config re-run demoted to a fallback; X11 deps OS-gated.
+- [x] Dependency-resolution-agnostic `OgreQmlConfig`: `find_package(OGRE COMPONENTS ...)` /
+      imported targets first, the pkg-config re-run demoted to a fallback; X11 deps OS-gated
+      (landed with issue #68, measured facts below).
 - [ ] FetchContent / `add_subdirectory`: prove the library builds in place as a subproject —
       exposes any install-prefix-only assumptions.
 - [ ] vcpkg port: overlay triplet first, upstream PR after; deps `ogre` (14.5.2 exists) + `qt6`;
@@ -1796,6 +1797,107 @@ Realistic order (each stage independently useful, strictly in this dependency or
 
 Non-goals for now: OS-native packaging (apt / Homebrew); Homebrew only gets interesting when the
 macOS track (§15) turns real.
+
+Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installed at
+`/usr/local/ogre`):
+
+- The installed Ogre package is uppercase `OGRE` (`lib/OGRE/cmake/OGREConfig.cmake`,
+  `OGREConfigVersion.cmake` 14.5.2). It exports **unnamespaced** imported targets
+  `OgreMain`, `OgreBites`, `OgreBitesQt`, `OgreRTShaderSystem`, `OgreOverlay` (zero `Ogre::`
+  occurrences in `OgreTargets.cmake`). Its declared components omit `BitesQt` — requesting it
+  as a required component fails the component check while the target exists — and
+  `OgreBitesQt` carries no include dirs of its own (the headers come from `OgreBites`); its
+  exported interface names `Qt6::Gui`, so Qt6 must be found first.
+- `find_package(SDL2)` resolves `/usr/lib/cmake/SDL2/SDL2Config.cmake` (`SDL2::SDL2`); CMake
+  4.5.1's `FindX11` provides `X11::X11`, `X11::Xext`, `X11::xcb`. A scratch static lib
+  including `OgreApplicationContextQt.h`, `OgreApplicationContext.h`, `SDL.h`, `xcb/xcb.h`
+  and `Xlib.h` compiled and linked against only those targets plus `Qt6::*`, with no
+  pkg-config.
+- `cmake/OgreQmlDependencies.cmake` now serves both the build tree and the installed package
+  config: per dependency CMake packages first, pkg-config only for what did not resolve; X11
+  sits inside `if(UNIX AND NOT APPLE)` and `XcbSyncAck.cpp` is compiled only under
+  `OGREQML_HAS_X11` (`installXcbSyncAck()` is a no-op elsewhere). Build-tree configure logs
+  `ogreqml: OGRE=cmake SDL2=cmake X11=cmake`; the direct Vulkan path stayed enabled
+  (`OGREQML_HAS_VULKAN_DIRECT=1`; the plugin include hint comes from `OgreMain`'s
+  `IMPORTED_LOCATION_RELEASE` because `OGRE_INCLUDE_DIRS` is empty in that package).
+- The resolver also reports `<prefix>_OGRE_INCLUDE_DIRS`, because `OGREConfig.cmake` leaves
+  `OGRE_INCLUDE_DIRS` empty while the build still needs Ogre's include root to locate the
+  Vulkan plugin headers. In the CMake path it is derived from `OgreMain`'s
+  `IMPORTED_LOCATION_RELEASE`; in the pkg-config path it comes from
+  `OGREQML_PC_OGRE_INCLUDE_DIRS`. Found in review: without that output the pkg-config
+  fallback only kept the direct Vulkan path alive through the hard-coded
+  `/usr/local/ogre/include/OGRE` hint, so a custom Ogre prefix would have lost it silently.
+- `scripts/verify-dependency-paths.sh` (issue #68) measured here: mode 1 builds the consumer
+  with pkg-config masked out of `PATH` entirely (a symlink dir of everything in `PATH`
+  except `pkg-config`; `command -v pkg-config` fails) — configure prints
+  `OGRE=cmake SDL2=cmake X11=cmake` and the consumer builds. A hard-failing pkg-config shim
+  is **not** a valid no-pkg-config probe: CMake's own `FindX11` → `FindFontconfig` runs
+  `pkg-config --version` when an executable is on `PATH` (measured: one invocation). Mode 2
+  (package discovery disabled for OGRE/SDL2/X11) resolves all three via pkg-config using the
+  baked `OGRE.pc` dir, for both the consumer and a project-tree configure. Mode 3 configures a
+  `LANGUAGES CXX` resolver probe on both paths: each reports a non-empty
+  `OGRE_INCLUDE_DIRS` (red first: `OGRE_INCLUDE_DIRS=[]`). Mode 4 configures a `LANGUAGES
+  NONE` probe under `CMAKE_SYSTEM_NAME=Darwin` and `=Windows`: X11 resolves nothing and is
+  not reported missing.
+- Clean Release/Ninja build + `ctest`: 23/23 passed on the current base (with #89; 13/13 before
+  #89); `clang-format --dry-run --Werror` clean on the changed C++.
+- Cross-compile findings (issue #68, checked in an Ubuntu 26.04 container with
+  `g++-mingw-w64-x86-64` 13, CMake 4.2.3):
+  - SDL2's `sdl2-config.cmake` sets a generic extra variable `prefix` inside
+    `find_package(SDL2)`; the resolver's function parameters were previously
+    named `prefix`/`ogre_pkgconfig_dir`, so a CMake-package SDL2 wiped them and
+    the Ogre/SDL2 include outputs came back empty (measured: compile commands
+    lost both include dirs). Renamed to `ogreqml_prefix`/`ogreqml_ogre_pkgconfig_dir`;
+    `scripts/verify-dependency-paths.sh` now has mode 5 (synthetic config package
+    setting `prefix`, asserts `OGRE_*`/`SDL2_TARGETS` outputs survive). Red run:
+    `SDL2 include dir missing from compile flags`; green: mode 5 passed.
+  - Ubuntu's default MinGW alternative `x86_64-w64-mingw32-g++` selects the
+    `-win32` threading variant, which fails on C++20 `<mutex>`/`condition_variable`
+    (`__gthread_cond_t does not name a type`). The `-posix` variant
+    (`x86_64-w64-mingw32-g++-posix`) compiles all 14 units.
+  - Windows-target direct Vulkan detection must gate on the *headers*
+    (`VULKAN_INCLUDE_DIRS` / `OGRE_VULKAN_PLUGIN_INCLUDE_DIR`), not
+    `VULKAN_FOUND`: with only `-DVulkan_INCLUDE_DIR=<staged headers>` and no
+    loader library (cross-compile has no Windows loader), CMake sets
+    `Vulkan_INCLUDE_DIRS` while `VULKAN_FOUND` stays false. Reverting to
+    `VULKAN_FOUND` red-failed with "Vulkan direct path was disabled on the mingw
+    target"; gating on `VULKAN_INCLUDE_DIRS` compiles `VulkanDirectBackend.cpp`
+    with `OGREQML_HAS_VULKAN_DIRECT`.
+  - The Ogre toolchain tarball is a Linux install. Cross configuring against its
+    `OGREConfig.cmake` fails at generate time until each `SHARED IMPORTED`
+    target has `IMPORTED_IMPLIB_RELEASE` when the target platform is Windows
+    (`IMPORTED_IMPLIB not set for imported target "OgreMain" configuration
+    "Release"`). `scripts/verify-mingw-compile.sh` stages a copy of the Ogre
+    tree, appends `IMPORTED_IMPLIB_RELEASE` plus empty `.dll.a` placeholders
+    for the exported targets (22 in a fresh `ogre-v14.5.2.tar.gz`, 44 after
+    staging), and configures `-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_AUTOMOC=OFF
+    -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE -DOGREQML_BUILD_DEMO=OFF
+    -DOGREQML_BUILD_TESTS=OFF -DOGREQML_SHARED=OFF`.
+  - `scripts/verify-mingw-compile.sh` asserts the compile database before
+    building: exactly the 14 non-X11 `ogreqml/src/*.cpp` units (no `XcbSyncAck.cpp`,
+    no `OGREQML_HAS_X11`), no host `/usr/include` in any command, Ogre + SDL2
+    include dirs present in every command, `VulkanDirectBackend.cpp` has
+    `OGREQML_HAS_VULKAN_DIRECT`; configure reports `OGRE=cmake SDL2=cmake
+    X11=none`. Build produces `libogreqml.a` (compile-only — never links or runs
+    a Windows binary; not port evidence).
+- CI `mingw` job: `ubuntu-26.04`, installs `g++-mingw-w64-x86-64`, `7zip`,
+  `cmake`, `ninja-build`, `python3`, `libvulkan-dev`; downloads Qt 6.12.1
+  `win64_mingw` `qtbase`+`qtdeclarative` by parsing
+  `qt6_6121_mingw/Updates.xml` (package `qt.qt6.6121.win64_mingw`, version
+  `6.12.1-0-202611180427`, archives verified against sibling `.sha1`), SDL2
+  `2.32.10` MinGW tarball (SHA-256 pinned in `ci.yml`), the
+  `toolchain-ogre-…-qt-…-<revision>` Ogre tarball, and copies
+  `/usr/include/{vulkan,vk_video}` into a staging include dir. Added to
+  `ci-gate`; gated by new `changes.ogreqml` paths-filter output (component,
+  `CMakeLists.txt`, `cmake/**`, the script) so docs-only/other PRs skip it.
+  The container probe ran the job's exact download commands (Qt SHA-1 checks,
+  SDL2 SHA-256, fresh Ogre extract) and the script end to end: green.
+- Re-verified after the resolver rename and Vulkan gate change, rebased onto
+  `origin/main` (`d963ac7`, with #89): local
+  `scripts/verify-dependency-paths.sh` modes 1–5 passed; fresh Release/Ninja and
+  shared/Ninja builds passed all 23 `ctest` cases; actionlint clean on
+  `ci.yml`; `clang-format --dry-run --Werror` clean on changed C++; `git diff
+  --check` clean.
 
 ### 18. CI: headless smoke run (issue #4, landed)
 

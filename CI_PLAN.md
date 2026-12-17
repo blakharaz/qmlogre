@@ -177,6 +177,16 @@ Notes:
   `libvulkan-dev` are present), so `VulkanDirectBackend.cpp` gets *compile* coverage
   in every job. Running the Vulkan path on a runner would need lavapipe — §4 phase 3,
   not gating.
+- `mingw` compile-only job (issue #68): required when the new `changes.ogreqml`
+  output is true. Installs `g++-mingw-w64-x86-64`, downloads Qt 6 MinGW
+  `qtbase`+`qtdeclarative` (resolved from Qt's `Updates.xml`, SHA-1 sidecars
+  verified), the hash-pinned SDL2 MinGW package, the Ogre release tarball and
+  stages Vulkan headers, then runs `scripts/verify-mingw-compile.sh` with
+  `-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_AUTOMOC=OFF
+  -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE -DOGREQML_BUILD_DEMO=OFF
+  -DOGREQML_BUILD_TESTS=OFF -DOGREQML_SHARED=OFF` and builds `--target ogreqml`.
+  It proves the Windows `#ifdef` surface compiles — never port evidence — is not
+  part of the 4-leg matrix and does not depend on `deps`.
 - 4 build jobs ≈ a few minutes each once the image carries the dependencies; well
   inside the free tier.
 - Artifacts on failure: `build/Testing/**` + ctest log, so a red smoke test is
@@ -387,7 +397,8 @@ Variant if a paid self-hosted Server exists later: same workflow, point
 ## 6. Branch protection & merge flow
 
 `main` requires the single aggregate **`ci-gate`** check, which covers every
-gating job (`validate`, `changes`, `deps`, `build` matrix, `sonar`). Matrix job
+gating job (`validate`, `style`, `changes`, `deps`, `build` matrix, `mingw`,
+`smoke`, `sonar`). Matrix job
 names are dynamic, so one stable context is required instead. Settings:
 strict (base must be up to date), `enforce_admins=true`, force pushes and branch
 deletion disabled, squash-only merges.

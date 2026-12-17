@@ -40,7 +40,8 @@ Qt 6.8+ only, today.
    `QmlRenderTarget.cpp` must stay free of `QOpenGL`/driver includes.
 7. Packaging claims must be honest: the only supported path is the installed
    CMake package (`find_package(OgreQml)`). No Conan/vcpkg support exists; the
-   package config resolves deps via pkg-config.
+   package config resolves deps through CMake config packages first
+   (`cmake/OgreQmlDependencies.cmake`) with a per-dependency pkg-config fallback.
 
 ## Commands
 
@@ -55,12 +56,22 @@ ctest --test-dir build -R smoke_overlay_gl                # the same run under x
                                                          # only registered when xvfb-run exists
 scripts/verify-installed-package.sh                      # install + external-consumer chain
                                                          # (export CMAKE_PREFIX_PATH when Qt is outside system paths)
+scripts/verify-dependency-paths.sh                       # both dependency paths + non-X11 probes
+scripts/verify-mingw-compile.sh <qt-mingw> <ogre> <sdl2-root> <vulkan-include>
+                                                         # compile-only Windows cross build (not port evidence)
 ```
 
-CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`,
-`OGREQML_VULKAN_DIRECT` (ON default).
-Dependencies: Qt via `CMAKE_PREFIX_PATH`; Ogre via pkg-config (default
-`/usr/local/ogre/lib/pkgconfig`, recorded at configure time).
+CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_DEMO`,
+`OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`, `OGREQML_VULKAN_DIRECT` (ON default).
+Dependencies: Qt via `CMAKE_PREFIX_PATH`; Ogre/SDL2/X11 through CMake packages
+(`find_package(OGRE 14.5 …)`, `SDL2`, `FindX11`) first, pkg-config fallback
+(default `/usr/local/ogre/lib/pkgconfig`, recorded at configure time).
+`scripts/verify-dependency-paths.sh` checks both paths, the non-X11 probes and
+the config-package variable-clobber probe. `scripts/verify-mingw-compile.sh`
+cross-compiles the component (mingw-w64 + Qt6 headers) for `#ifdef` rot only —
+it needs `x86_64-w64-mingw32-g++-posix` (posix threading), the Qt MinGW tree,
+an Ogre install tree, the extracted SDL2 MinGW package and a directory holding
+Vulkan's `vulkan/` + `vk_video/` headers; `MINGW_CXX` overrides the compiler.
 
 Before pushing: `clang-format -i` on changed C++ (repo `.clang-format`; CI
 enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
@@ -94,9 +105,10 @@ enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
 - The split pump uses two QTimers but one thread — keep it that way unless a
   redesign says otherwise.
 - X11-specific code inside the **component** is exactly one file
-  (`XcbSyncAck.*`, `_NET_WM_SYNC_REQUEST`). Porting to another OS is still
-  more than that file: the component also links `x11 xext xcb` via
-  `pkg_check_modules` in `CMakeLists.txt` (OS-gate it), and the demo's
+  (`XcbSyncAck.*`, `_NET_WM_SYNC_REQUEST`), compiled only when X11 resolved
+  (`OGREQML_HAS_X11`, X11 dependency gated to `UNIX AND NOT APPLE` in
+  `cmake/OgreQmlDependencies.cmake`; `installXcbSyncAck()` is a no-op
+  elsewhere). Porting to another OS is still more than that file: the demo's
   platform checks in `demo/main.cpp` (Qt `xcb` plugin, SDL's x11 video driver,
   X11-display presence) are X11 assumptions too.
 - Docs-only PRs (markdown under `ogreqml/**` counts as docs) stay in the fast
