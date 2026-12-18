@@ -372,6 +372,29 @@ if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-cached.log"; then
     cat "$work/dep-probe-cached.log" >&2
     exit 1
 fi
+# A recorded package that rejects the requested version must not be reported
+# as the package directory: CMake loads a compatible Ogre from its normal
+# search, and the exported dir must name the package actually loaded.
+old_root="$work/fake-ogre-old"
+make_fake_ogre "$old_root/cmake" "$old_root/include/OGRE" "$old_root/lib/libOgreMain.so"
+cat >"$old_root/cmake/OGREConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "13.3.0")
+set(PACKAGE_VERSION_COMPATIBLE FALSE)
+set(PACKAGE_VERSION_EXACT FALSE)
+EOF
+env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-version" \
+    -DOGREQML_DEP_MODULE="$dep_module" -DOGREQML_PC_DIR="" \
+    -DOGREQML_OGRE_CMAKE_DIR="$old_root/cmake" \
+    -DCMAKE_PREFIX_PATH="$other_root" \
+    -DOGREQML_EXPECTED_OGRE_INCLUDE="$other_root/include/OGRE" \
+    -DOGREQML_EXPECTED_OGRE_CMAKE_DIR="$other_root/cmake" \
+    >"$work/dep-probe-version.log" 2>&1 ||
+    { cat "$work/dep-probe-version.log" >&2; exit 1; }
+if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-version.log"; then
+    echo "version-mismatch probe did not take the CMake package path:" >&2
+    cat "$work/dep-probe-version.log" >&2
+    exit 1
+fi
 # If the consumer already imported Ogre targets, the resolver keeps them
 # instead of trying to load the recorded package on top.
 mkdir -p "$work/imported-probe"

@@ -57,7 +57,9 @@ function(ogreqml_resolve_dependencies ogreqml_prefix ogreqml_ogre_pkgconfig_dir
     # present (installed package config only); otherwise use the consumer's
     # normal search path. A cached OGRE_DIR from an earlier configure must not
     # outrank that recorded package, and already-imported targets are kept as
-    # they are rather than reloaded over the recorded package.
+    # they are rather than reloaded over the recorded package (the consumer
+    # that imported them owns their version guarantees; building against an
+    # older Ogre fails at compile time on the 14.5 API).
     set(_ogre_preimported FALSE)
     if(TARGET OgreMain)
         set(_ogre_preimported TRUE)
@@ -71,7 +73,10 @@ function(ogreqml_resolve_dependencies ogreqml_prefix ogreqml_ogre_pkgconfig_dir
         if(OGRE_FOUND AND TARGET OgreMain AND TARGET OgreBites AND TARGET OgreBitesQt
            AND TARGET OgreRTShaderSystem AND TARGET OgreOverlay)
             set(_ogre_found_with_targets TRUE)
-            set(_ogre_cmake_dir "${ogreqml_ogre_cmake_dir}")
+            # If the recorded package rejected the requested version, CMake
+            # loaded a compatible one from its normal search; report the
+            # package actually loaded, not the recorded directory.
+            get_filename_component(_ogre_cmake_dir "${OGRE_CONFIG}" DIRECTORY)
         else()
             set(OGRE_DIR "${_ogre_saved_dir}")
         endif()

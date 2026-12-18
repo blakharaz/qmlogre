@@ -1944,6 +1944,21 @@ Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installe
     (recorded hint must win) and a pre-imported-targets probe (consumer
     `find_package(OGRE)` before the resolver keeps its own Ogre; include root
     and reported package dir both checked); mode 6 green.
+  - Third round on `371b874` (one inline, Minor):
+    `Export the OGRE config directory that CMake loaded` — when the recorded
+    package rejects the requested version, CMake continues to its normal search
+    and loads another package, but the success branch stored the recorded
+    directory, so `<prefix>_OGRE_CMAKE_DIR` named a package CMake never loaded.
+    Mode 6 gained a version-mismatch probe (recorded pkg reports 13.3.0, a
+    14.5.2 pkg on `CMAKE_PREFIX_PATH`). Red first: the probe reported
+    `.../fake-ogre-old/cmake`, expected `.../fake-ogre-other/cmake`. Fixed by
+    storing `get_filename_component(... "${OGRE_CONFIG}" DIRECTORY)` (the
+    loaded config's dir); mode 6 green. The review's unverified note
+    `Enforce the Ogre 14.5 floor on already-found or pre-imported targets` is
+    not enforced by the resolver: imported targets carry no version and a
+    second `find_package` over existing targets is a CMake collision error;
+    the contract (importer owns the floor, an older Ogre fails at compile
+    time) is now stated in the resolver comment and docs/CONTRIBUTING.md.
   - Accepted residual (not changed): the MinGW lane evaluates downloaded Qt/Ogre
     archives on the runner; Qt's `.sha256` sidecars and the Ogre release
     `SHA256SUMS` verify consistency with the download source rather than an

@@ -51,7 +51,9 @@ normal search path while it still exists, so a consumer on the same machine
 resolves the Ogre the library was built against. If that path is gone, the
 consumer's CMake search (or the pkg-config fallback) applies. If the consumer
 already imported Ogre targets before `find_package(OgreQml)`, those existing
-targets are used rather than loading the recorded package on top of them.
+targets are used rather than loading the recorded package on top of them —
+including their version guarantees: the consumer that imported them owns the
+Ogre 14.5 floor, and an older Ogre fails at compile time on the Bites API.
 
 `/usr/local/ogre` is still not arbitrary for the pkg-config **fallback**:
 `CMakeLists.txt` bakes that prefix (or the directory that actually supplied
