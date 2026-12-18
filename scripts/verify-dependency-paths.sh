@@ -29,6 +29,7 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 ogreqml_tag="ogreqml:"
+ogre_mode_cmake="OGRE_MODE=cmake"
 
 auto_prefix=0
 if [ "$#" -eq 0 ]; then
@@ -230,7 +231,7 @@ env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-cmake" \
     -DOGREQML_DEP_MODULE="$dep_module" -DOGREQML_PC_DIR="$pkgconfig_dir" \
     >"$work/dep-probe-cmake.log" 2>&1 ||
     { cat "$work/dep-probe-cmake.log" >&2; exit 1; }
-if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-cmake.log"; then
+if ! grep -q "$ogre_mode_cmake" "$work/dep-probe-cmake.log"; then
     echo "resolver probe did not take the CMake package path:" >&2
     grep "ogreqml-dep-probe:" "$work/dep-probe-cmake.log" >&2 || true
     exit 1
@@ -334,7 +335,7 @@ env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-nested" \
     -DOGREQML_EXPECTED_OGRE_CMAKE_DIR="$nested_root/cmake" \
     >"$work/dep-probe-nested.log" 2>&1 ||
     { cat "$work/dep-probe-nested.log" >&2; exit 1; }
-if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-nested.log"; then
+if ! grep -q "$ogre_mode_cmake" "$work/dep-probe-nested.log"; then
     echo "nested-library Ogre probe did not take the CMake package path:" >&2
     cat "$work/dep-probe-nested.log" >&2
     exit 1
@@ -352,7 +353,7 @@ env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-hint" \
     -DOGREQML_EXPECTED_OGRE_CMAKE_DIR="$hint_root/cmake" \
     >"$work/dep-probe-hint.log" 2>&1 ||
     { cat "$work/dep-probe-hint.log" >&2; exit 1; }
-if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-hint.log"; then
+if ! grep -q "$ogre_mode_cmake" "$work/dep-probe-hint.log"; then
     echo "recorded-Ogre-package probe did not take the CMake package path:" >&2
     cat "$work/dep-probe-hint.log" >&2
     exit 1
@@ -367,7 +368,7 @@ env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-cached" \
     -DOGREQML_EXPECTED_OGRE_CMAKE_DIR="$hint_root/cmake" \
     >"$work/dep-probe-cached.log" 2>&1 ||
     { cat "$work/dep-probe-cached.log" >&2; exit 1; }
-if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-cached.log"; then
+if ! grep -q "$ogre_mode_cmake" "$work/dep-probe-cached.log"; then
     echo "cached-OGRE_DIR probe did not take the CMake package path:" >&2
     cat "$work/dep-probe-cached.log" >&2
     exit 1
@@ -390,7 +391,7 @@ env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-version" \
     -DOGREQML_EXPECTED_OGRE_CMAKE_DIR="$other_root/cmake" \
     >"$work/dep-probe-version.log" 2>&1 ||
     { cat "$work/dep-probe-version.log" >&2; exit 1; }
-if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-version.log"; then
+if ! grep -q "$ogre_mode_cmake" "$work/dep-probe-version.log"; then
     echo "version-mismatch probe did not take the CMake package path:" >&2
     cat "$work/dep-probe-version.log" >&2
     exit 1
