@@ -4,7 +4,9 @@
 #include "PrimaryWindowWatch.h"
 #include "RendererSelection.h"
 #include "SwapchainLogRules.h"
+#ifdef OGREQML_HAS_X11
 #include "XcbSyncAck.h"
+#endif
 
 #include <OgreLogManager.h>
 #include <OgreRenderWindow.h>
@@ -98,6 +100,7 @@ void installSdlCloseWatch()
 
 void installXcbSyncAck(const QWindow* window)
 {
+#ifdef OGREQML_HAS_X11
     if (!window || !QCoreApplication::instance())
         return;
 
@@ -111,6 +114,11 @@ void installXcbSyncAck(const QWindow* window)
         return filter;
     }();
     (void)ack;
+#else
+    // Non-X11 platform (issue #68): nothing to sync; the declaration stays so
+    // the Qt-host header template compiles unchanged everywhere.
+    (void)window;
+#endif
 }
 
 QObject* installQtPrimaryWindowWatch(QWindow* primary, std::function<void()> onGeometryChanged,

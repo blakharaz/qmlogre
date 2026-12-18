@@ -15,8 +15,9 @@ else()
     set(OGREQML_LINKAGE STATIC)
 endif()
 
-# The Ogre install this build uses. The package config file bakes the path in, so a
-# consumer of find_package(OgreQml) does not have to set PKG_CONFIG_PATH itself.
+# The Ogre pkg-config install this build records for the fallback path (issue
+# #68): the package config file bakes the path in, so a consumer that has to
+# fall back to pkg-config does not have to set PKG_CONFIG_PATH itself.
 set(OGRE_PKGCONFIG_DIR "/usr/local/ogre/lib/pkgconfig")
 # Record the directory that actually supplied OGRE.pc, so a consumer installed
 # under a prefix found through PKG_CONFIG_PATH can find it again from the package
@@ -26,22 +27,27 @@ find_file(_ogreqml_ogre_pc OGRE.pc HINTS ${_ogreqml_pkg_path} PATHS ${OGRE_PKGCO
 if(_ogreqml_ogre_pc)
     get_filename_component(OGRE_PKGCONFIG_DIR "${_ogreqml_ogre_pc}" DIRECTORY)
 endif()
-set(ENV{PKG_CONFIG_PATH} "${OGRE_PKGCONFIG_DIR}:$ENV{PKG_CONFIG_PATH}")
-
-find_package(PkgConfig REQUIRED)
-# IMPORTED_TARGET so the dependency headers are used as SYSTEM includes
-# (Ogre's own headers are not warning-clean).
-pkg_check_modules(OGRE REQUIRED IMPORTED_TARGET OGRE>=14.5)
-pkg_check_modules(OGRE_BITES REQUIRED IMPORTED_TARGET OGRE-Bites)
-pkg_check_modules(OGRE_BITESQT REQUIRED IMPORTED_TARGET OGRE-BitesQt)
-pkg_check_modules(OGRE_RTSS REQUIRED IMPORTED_TARGET OGRE-RTShaderSystem)
-pkg_check_modules(OGRE_OVERLAY REQUIRED IMPORTED_TARGET OGRE-Overlay)
-pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
-# X11/Xext/xcb: XcbSyncAck answers the WM's _NET_WM_SYNC_REQUEST (see §14).
-pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11 xext xcb)
 
 find_package(Qt6 REQUIRED COMPONENTS Gui Core Quick QuickControls2 Qml OpenGL)
 qt_standard_project_setup(REQUIRES 6.8)
+
+# Dependencies resolve through CMake config packages first and fall back to
+# pkg-config per dependency (issue #68); the same module ships in the installed
+# package config.
+include(cmake/OgreQmlDependencies.cmake)
+ogreqml_resolve_dependencies(OGREQML_DEPS "${OGRE_PKGCONFIG_DIR}" "")
+if(OGREQML_DEPS_MISSING)
+    message(FATAL_ERROR "ogreqml: missing dependencies: ${OGREQML_DEPS_MISSING}")
+endif()
+# Record the Ogre CMake package directory (empty on the pkg-config path) for
+# the installed package config. A stale cached OGRE_DIR must not be recorded
+# when CMake package discovery was disabled and pkg-config supplied Ogre.
+set(OGREQML_OGRE_CMAKE_DIR "")
+if(OGREQML_DEPS_OGRE_MODE STREQUAL "cmake"
+   AND OGREQML_DEPS_OGRE_CMAKE_DIR
+   AND EXISTS "${OGREQML_DEPS_OGRE_CMAKE_DIR}/OGREConfig.cmake")
+    set(OGREQML_OGRE_CMAKE_DIR "${OGREQML_DEPS_OGRE_CMAKE_DIR}")
+endif()
 
 # ---------------------------------------------------------------------------
 # Zero-copy QML -> Ogre texture sharing (PLAN.md §7 stretch, Vulkan only, issue #31).
@@ -57,16 +63,32 @@ qt_standard_project_setup(REQUIRES 6.8)
 option(OGREQML_VULKAN_DIRECT "Build the zero-copy overlay path (Vulkan render system only)" ON)
 set(OGREQML_VULKAN_DIRECT_ENABLED OFF)
 if(OGREQML_VULKAN_DIRECT)
-    pkg_check_modules(VULKAN IMPORTED_TARGET vulkan)
+    # Optional dependency: pkg-config (when available) or CMake's FindVulkan
+    # supply the Vulkan headers only; no libvulkan link. FindVulkan sets
+    # Vulkan_INCLUDE_DIRS whenever the headers exist, even when it does not
+    # find a loader library for the target platform (cross-compiling Windows).
+    find_package(PkgConfig QUIET)
+    if(PKG_CONFIG_FOUND)
+        pkg_check_modules(VULKAN IMPORTED_TARGET vulkan)
+    endif()
+    find_package(Vulkan QUIET)
+    if(Vulkan_INCLUDE_DIRS AND NOT VULKAN_INCLUDE_DIRS)
+        set(VULKAN_INCLUDE_DIRS "${Vulkan_INCLUDE_DIRS}")
+    endif()
+    # The plugin header search stays confined to the selected Ogre's include
+    # root (reported by the resolver on both dependency paths). Searching the
+    # default paths or fixed install dirs could compile the direct backend
+    # against a *different* Ogre installation's layouts (measured: a selected
+    # Ogre without the plugin headers resolved them through the fixed paths).
     find_path(OGRE_VULKAN_PLUGIN_INCLUDE_DIR
         NAMES OgreVulkanRenderSystem.h
-        HINTS ${OGRE_INCLUDE_DIRS}
-        PATHS /usr/local/ogre/include/OGRE /usr/include/OGRE
-        PATH_SUFFIXES RenderSystems/Vulkan OGRE/RenderSystems/Vulkan)
-    if(VULKAN_FOUND AND OGRE_VULKAN_PLUGIN_INCLUDE_DIR)
+        HINTS ${OGREQML_DEPS_OGRE_INCLUDE_DIRS}
+        PATH_SUFFIXES RenderSystems/Vulkan OGRE/RenderSystems/Vulkan
+        NO_DEFAULT_PATH)
+    if(VULKAN_INCLUDE_DIRS AND OGRE_VULKAN_PLUGIN_INCLUDE_DIR)
         set(OGREQML_VULKAN_DIRECT_ENABLED ON)
     else()
-        message(STATUS "ogreqml: Ogre's Vulkan plugin headers or the Vulkan loader were not "
+        message(STATUS "ogreqml: Ogre's Vulkan plugin headers or the Vulkan headers were not "
                        "found - building without the direct (zero-copy) overlay path")
     endif()
 endif()
@@ -104,28 +126,33 @@ add_library(ogreqml ${OGREQML_LINKAGE}
     ogreqml/src/RendererSelection.h
     ogreqml/src/VulkanBackend.h
     ogreqml/src/VulkanBackend.cpp
-    ogreqml/src/XcbSyncAck.h
-    ogreqml/src/XcbSyncAck.cpp
 )
+
+# X11/Xext/xcb: XcbSyncAck answers the WM's _NET_WM_SYNC_REQUEST (PLAN.md §14).
+# Only X11 platforms compile it; on other platforms the host's
+# installXcbSyncAck() is a no-op (OGREQML_HAS_X11, issue #68).
+if(UNIX AND NOT APPLE)
+    target_sources(ogreqml PRIVATE
+        ogreqml/src/XcbSyncAck.h
+        ogreqml/src/XcbSyncAck.cpp
+    )
+    target_compile_definitions(ogreqml PRIVATE OGREQML_HAS_X11=1)
+endif()
 
 target_include_directories(ogreqml
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/include>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ogreqml/src
 )
 
-# The Qt targets are exportable (Qt exports them); the pkg-config ones only exist
-# inside this build tree, so they are wrapped in BUILD_INTERFACE and re-attached by
-# OgreQmlConfig.cmake for anyone using the installed package.
+# The Qt targets are exportable (Qt exports them); the Ogre/SDL2/X11 targets
+# only exist inside this build tree (CMake package imports or pkg-config), so
+# they are wrapped in BUILD_INTERFACE and re-attached by OgreQmlConfig.cmake for
+# anyone using the installed package (which resolves them the same way).
+foreach(_ogreqml_dep_target IN LISTS
+        OGREQML_DEPS_OGRE_TARGETS OGREQML_DEPS_SDL2_TARGETS OGREQML_DEPS_X11_TARGETS)
+    target_link_libraries(ogreqml PUBLIC $<BUILD_INTERFACE:${_ogreqml_dep_target}>)
+endforeach()
 target_link_libraries(ogreqml PUBLIC
-    $<BUILD_INTERFACE:PkgConfig::OGRE>
-    $<BUILD_INTERFACE:PkgConfig::OGRE_BITES>
-    $<BUILD_INTERFACE:PkgConfig::OGRE_BITESQT>
-    # Bites' ApplicationContextBase.h includes OgreRTShaderSystem.h, so anyone
-    # using the Bites host needs it too.
-    $<BUILD_INTERFACE:PkgConfig::OGRE_RTSS>
-    $<BUILD_INTERFACE:PkgConfig::OGRE_OVERLAY>
-    $<BUILD_INTERFACE:PkgConfig::SDL2>
-    $<BUILD_INTERFACE:PkgConfig::X11>
     Qt6::Gui
     Qt6::Core
     Qt6::Quick
@@ -170,7 +197,10 @@ endif()
 # Headless unit tests (issue #3): GPU-independent logic only, run by ctest in
 # every CI build leg; the CI sonar leg configures with OGREQML_COVERAGE=ON and
 # turns the ctest run into Sonar's coverage XML via gcovr.
-# ---------------------------------------------------------------------------
+# The demo is the Linux prototype consumer; turning it off builds just the
+# component (the mingw compile-only job, issue #68, which cannot configure the
+# Linux demo/X11 surface or run cross-built Qt deployment tools).
+option(OGREQML_BUILD_DEMO "Build the prototype demo application" ON)
 option(OGREQML_BUILD_TESTS "Build the headless CTest unit tests" ON)
 option(OGREQML_COVERAGE "Instrument the component and tests with gcov (CI coverage leg)" OFF)
 
@@ -231,12 +261,14 @@ write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfigVersio
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/OgreQmlConfigVersion.cmake
+    cmake/OgreQmlDependencies.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/OgreQml
 )
 
 # ---------------------------------------------------------------------------
 # The prototype application: scene + QML UI, built on ogreqml.
 # ---------------------------------------------------------------------------
+if(OGREQML_BUILD_DEMO)
 qt_add_executable(${PROJECT_NAME}
     demo/main.cpp
     demo/OgreApp.h
@@ -268,7 +300,7 @@ qt_add_executable(${PROJECT_NAME}
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
     ogreqml
-    PkgConfig::OGRE_RTSS
+    ${OGREQML_DEPS_OGRE_TARGETS}
     Qt6::QuickControls2
 )
 
@@ -287,6 +319,7 @@ qt_add_resources(${PROJECT_NAME} "qml_overlay"
     BASE demo
     FILES demo/overlay.qml
 )
+endif() # OGREQML_BUILD_DEMO
 
 # ---------------------------------------------------------------------------
 # Headless smoke run (issue #4): the one thing the Qt-only suites in tests/ cannot
@@ -304,7 +337,7 @@ qt_add_resources(${PROJECT_NAME} "qml_overlay"
 # ./run.sh. CI installs xvfb in a dedicated smoke job (which also captures a
 # screenshot artifact); the dev machine's ctest run does not include this case.
 # ---------------------------------------------------------------------------
-if(OGREQML_BUILD_TESTS)
+if(OGREQML_BUILD_TESTS AND OGREQML_BUILD_DEMO)
     find_program(OGREQML_XVFB_RUN xvfb-run)
     if(OGREQML_XVFB_RUN)
         add_test(NAME smoke_overlay_gl
