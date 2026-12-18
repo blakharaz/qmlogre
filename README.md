@@ -65,6 +65,8 @@ Demo options (also available as `OGREQML_*` env vars; the flag wins):
 | `tests/` | headless Qt Test suites for the GPU-independent logic (run by `ctest`) |
 | `examples/consumer/` | a minimal external app that consumes the installed package |
 | `scripts/verify-installed-package.sh` | build → install → build consumer → smoke run, end to end |
+| `scripts/verify-dependency-paths.sh` | CMake-package-first resolution, pkg-config fallback, non-X11 and imported-target probes |
+| `scripts/verify-mingw-compile.sh` | compile-only Windows cross build through mingw-w64 (not port evidence) |
 | `docs/` | [architecture](docs/ARCHITECTURE.md) and [contributing](docs/CONTRIBUTING.md) guides |
 | `PLAN.md` | the working plan and the measured-facts log — the engineering memory of this repo |
 | `CI_PLAN.md` | the CI design (toolchain images, matrix, Sonar) |
@@ -77,8 +79,15 @@ cmake --install build --prefix /your/prefix     # library, headers, OgreQmlConfi
 ```
 
 The consumer finds it through `CMAKE_PREFIX_PATH` — include the install prefix
-**and** the Qt prefix (the package config re-finds Qt6; the Ogre pkg-config
-modules are located through the path recorded at build time, see the caveat in
+**and** the Qt prefix (the package config re-finds Qt6). Dependencies resolve
+through CMake config packages first — `find_package(OGRE 14.5 …)`,
+`find_package(SDL2)`, `find_package(X11)` — and fall back to pkg-config per
+dependency when a package config is unavailable. The Ogre CMake package
+directory used at build time is tried before the consumer's search path while
+it still exists (unless the consumer already imported Ogre targets); when the
+pkg-config fallback is used, the recorded Ogre pkg-config directory supplies
+`OGRE.pc`, so a consumer needs no
+`PKG_CONFIG_PATH` setup as long as that path stays valid (see the caveat in
 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md#ogre)):
 
 ```sh
@@ -94,16 +103,24 @@ The minimal consumer lives in `examples/consumer/`, and
 `scripts/verify-installed-package.sh` proves the whole chain (export
 `CMAKE_PREFIX_PATH` for it when Qt lives outside CMake's system search paths —
 the fresh consumer build needs it for the package config's `find_dependency(Qt6)`).
+`scripts/verify-dependency-paths.sh` proves both dependency-resolution paths
+against that install (CMake packages with pkg-config discovery disabled, the
+pkg-config fallback, non-X11 probes, a config-package variable-clobber probe,
+and synthetic Ogre packages covering nested library dirs and the recorded-package
+preference).
 The short form of the API (derive from `QmlOverlayApplication`, implement
 `createScene()`, `attachSceneManager()`, `setQmlSource()`) plus the full support
 matrix is in [ogreqml/README.md](ogreqml/README.md).
 
 **Packaging status:** the CMake package above is the only supported packaging
-path today. There is **no Conan (or vcpkg) support**: the package config resolves
-its dependencies via pkg-config, and no Ogre 14.5 + Bites recipe exists for
-either manager. The path there (dual `find_package`/pkg-config resolution, own
-Ogre recipe, then an `ogreqml` recipe) is outlined in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#packaging) — see issue #58.
+path today. There is **no Conan (or vcpkg) support**: no Ogre 14.5 + Bites
+recipe exists for either manager. The dependency-model blocker is gone — the
+package config resolves through CMake config packages first, falls back to
+pkg-config per dependency, and OS-gates X11 — so the remaining path (own Ogre
+recipe, then an `ogreqml` recipe) is outlined in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#packaging) — see issues #68 and
+#69. A compile-only cross build (mingw-w64) is validation for `#ifdef` rot
+only, never port evidence (PLAN.md §15).
 
 ## Platform & renderer support
 
@@ -122,8 +139,11 @@ Details, caveats and the measured numbers behind every row:
 Every PR runs a fast lane (workflow lint, clang-format, qmllint) and, for source
 changes, a 4-leg build matrix (gcc/clang × Release/Debug × static/shared) on a
 pinned Qt + Ogre toolchain, headless `ctest` in each leg, and a SonarQube Cloud
-analysis with gcov coverage as a merge gate. A single required check, `ci-gate`,
-aggregates them. Design and rationale: [CI_PLAN.md](CI_PLAN.md).
+analysis with gcov coverage as a merge gate. PRs touching the component
+(`ogreqml/**`, `CMakeLists.txt`, `cmake/**`) also run a compile-only Windows
+cross build with mingw-w64 + Qt6 to catch `#ifdef` rot and wrong API use (never
+port evidence). A single required check, `ci-gate`, aggregates them. Design and
+rationale: [CI_PLAN.md](CI_PLAN.md).
 
 ## Roadmap
 

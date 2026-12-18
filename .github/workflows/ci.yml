@@ -46,6 +46,10 @@ env:
   # Qt's own lib dir, which Qt's binaries find via RUNPATH ($ORIGIN/../lib).
   ICU73_DEB_URL: https://snapshot.debian.org/archive/debian/20230617T000000Z/pool/main/i/icu/libicu73_73.2-1_amd64.deb
   ICU73_DEB_SHA256: 2ae3e9cb9ff6999c856177c1c49473c4b0d45a41672aca62ed07bf52a2fb0c1d
+  # SDL2 MinGW development package for the mingw compile-only job (issue #68);
+  # GitHub release asset pinned by content hash like the ICU runtime above.
+  SDL2_MINGW_VERSION: "2.32.10"
+  SDL2_MINGW_SHA256: 83a5d74012311edc3c0d40ea6faecbe57ad692aa033fa5dc273cc937e3938ff2
 
 jobs:
   # Fast lane: runs on every PR in ~1 min. actionlint catches broken workflow
@@ -119,6 +123,7 @@ jobs:
       pull-requests: read
     outputs:
       build: ${{ steps.filter.outputs.build }}
+      ogreqml: ${{ steps.filter.outputs.ogreqml }}
     steps:
       # On push events paths-filter resolves refs via git (PRs use the API);
       # a full checkout gives it the base/head history it needs.
@@ -145,6 +150,15 @@ jobs:
               - '*.cpp'
               - '*.h'
               - '*.qml'
+            # Everything that can change the component's Windows compile surface
+            # or the cross-compile resolver/wiring: the mingw compile-only job
+            # (issue #68) is required when this output is true.
+            ogreqml:
+              - 'ogreqml/**'
+              - '!ogreqml/**/*.md'
+              - 'CMakeLists.txt'
+              - 'cmake/**'
+              - 'scripts/verify-mingw-compile.sh'
 
   # Build Qt + Ogre once, so the four matrix legs only compile this repo.
   deps:
@@ -406,6 +420,120 @@ jobs:
           find build -name 'VulkanDirectBackend.cpp.o' | grep -q . \
             || { echo "OGREQML_VULKAN_DIRECT was not enabled - toolchain is incomplete"; \
                  grep -i vulkan build/CMakeFiles/CMakeConfigureLog.yaml || true; exit 1; }
+
+  # Compile-only Windows cross build (issue #68): mingw-w64 + Qt 6 MinGW
+  # headers + SDL2 MinGW + Ogre headers, compiling every component translation
+  # unit against the Windows side of the #ifdefs. It validates #ifdef rot and
+  # wrong API use only - never port evidence (README rule) - never links or
+  # runs a Windows binary, and turns the Linux demo/tests off (they cannot be
+  # configured for the Windows target or run cross-built Qt host tools).
+  # Required on PRs touching the component (changes.ogreqml).
+  mingw:
+    runs-on: ubuntu-26.04
+    needs: [validate, changes]
+    if: >-
+      needs.validate.outputs.has_sources == 'true' &&
+      needs.changes.outputs.ogreqml == 'true'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install cross toolchain and headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-mingw-w64-x86-64 7zip cmake ninja-build python3 \
+            libvulkan-dev ca-certificates curl
+
+      # The Qt SDK repository changed layout for MinGW: resolve the base
+      # package/version/archive names from Updates.xml instead of hard-coding
+      # the build timestamp in archive URLs. Only qtbase + qtdeclarative are
+      # needed (configure + component compilation); hash sidecars are verified.
+      - name: Download Qt MinGW headers
+        run: |
+          set -euo pipefail
+          compact=$(printf '%s' "$QT_VERSION" | tr -d .)
+          repo="https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_${compact}/qt6_${compact}_mingw"
+          root="$RUNNER_TEMP/qt-mingw"
+          mkdir -p "$root/archives"
+          curl --proto '=https' --tlsv1.2 -fsSL "$repo/Updates.xml" -o "$root/Updates.xml"
+          python3 - "$root/Updates.xml" "$repo" > "$root/urls.txt" <<'PY'
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+
+          xml_path, repo = sys.argv[1], sys.argv[2]
+          root = ET.parse(xml_path).getroot()
+          for pkg in root.findall("PackageUpdate"):
+              name = pkg.findtext("Name", "")
+              if not re.fullmatch(r"qt\.qt6\.\d+\.win64_mingw", name):
+                  continue
+              version = pkg.findtext("Version", "")
+              archives = [a.strip() for a in (pkg.findtext("DownloadableArchives", "") or "").split(",")]
+              wanted = [a for a in archives if a.startswith(("qtbase-", "qtdeclarative-"))]
+              if len(wanted) != 2:
+                  sys.exit(f"expected qtbase + qtdeclarative archives, got {wanted}")
+              for archive in wanted:
+                  print(f"{repo}/{name}/{version}{archive}")
+              break
+          else:
+              sys.exit("no qt.qt6.<ver>.win64_mingw package in Updates.xml")
+          PY
+          while IFS= read -r url; do
+            file="$root/archives/$(basename "$url")"
+            curl --proto '=https' --tlsv1.2 -fsSL "$url" -o "$file"
+            expected=$(curl --proto '=https' --tlsv1.2 -fsSL "$url.sha256" | awk '{print $1}')
+            echo "$expected  $file" | sha256sum -c -
+          done < "$root/urls.txt"
+          for archive in "$root/archives/"*.7z; do
+            7z x -y -o"$root/$QT_VERSION/mingw_64" "$archive" > /dev/null
+          done
+          test -f "$root/$QT_VERSION/mingw_64/lib/cmake/Qt6/Qt6Config.cmake"
+
+      - name: Download SDL2 MinGW package
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/sdl2"
+          mkdir -p "$root"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_MINGW_VERSION}/SDL2-devel-${SDL2_MINGW_VERSION}-mingw.tar.gz" \
+            -o "$root/sdl2.tar.gz"
+          echo "${SDL2_MINGW_SHA256}  $root/sdl2.tar.gz" | sha256sum -c -
+          tar -xzf "$root/sdl2.tar.gz" -C "$root"
+          test -f "$root/SDL2-${SDL2_MINGW_VERSION}/cmake/sdl2-config.cmake"
+
+      # Ogre's release package is a Linux install; only its headers and CMake
+      # target definitions are consumed by the cross compile (the verification
+      # script stages the tree and supplies dummy import libraries).
+      - name: Download Ogre headers
+        run: |
+          set -euo pipefail
+          tag="toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}"
+          root="$RUNNER_TEMP/ogre"
+          mkdir -p "$root"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/${{ github.repository }}/releases/download/$tag/ogre-${OGRE_VERSION}.tar.gz" \
+            -o "$root/ogre-${OGRE_VERSION}.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/${{ github.repository }}/releases/download/$tag/SHA256SUMS" \
+            -o "$root/SHA256SUMS"
+          (cd "$root" && grep "  ogre-${OGRE_VERSION}.tar.gz\$" SHA256SUMS | sha256sum -c -)
+          tar -xzf "$root/ogre-${OGRE_VERSION}.tar.gz" -C "$root"
+          test -f "$root/ogre/include/OGRE/RenderSystems/Vulkan/OgreVulkanRenderSystem.h"
+
+      # Cross compilation must not search host headers; stage only Vulkan's
+      # headers (libvulkan-dev also ships vk_video/, included by vulkan_core.h).
+      - name: Stage Vulkan headers
+        run: |
+          mkdir -p "$RUNNER_TEMP/vulkan/include"
+          cp -a /usr/include/vulkan /usr/include/vk_video "$RUNNER_TEMP/vulkan/include/"
+
+      - name: Cross-compile ogreqml (compile-only)
+        run: |
+          scripts/verify-mingw-compile.sh \
+            "$RUNNER_TEMP/qt-mingw/$QT_VERSION/mingw_64" \
+            "$RUNNER_TEMP/ogre/ogre" \
+            "$RUNNER_TEMP/sdl2/SDL2-${SDL2_MINGW_VERSION}" \
+            "$RUNNER_TEMP/vulkan/include"
 
   # Headless smoke run (issue #4): the real binary on a virtual X server with Mesa
   # software GL (llvmpipe), so the thing no unit test can reach - the QML overlay pump
@@ -835,7 +963,7 @@ jobs:
   # is fragile. This gate aggregates every job's result under a fixed name.
   ci-gate:
     runs-on: ubuntu-26.04
-    needs: [validate, style, changes, deps, build, smoke, sonar]
+    needs: [validate, style, changes, deps, build, mingw, smoke, sonar]
     if: always()
     env:
       VALIDATE: ${{ needs.validate.result }}
@@ -843,13 +971,15 @@ jobs:
       CHANGES: ${{ needs.changes.result }}
       DEPS: ${{ needs.deps.result }}
       BUILD: ${{ needs.build.result }}
+      MINGW: ${{ needs.mingw.result }}
+      CHANGES_OGREQML: ${{ needs.changes.outputs.ogreqml }}
       SMOKE: ${{ needs.smoke.result }}
       SONAR: ${{ needs.sonar.result }}
     steps:
       - name: Verify all required jobs passed or were skipped
         run: |
           failed=0
-          for job in VALIDATE STYLE CHANGES DEPS BUILD SMOKE SONAR; do
+          for job in VALIDATE STYLE CHANGES DEPS BUILD MINGW SMOKE SONAR; do
             result="${!job}"
             echo "$job=$result"
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
@@ -857,4 +987,9 @@ jobs:
               failed=1
             fi
           done
+          if [ "$MINGW" = "skipped" ] && [ "$CHANGES_OGREQML" = "true" ]; then
+            echo "::error::MINGW was skipped although the component changed"
+            failed=1
+          fi
+          echo "CHANGES_OGREQML=$CHANGES_OGREQML"
           exit "$failed"

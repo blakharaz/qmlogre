@@ -211,29 +211,41 @@ PLAN.md §15):
   is an optimization on the same seam, never the prerequisite.
 - Port evidence rules: a Wine-only run, a compile-only build, or a backend
   written blind without the target OS does not count. Linux *can* still provide
-  compile-only validation for Windows (mingw-w64 + Qt6) against `#ifdef` rot.
+  compile-only validation for Windows (mingw-w64 + Qt6) against `#ifdef` rot;
+  CI's `mingw` job runs `scripts/verify-mingw-compile.sh` for component changes,
+  and that check is never port evidence.
 
 ## Packaging
 
 Today: the tree installs the component as a CMake package
 (`find_package(OgreQml)` → `OgreQml::ogreqml`), static by default,
 `-DOGREQML_SHARED=ON` for the shared form (same headers, SONAME/SOVERSION set).
-`OgreQmlConfig.cmake` re-finds Qt, and resolves every other dependency via
-pkg-config — OGRE, Bites, BitesQt, RTSS, Overlay, sdl2, x11/xext/xcb — with the
-Ogre install's pkgconfig dir baked in at build time. The SOVERSION bump policy
-and its limits are documented in [ogreqml/README.md](../ogreqml/README.md).
+`OgreQmlConfig.cmake` re-finds Qt and resolves the rest through
+`OgreQmlDependencies.cmake` (also used by the build tree): CMake config
+packages first — `find_package(OGRE 14.5 COMPONENTS Bites RTShaderSystem
+Overlay)` with its unnamespaced imported targets `OgreMain`, `OgreBites`,
+`OgreBitesQt`, `OgreRTShaderSystem`, `OgreOverlay`, `find_package(SDL2)`, and
+`find_package(X11)` (`X11::X11`, `X11::Xext`, `X11::xcb`) only on X11
+platforms — with a per-dependency pkg-config fallback, the Ogre CMake package
+directory used at build time baked in and tried before the consumer's search
+path while it still exists (unless the consumer already imported Ogre targets),
+and the Ogre include root read from `OgreMain`'s imported interface includes
+(not derived from the library path) (issue #68).
+`XcbSyncAck.cpp` is
+compiled only when X11 resolved (`OGREQML_HAS_X11`); elsewhere
+`installXcbSyncAck()` is a no-op. The SOVERSION bump policy and its limits are
+documented in [ogreqml/README.md](../ogreqml/README.md).
 
-Not supported today: **Conan and vcpkg**. The blockers are the dependency model
-(pkg-config `pkg_check_modules` calls a package manager's generators don't feed,
-plus an X11 dependency that needs an OS-gated conditional) and the absence of
-any Ogre 14.5 + Bites recipe (Conan Center's only `ogre` recipe is 1.10.2;
-vcpkg's Ogre has no pkg-config). The planned path, shared with the Windows
-port's needs (PLAN.md §15):
+Not supported today: **Conan and vcpkg**. The remaining blocker is the absence
+of any Ogre 14.5 + Bites recipe (Conan Center's only `ogre` recipe is 1.10.2;
+whether vcpkg's `ogre` port exports the `Bites`/`BitesQt` targets is the open
+check in #69). The dependency-model blocker is gone: CMake package resolution
+with pkg-config fallback and an OS-gated X11 dependency landed with #68. The
+planned path, shared with the Windows port's needs (PLAN.md §15):
 
 1. a Conan (or vcpkg) recipe for Ogre 14.5 with the components this repo uses;
-2. a dual dependency path in `OgreQmlConfig.cmake` — imported targets from
-   `find_package(Ogre)` when present, pkg-config otherwise, X11 deps OS-gated;
-3. an `ogreqml` recipe wrapping the existing CMake package.
+2. an `ogreqml` recipe wrapping the existing CMake package;
+3. consumer-project CI smokes per manager (#69).
 
 Until then, a package-manager user can only consume the library via a manually
 installed prefix and `CMAKE_PREFIX_PATH` — with all dependencies installed
