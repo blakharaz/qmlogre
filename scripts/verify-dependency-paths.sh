@@ -451,6 +451,14 @@ if ! grep -q "were not found - building without the direct" "$work/vuln-confine.
     grep -i "$ogreqml_tag" "$work/vuln-confine.log" >&2 || true
     exit 1
 fi
+# The combined "not found" message is also emitted when only the Vulkan
+# headers are missing; assert the plugin-header lookup itself failed.
+if ! grep -q "^OGRE_VULKAN_PLUGIN_INCLUDE_DIR:PATH=OGRE_VULKAN_PLUGIN_INCLUDE_DIR-NOTFOUND$" \
+    "$work/build-vuln-confine/CMakeCache.txt"; then
+    echo "plugin-header lookup did not report NOTFOUND:" >&2
+    grep "OGRE_VULKAN_PLUGIN_INCLUDE_DIR" "$work/build-vuln-confine/CMakeCache.txt" >&2 || true
+    exit 1
+fi
 echo "imported-target include root, recorded Ogre package, pre-imported targets and" \
      "Vulkan plugin-header confinement passed"
 

@@ -1996,6 +1996,18 @@ Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installe
     probe logs `were not found - building without the direct (zero-copy)
     overlay path`, and the local + mingw lanes still enable
     `OGREQML_HAS_VULKAN_DIRECT` against their real Ogre.
+  - Sixth round on `5d1b00c` (one inline, Minor):
+    `Assert that the plugin-header lookup itself failed` — the mode 6 probe
+    only matched the combined "not found" message, which is also emitted when
+    just the Vulkan headers are missing; a reverted search could stay green.
+    Reproduced the ambiguous case (search unconfined, PkgConfig+Vulkan
+    discovery disabled): message present (old probe green) while the cache
+    named the foreign dir. The probe now also asserts
+    `OGRE_VULKAN_PLUGIN_INCLUDE_DIR:PATH=...-NOTFOUND` in the probe build's
+    `CMakeCache.txt`; with the fix restored the message prints and the cache
+    entry is NOTFOUND (one gotcha hit while measuring: reusing the red run's
+    build dir replays the cached find result — the green measurement used a
+    clean build dir). Deps modes 1–6 green.
 - Re-verified after the resolver rename and Vulkan gate change, rebased onto
   `origin/main` (`d963ac7`, with #89): local
   `scripts/verify-dependency-paths.sh` modes 1–5 passed; fresh Release/Ninja and
