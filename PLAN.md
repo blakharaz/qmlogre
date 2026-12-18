@@ -1236,15 +1236,15 @@ brought up with readback first (it only needs the platform's Qt render-target AP
 `blitFromMemory`), and a zero-copy backend is an optimization on the same seam — never the
 prerequisite for the platform working at all.
 
-Packaging side, for when it starts: vcpkg Ogre has no pkg-config, so `OgreQmlConfig.cmake`'s
-`pkg_check_modules` path needs a `find_package(Ogre)`/imported-target alternative, and the
-`run.sh` GL-integration exports (`QT_QPA_PLATFORM`, `EGL_PLATFORM`, `QT_XCB_GL_INTEGRATION`) are
-X11-only and must not be carried over.
+Packaging side: vcpkg Ogre has no pkg-config, so `OgreQmlConfig.cmake`'s
+`pkg_check_modules` path needed a `find_package(Ogre)`/imported-target alternative — landed
+with #68 (§17). The `run.sh` GL-integration exports (`QT_QPA_PLATFORM`, `EGL_PLATFORM`,
+`QT_XCB_GL_INTEGRATION`) are X11-only and must not be carried over.
 
 Not accepted as port evidence: a Wine-only run, a compile-only build, or a blind backend written
 without the target OS.
 
-### 16. Input ownership: routing the mouse and keyboard (landed; motion model reworked after the user's visual pass — needs a second look)
+### 16. Input ownership: routing the mouse and keyboard (landed; review rounds and the user pass in §16b–§16e)
 
 Goal: decide **per input device** whether the QML overlay consumes it or the scene does. The
 asks: mouse control for the Ogre scene while the overlay stays visible (drags/clicks land in
@@ -1760,7 +1760,7 @@ the boolean is per device.
   was measured separately with the button value Bites' Qt bridge actually delivers (4): consumed
   = 1, yaw/pitch back to 0.00°, head rotation 0.
 
-### 17. Distribution via C++ package managers (planning note; not started)
+### 17. Distribution via C++ package managers (dependency-resolution stage landed with #68; FetchContent/vcpkg/Conan open)
 
 Goal: a consumer gets `ogreqml` from the standard C++ ecosystems — **vcpkg** and **Conan**
 package recipes, plus **FetchContent** — instead of a hand-built install prefix. §13's
@@ -1773,13 +1773,18 @@ Facts (checked against both registries):
   whether its install rules export the `Bites`/`BitesQt` CMake targets this component links.
 - Conan Center carries `ogre` only at **1.10.2** — unusable for 14.5 + Bites. A Conan path needs
   a self-maintained (or contributed) 14.5.x recipe first; Qt6 is fine in both registries.
-- `OgreQmlConfig.cmake.in` (§13) resolves every dependency with `pkg_check_modules`
+- *(Pre-#68 state, superseded by the checked item below — kept as the record of what the
+  refactor had to change.)* `OgreQmlConfig.cmake.in` (§13) resolved every dependency with
+  `pkg_check_modules`
   (OGRE>=14.5, OGRE-Bites, OGRE-BitesQt, OGRE-RTShaderSystem, OGRE-Overlay, sdl2, x11 xext xcb)
   plus a configure-time-baked `PKG_CONFIG_PATH` — neither package manager's CMake integration
-  works through that. This is the same seam §15 already named for Windows ("`find_package(Ogre)`/
+  worked through that. This is the same seam §15 already named for Windows ("`find_package(Ogre)`/
   imported-target alternative"); one refactor serves Conan, vcpkg and the vcpkg-Windows track.
-- The X11 dependency (`XcbSyncAck`, §14 — x11/xext/xcb) has to become an OS-gated condition in
-  the dependency list, not an unconditional requirement.
+  Current resolver: CMake config packages first (`find_package(OGRE …)`, `SDL2`), X11 via
+  `FindX11`, with the pkg-config path demoted to a per-dependency fallback.
+- *(Pre-#68 state, now done.)* The X11 dependency (`XcbSyncAck`, §14 — x11/xext/xcb) had to
+  become an OS-gated condition in the dependency list rather than an unconditional requirement;
+  it is gated to `UNIX AND NOT APPLE` in `cmake/OgreQmlDependencies.cmake`.
 
 Realistic order (each stage independently useful, strictly in this dependency order):
 

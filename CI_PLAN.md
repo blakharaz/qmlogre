@@ -1,19 +1,16 @@
 # CI_PLAN.md — GitHub pipeline for building and testing PRs
 
-Status: plan + phase 1. D1 is resolved: the repo is public, so SonarQube Cloud
-is the Sonar path (§5). Phase 1 (§8) adds `.github/workflows/ci.yml`: a fast
-`validate` lane (actionlint + source inspection), a source-path gate, and a
-`deps` job (Qt + Ogre built once, cached as installed trees: §1 option B as the
-stopgap until the option A image exists) plus a 4-leg build matrix, pinned to
-the dev machine's Ogre v14.5.2 and Qt 6.12.1. A bootstrap `main.cpp` /
-`CMakeLists.txt` gives the matrix a real (tiny) target: the heavy toolchain only
-activates once CMakeLists declares Qt/Ogre, so this infrastructure lands fast
-and later source PRs get full coverage automatically. The SonarQube Cloud scan
-is a dedicated always-on `sonar` job via `sonar-project.properties` and
+Status: implemented. D1 is resolved: the repo is public, so SonarQube Cloud
+is the Sonar path (§5). `.github/workflows/ci.yml` runs the fast lane
+(`validate` + `style` + `changes`), a 4-leg build matrix, the always-on `sonar`
+job, the headless `smoke` run and the `mingw` compile-only job, all aggregated
+by `ci-gate` (§8). The Ogre/Qt toolchain is built once and published as
+versioned release tarballs (§2.3), pinned to the dev machine's Ogre v14.5.2 and
+Qt 6.12.1. The SonarQube Cloud scan uses `sonar-project.properties` and
 `sonarqube-scan-action` (§5); it fails closed until `SONAR_TOKEN` is set.
 Scope: everything GitHub runs per PR and per push to `main` for `blakharaz/qmlogre`,
 including SonarQube static analysis. Release packaging is out of scope (a later
-phase can add it).
+phase can add it). The remaining open item is the nightly job set (#8, §4).
 
 The plan is written against what the project actually needs:
 
@@ -26,8 +23,8 @@ The plan is written against what the project actually needs:
 | A running X11/EGL session to *run* the app | `run.sh` (xcb + EGL_PLATFORM=x11) | headless smoke tests need Xvfb + Mesa software GL (llvmpipe) |
 | C/C++ analysis with SonarQube | this plan | edition choice is the one real decision — see §5 |
 
-There are **zero tests** today (`enable_testing()` is absent from `CMakeLists.txt`),
-so the pipeline has to grow the test harness as part of its own rollout (§4).
+The test harness now exists: `enable_testing()` plus 23 headless Qt Test suites
+under `tests/`, run by every matrix leg and by the sonar coverage leg (§4).
 
 ---
 
@@ -39,18 +36,22 @@ free tier. Three options:
 
 | Option | How | Verdict |
 |---|---|---|
-| **A. Prebuilt dependency image (recommended)** | A `toolchain.yml` workflow builds a Docker image (Ubuntu 26.04 + Qt 6.12.1 via aqtinstall + Ogre 14.5 built into `/usr/local/ogre`) and pushes it to GHCR. CI jobs run `runs-on: ubuntu-26.04` with `container: ghcr.io/blakharaz/qmlogre-ci:…`. | Rebuilds only when `ci/toolchain/` changes. Per-PR cost drops to just our own compile. Matches the `/usr/local/ogre` path the CMakeLists already hardcodes. One extra workflow to maintain. |
-| B. Per-job source build + cache | Every job runs the same Ogre build, keyed into `actions/cache` (+ ccache). | Self-contained, no registry, but a cache miss is a full Ogre build, and cache keys churn whenever the runner image updates. Only as a fallback if GHCR is unwanted. |
+| **A. Prebuilt dependency image** | A `toolchain.yml` workflow builds a Docker image (Ubuntu 26.04 + Qt 6.12.1 via aqtinstall + Ogre 14.5 built into `/usr/local/ogre`) and pushes it to GHCR. CI jobs run `runs-on: ubuntu-26.04` with `container: ghcr.io/blakharaz/qmlogre-ci:…`. | Rebuilds only when the toolchain inputs change. Per-PR cost drops to just our own compile. Matches the `/usr/local/ogre` path the CMakeLists already hardcodes. **Not adopted** — the implemented variant is versioned release tarballs (§2.3); the image remains the longer-term option. |
+| B. Versioned release tarballs + cache (**implemented**) | `toolchain.yml` builds Qt + Ogre once and publishes tarballs under a release tag derived from the versions + `TOOLCHAIN_REVISION` (a re-run with the same tag replaces the assets via `--clobber`); CI jobs restore them via `actions/cache` and fall back to the release assets. | Self-contained, no container registry; a cache miss re-downloads the tarballs. `deps` keeps a source-build fallback. |
 | C. Distro packaging (Fedora/PPA) | Hope that distro repos carry Qt 6.8 *and* Ogre 14.5 with BitesQt. | Rejected: Ogre in distro repos is still 1.12-era; a Qt PPA is not a reproducible CI foundation. |
 
-**Decision: A.** The image is versioned by a tag derived from the toolchain inputs,
-e.g. `ogre-14.5.3-qt-6.8.3-<sha of ci/toolchain/>`, so a PR can never be built
-against a silently different Ogre than the one it was developed with. Locally,
-`docker pull` + the same image gives developers CI parity (the current setup already
-installs Ogre to `/usr/local/ogre`, so the container mirrors the dev machine).
+**Implemented: versioned toolchain artifacts (§2.3).** `toolchain.yml` builds the
+Qt + Ogre trees once and publishes them as tarballs on a versioned release tag
+derived from the pinned versions plus `TOOLCHAIN_REVISION`, so a PR is built
+against the intended Ogre version. The release is not write-once: re-running the
+workflow for the same tag replaces its assets (`gh release upload --clobber`),
+so the tag identifies a recipe, not an immutable artifact — a bump still means a
+new tag. Every job consumes the same assets (with a source-build fallback where
+noted). The GHCR image (option A) was not adopted; it remains the longer-term
+option if the tarball restore ever becomes the bottleneck.
 
-Sketch of `ci/toolchain/Dockerfile` (exact Ogre flags to be pinned when implemented —
-verify with `ccmake` once):
+Sketch of the option-A `ci/toolchain/Dockerfile` (not implemented — kept as the
+reference for the Ogre build flags the tarball recipe uses):
 
 ```dockerfile
 FROM ubuntu:24.04
@@ -91,21 +92,23 @@ COPY selfcheck/ /selfcheck/
 RUN cmake -S /selfcheck -B /selfcheck-build && cmake --build /selfcheck-build --parallel
 ```
 
-The self-check project is a 5-line CMake that runs the repo's own `find_package`/
-`pkg_check_modules` prologue — a toolchain bump that breaks configuration fails in
-`toolchain.yml`, not in fifty PRs.
+The option-A sketch adds a self-check project — a 5-line CMake that runs the repo's
+own `find_package`/`pkg_check_modules` prologue — so a toolchain bump that breaks
+configuration fails in the toolchain build, not in fifty PRs. The implemented
+tarball lane verifies the expected install layout with `test -f` checks before
+publishing.
 
-`toolchain.yml` triggers: `workflow_dispatch` + `paths: ci/toolchain/**` + a monthly
-`schedule` (security updates for the base image); builds with
-`docker/build-push-action`, tag = dependency versions + content hash, plus `:latest`
-alias kept off the PR jobs (PRs pin the tag).
+`toolchain.yml` triggers: `workflow_dispatch` (version/revision overrides) + a
+monthly `schedule` (security updates for the build inputs); it builds Qt + Ogre,
+verifies the expected install layout and publishes `qt-…tar.gz` / `ogre-…tar.gz` +
+`SHA256SUMS` as assets of the versioned release tag
 
 ## 2. Workflow inventory
 
 ```
 .github/workflows/
   ci.yml          # every PR + push to main: fast lane, build matrix, Sonar scan
-  toolchain.yml   # on demand / paths / monthly: build+push the dependency image
+  toolchain.yml   # on demand / monthly: build+publish the Qt/Ogre tarballs
 ```
 
 The Sonar scan is a **dedicated job in `ci.yml`** (no second workflow): it runs on
@@ -124,7 +127,9 @@ on:
   push: { branches: [main] }
 
 env:
-  TOOLCHAIN_IMAGE: ghcr.io/blakharaz/qmlogre-ci:ogre-14.5.3-qt-6.8.3-REPLACE
+  TOOLCHAIN_REVISION: ${{ vars.TOOLCHAIN_REVISION || 'v3' }}
+  QT_VERSION: ${{ vars.QT_VERSION || '6.12.1' }}
+  OGRE_VERSION: ${{ vars.OGRE_VERSION || 'v14.5.2' }}
 
 jobs:
   style:                     # fast, always runs, part of ci-gate
@@ -134,7 +139,7 @@ jobs:
       - apt install clang-format + qt6-declarative-dev-tools,
         qt6-qmllint-plugins, qml6-module-qtquick[-controls]
       - clang-format --dry-run --Werror on tracked C++ (excluding vendored shims)
-      - qmllint on tracked .qml files (a no-op until QML sources land)
+      - qmllint on tracked .qml files
 
 `.clang-format` mirrors Ogre's `_clang-format` (LLVM base, Allman, 120 cols,
 4 spaces) plus two settings from Rastullahs' `rl/.clang-format`
@@ -142,7 +147,7 @@ jobs:
 
   build:
     runs-on: ubuntu-26.04
-    container: { image: ${{ env.TOOLCHAIN_IMAGE }} }
+    # restores the Qt/Ogre tarball caches published by deps (§2.3)
     strategy:
       fail-fast: false
       matrix:
@@ -164,7 +169,7 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
       - name: Test (unit tests, no display)
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -LE smoke
 ```
 
 Notes:
@@ -172,8 +177,8 @@ Notes:
 - `-Werror` behind a cache/option: the project compiles `-Wall -Wextra` already;
   making warnings fatal in CI is a decision to take deliberately (§7) — start with
   warnings *reported* (e.g. `gcc -fdiagnostics-format=sarif-file` uploaded, or
-  `reviewdog`) so a toolchain bump in the image never hard-blocks unrelated PRs.
-- `OGREQML_VULKAN_DIRECT` stays ON in the image (Ogre's Vulkan plugin headers and
+  `reviewdog`) so a toolchain bump never hard-blocks unrelated PRs.
+- `OGREQML_VULKAN_DIRECT` stays ON in the CI toolchain (Ogre's Vulkan plugin headers and
   `libvulkan-dev` are present), so `VulkanDirectBackend.cpp` gets *compile* coverage
   in every job. Running the Vulkan path on a runner would need lavapipe — §4 phase 3,
   not gating.
@@ -190,7 +195,7 @@ Notes:
   -DOGREQML_BUILD_TESTS=OFF -DOGREQML_SHARED=OFF` and builds `--target ogreqml`.
   It proves the Windows `#ifdef` surface compiles — never port evidence — is not
   part of the 4-leg matrix and does not depend on `deps`.
-- 4 build jobs ≈ a few minutes each once the image carries the dependencies; well
+- 4 build jobs ≈ a few minutes each once the toolchain caches are warm; well
   inside the free tier.
 - Artifacts on failure: `build/Testing/**` + ctest log, so a red smoke test is
   debuggable without a repro.
@@ -205,8 +210,8 @@ See §5 for the edition/licensing choice and the required setup.
 ### 2.3 `toolchain.yml`
 
 Manual dispatch + monthly schedule → build Qt 6.12.1 and Ogre v14.5.2 once →
-self-check the install trees → pack them as `qt-…tar.gz` / `ogre-…tar.gz` with
-`SHA256SUMS` → publish as assets of the immutable release tag
+verify the expected install layout → pack them as `qt-…tar.gz` / `ogre-…tar.gz` with
+`SHA256SUMS` → publish as assets of the versioned release tag
 `toolchain-ogre-14.5.2-qt-6.12.1-v3`, derived at runtime from the pinned
 `OGRE_VERSION` / `QT_VERSION` plus a `TOOLCHAIN_REVISION` bumped only when the
 build recipe changes. Manual dispatch accepts `ogre_version`, `qt_version` and
@@ -242,29 +247,27 @@ restore a stale tree.
 
 | What | Mechanism | Key |
 |---|---|---|
-| Ogre + Qt | baked into the image (pull ≈ image size, cached by the runner layer) | image tag |
+| Ogre + Qt | versioned release tarballs (`toolchain.yml`, §2.3), restored per job via `actions/cache` | release tag (versions + `TOOLCHAIN_REVISION`) |
 | Our compiles | ccache (`ccache-action`) | `ccache-<matrix.cc>-<matrix.type>` |
 | Nothing else | no package managers in the build graph | — |
 
 The only per-PR heavy work left is our ~30 translation units + Qt moc/rcc. Expected
 PR wall time: ~5–8 min for the whole matrix in parallel.
 
-## 4. Test infrastructure (doesn't exist yet — grows with the pipeline)
+## 4. Test infrastructure (grew with the pipeline)
 
-`CMakeLists.txt` has no tests, so CI phase 1 is **build + link only** across the
-matrix — for a prototype that already catches most regressions (Qt/Ogre API drift,
-the SHARED linkage form, both compilers).
+`CMakeLists.txt` registers 23 headless CTest suites under `tests/` (Qt Test,
+no Ogre, display or GPU); every matrix leg runs them and the sonar leg runs the
+gcov-instrumented set for coverage. The harness arrived in this order:
 
-Phase 2 adds real tests, in this order:
-
-1. **Pure-logic unit tests** — *shipped with issue #3 (this PR)*: a `tests/` subdir,
+1. **Pure-logic unit tests** — *shipped with issue #3*: a `tests/` subdir,
    `enable_testing()` + CTest + Qt Test (`Qt6::Test`), run in every build leg. The GPU-independent
    decisions are inline helpers now (`ogreqml/src/OverlayScaling.h`: the panel's UV sub-region,
    the grow-only texture allocation, ui scale-mode resolution; `ogreqml/src/RendererSelection.h`:
    the renderer-name fragment rule; `XcbSyncAck.h`: the `_NET_WM_SYNC_REQUEST` counter layout),
    so the suites link Qt only - no Ogre, no X11, no display, no GPU. Acceptance measured:
    swapping the UV fraction operands makes `ctest` fail.
-2. **Headless smoke test** — *shipped with issue #4 (this PR)*. Production work: `main.cpp`
+2. **Headless smoke test** — *shipped with issue #4*. Production work: `main.cpp`
    takes `--frames N` (frame budget), `--exit` (end the process at the budget) and
    `--no-media` (scene without `ogrehead.mesh` — the toolchain is built with
    `OGRE_BUILD_SAMPLES=OFF` and the overlay needs no Ogre media). The verdict is the process
@@ -295,7 +298,7 @@ Phase 2 adds real tests, in this order:
    risk of that leg is readable without re-running it.
 3. **Optional / non-gating:** nightly job running the Vulkan path under lavapipe
    (`VK_ICD_FILENAMES` → `lvp_icd.json`), since software Vulkan on runners is
-   flakier than llvmpipe GL. Screenshot artifacts per smoke run *shipped* with the `smoke`
+   flakier than llvmpipe GL (open, #8). Screenshot artifacts per smoke run *shipped* with the `smoke`
    job — free visual regression eyeballing for a rendering prototype — captured by two
    `timeout`-bounded grabbers and never gating: a session that will not hand over its root
    pixels must not stall the pipeline (measured locally: ImageMagick 7's `import -window`
@@ -371,7 +374,7 @@ Mechanics that make it gate PRs:
 - New Code period = the PR diff: the gate evaluates new code only, so existing debt
   does not block day one.
 - What Sonar does **not** cover: QML files (no QML analyzer anywhere in the Sonar
-  family) — that's the `qmllint` step planned in §8 phase 5 — and the vendored
+  family) — that's the `qmllint` step in §8 phase 5 — and the vendored
   `vulkan-shim/` headers, excluded above.
 
 **PR decoration (SonarCloud-native, no extra action needed)**
@@ -417,15 +420,15 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 | D1 | Repo public or private? (drives SonarCloud free tier) | **resolved: public → SonarCloud** |
 | D2 | `-Werror` in CI now or later? | later — report warnings first, fatal once the tree is clean per compiler |
 | D3 | Smoke test in the PR gate, or nightly only? | **resolved: PR gate** — the `smoke` job (issue #4) is a `ci-gate` requirement; one leg, not four |
-| D4 | GHCR image or per-job cache (§1 A vs B)? | GHCR image |
+| D4 | GHCR image or per-job cache (§1 A vs B)? | **resolved: versioned release tarballs (§2.3)**; the image remains a longer-term option |
 | D5 | `.clang-format` file — introduce one or skip format enforcement? | **resolved: Ogre-based config added; tree already conformed** |
 
 ## 8. Rollout phases (each independently shippable)
 
-1. **Wire-up** — *this change*: `ci.yml` with a fast `validate` lane
+1. **Wire-up** — done: `ci.yml` with a fast `validate` lane
    (pinned actionlint + source inspection), a source-path gate, a `deps` job
    (Qt 6.12.1 via aqt + Ogre v14.5.2 into `/usr/local/ogre`, both cached as
-   installed trees — §1 option B as the stopgap) and a 4-leg build-only matrix
+   installed trees — the tarball model of §2.3) and a 4-leg build-only matrix
    (gcc/clang × Release/Debug × static/SHARED, ccache, concurrency cancel, plus
    an assert that the Vulkan direct path really compiled). A bootstrap
    `main.cpp` / `CMakeLists.txt` make the matrix verifiable now without the
@@ -440,20 +443,21 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 3. **Tests**: unit-test portion done (issue #3): `enable_testing()` + headless Qt Test
    suites via ctest in every matrix leg; the sonar leg is the gcov-instrumented coverage
    producer (gcovr → `coverage.xml` → `sonar.coverageReportPaths`). Acceptance met
-   by measurement: an intentional scaling-math bug fails CI. Remaining: the
-   `--frames/--exit` smoke test.
+   by measurement: an intentional scaling-math bug fails CI. The `--frames/--exit`
+   smoke test shipped with issue #4 / PR #85 (`smoke_overlay_gl` + the `smoke` job
+   in `ci-gate`).
 4. **Sonar**: onboard SonarCloud, `sonar-project.properties`, dedicated `sonar`
    job. Acceptance: PRs show inline findings; red gate blocks
    merge; missing `SONAR_TOKEN` is an error, never a silent skip.
 5. **Hygiene** — style portion done: `.clang-format`, fast `style` job with
-   clang-format + qmllint, wired into `ci-gate`. Remaining: README badges and
-   the nightly lavapipe job (#8).
+   clang-format + qmllint, wired into `ci-gate`; README carries the CI and
+   Quality Gate badges. Remaining: the nightly lavapipe job (#8).
 
 ## 9. Open risks
 
-- The toolchain image build itself needs pinning: Ogre's CMake options changed names
-  across 14.x — implementers must freeze them in the Dockerfile and let the
-  self-check catch drift.
+- The toolchain recipe itself needs pinning: Ogre's CMake options changed names
+  across 14.x — the flags are frozen in `toolchain.yml`, and its verification step
+  checks the expected install layout before publishing.
 - llvmpipe smoke tests assume Ogre GL3+ runs on Mesa's software GL. Measured so far: llvmpipe
   through EGL gives `GL_VERSION=4.6 … GL_RENDERER=llvmpipe` on a real X server (DRI3 present),
   while Xvfb implements no DRI3 — the point this leg actually has to prove. The `smoke` job's
@@ -466,4 +470,4 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
   materialises, ship everything except §5 (park the workflow behind a repo variable).
 - Free-tier minutes: worst case (no ccache) ~4 × (configure+build of ~30 TUs) +
   Sonar job ≈ 30 min/PR — acceptable for a one-person prototype, but it is the
-  argument for the image being complete, including ccache warm keys per branch.
+  argument for the toolchain release carrying everything, including ccache warm keys per branch.

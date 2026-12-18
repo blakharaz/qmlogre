@@ -157,7 +157,7 @@ cannot name the texture - its name is generated at runtime).
 |---|---|---|
 | **Required** | Ogre GL3Plus + Qt `xcb`, readback path | `QT_QPA_PLATFORM=xcb`, `EGL_PLATFORM=x11`, `QT_XCB_GL_INTEGRATION=xcb_egl` — Ogre's GL3+ uses EGL while Qt's default xcb GL integration is GLX, and the two cannot share a context (the app runs through XWayland on a Wayland session) |
 | **Supported** | `setRenderer()` selection; legacy `RenderSystem_GL` (`setRenderer("OpenGL Rendering Subsystem")` — `GL` alone is ambiguous); `QmlOverlayApplicationSdl` | SDL needs `SDL_VIDEODRIVER=x11` (this Ogre build's GL plugins are X11-only and Bites' SDL path forwards an X11 window handle); SDL swallows `SIGTERM`, so stop it by closing the window |
-| **Experimental** | Ogre Vulkan render system, native Wayland, eglfs/embedded, Windows/macOS + D3D11/Metal | Vulkan works through the `VulkanBackend` — QML stays on Qt's OpenGL (`graphicsApi()` is `OpenGL`; the CPU readback is the meeting point, only `activateOgreContext()` differs, as Vulkan has no per-thread context); the zero-copy direct-texture path is implemented **for Vulkan** behind `setRenderPath(OverlayRenderPath::Direct)` (demo `--direct`) and stays opt-in — both sides must share one device, and other render systems fall back to readback with a report; a native Wayland window needs Wayland-capable Ogre windowing, which this build lacks — the SDL host is the Wayland-session workaround |
+| **Experimental** | Ogre Vulkan render system, native Wayland, eglfs/embedded | Vulkan works through the `VulkanBackend` — QML stays on Qt's OpenGL (`graphicsApi()` is `OpenGL`; the CPU readback is the meeting point, only `activateOgreContext()` differs, as Vulkan has no per-thread context); the zero-copy direct-texture path is implemented **for Vulkan** behind `setRenderPath(OverlayRenderPath::Direct)` (demo `--direct`) and stays opt-in — both sides must share one device, and other render systems fall back to readback with a report; a native Wayland window needs Wayland-capable Ogre windowing, which this build lacks — the SDL host is the Wayland-session workaround |
 | **Unsupported** | GLES2 on desktop; any Qt platform plugin but `xcb` with the Qt host | fails at startup with a message, never a crash |
 
 The two GL tiers need the three environment exports in the Required row; `checkGlIntegration(window)`
@@ -211,8 +211,10 @@ find_package(OgreQml REQUIRED)
 target_link_libraries(myapp PRIVATE OgreQml::ogreqml)
 ```
 
-The package config re-finds Qt and the Ogre pkg-config modules, and re-adds the Ogre install's
-`pkgconfig` directory to `PKG_CONFIG_PATH`, so a consumer needs no setup beyond
+The package config re-finds Qt and resolves Ogre and SDL2 through CMake config
+packages first, X11 (on X11 platforms) through CMake's `FindX11` module, with a
+per-dependency pkg-config fallback; the Ogre pkg-config directory recorded at
+build time is re-added, so a consumer needs no setup beyond
 `CMAKE_PREFIX_PATH`. The tree keeps that check reproducible: `examples/consumer/` is a small
 external application (Bites host + `attachSceneManager()` + `setQmlSource()` + a QML bridge
 object) and `scripts/verify-installed-package.sh` runs the whole chain - build, install to a

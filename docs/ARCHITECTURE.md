@@ -40,8 +40,7 @@ Consequences of this shape, all deliberate:
 - **Readback is the portable baseline, not a dead end.** Any platform whose Qt
   can render offscreen and whose Ogre can `blitFromMemory` gets a working
   overlay with no driver-specific trickery. Zero-copy texture sharing is an
-  optimization on the same seam — **implemented for Vulkan** (below), designed
-  but not implemented for D3D11/Metal (see *Future platforms*).
+  optimization on the same seam — **implemented for Vulkan** (below).
 
 ### Direct render path (Vulkan, opt-in)
 
@@ -180,44 +179,36 @@ headers pull in `volk`/`vk_mem_alloc`, which an Ogre install does not ship, so
   `QT_XCB_GL_INTEGRATION=xcb_egl`) are X11-only glue for this machine's
   GL(EGL)/GLX mismatch and must not be carried to other platforms.
 
-## Future platforms: Windows/macOS
+## Platform extension points
 
-Facts that shape the plan (checked against Ogre 14.5.2 + Qt 6, full analysis in
-PLAN.md §15):
+Ogre gates D3D11 at CMake level (`WIN32;DirectX11_FOUND`) and Metal (`APPLE`,
+ObjC++/ARC, `-framework Metal`). Qt's RHI is equally OS-bound: D3D11/D3D12 on
+Windows, Metal on macOS. Vulkan is the cross-platform renderer in principle: the same
+`VulkanBackend` / `VulkanDirectBackend` code is meant to cover Windows, but that
+port is unvalidated — no run has happened there, the `mingw` CI job is
+compile-only (`#ifdef`-rot check, not runtime evidence), and the demo's platform
+guards in `demo/main.cpp` assume an X11 display and the `xcb` Qt plugin (or
+`wayland` for SDL), so running it on Windows needs those guards changed as well
+as build packaging and re-validation of the direct path's device adoption.
 
-- Ogre gates D3D11 at CMake level (`WIN32;DirectX11_FOUND`) and Metal
-  (`APPLE`, ObjC++/ARC, `-framework Metal`). Qt's RHI is equally OS-bound:
-  D3D11/D3D12 on Windows, Metal on macOS. Neither can be tested on Linux.
-- **Vulkan is the bridge**: the same backend code covers Windows, so that port
-  is mostly build packaging (the direct path's device adoption is the part to
-  re-validate there).
-- Sequencing is deliberate: finish the Linux track first — its zero-copy goal,
-  issue #31, has since landed as `VulkanDirectBackend` — so the seam is
-  designed against two *real* backends; then Windows (D3D11 is Qt's default
-  there, where real users land); then macOS (Metal is not a GL variant but a
-  different design and needs Apple hardware).
-- What a new OS backend must do: implement the `OverlayBackend` contract with
-  the platform's Qt APIs (`QQuickRenderTarget::fromD3D11Texture`,
-  `fromMetalTexture`, …), map it in `createOverlayBackend()`, and add the OS
-  guard in `overlayUnsupportedReason()`.
-- Zero-copy per API: **Vulkan — landed** (`VulkanDirectBackend`, the design
-  above); still to design on their own OSes: D3D11 via shared NT handles /
-  `OpenSharedResource` on the same adapter, one GPU-side copy per frame; Metal
-  via an `IOSurface`-backed texture, because OgreMetal 14.5.2 has no
-  device-injection hook. Both designs need a prototype on the target OS before
-  any estimate is meaningful.
-- **The rule that keeps ports cheap: the CPU readback path stays the portable
-  baseline.** A new OS is brought up with readback first; a zero-copy backend
-  is an optimization on the same seam, never the prerequisite.
-- Port evidence rules: a Wine-only run, a compile-only build, or a backend
-  written blind without the target OS does not count. Linux *can* still provide
-  compile-only validation for Windows (mingw-w64 + Qt6) against `#ifdef` rot;
-  CI's `mingw` job runs `scripts/verify-mingw-compile.sh` for component changes,
-  and that check is never port evidence.
+What a new OS backend must do: implement the `OverlayBackend` contract with the
+platform's Qt APIs (`QQuickRenderTarget::fromD3D11Texture`,
+`fromMetalTexture`, …), map it in `createOverlayBackend()`, and add the OS guard
+in `overlayUnsupportedReason()`.
+
+Zero-copy per API: on Vulkan it is `VulkanDirectBackend` (above). D3D11 needs
+shared NT handles / `OpenSharedResource` on the same adapter, with one
+GPU-side copy per frame; Metal needs an `IOSurface`-backed texture, because
+OgreMetal 14.5.2 has no device-injection hook. Both designs require validation
+on the target OS.
+
+Design rule: the CPU readback path stays the portable baseline. A new OS is
+brought up with readback first; a zero-copy backend is an optimization on the
+same seam, never the prerequisite.
 
 ## Packaging
 
-Today: the tree installs the component as a CMake package
+The tree installs the component as a CMake package
 (`find_package(OgreQml)` → `OgreQml::ogreqml`), static by default,
 `-DOGREQML_SHARED=ON` for the shared form (same headers, SONAME/SOVERSION set).
 `OgreQmlConfig.cmake` re-finds Qt and resolves the rest through
@@ -230,34 +221,8 @@ platforms — with a per-dependency pkg-config fallback, the Ogre CMake package
 directory used at build time baked in and tried before the consumer's search
 path while it still exists (unless the consumer already imported Ogre targets),
 and the Ogre include root read from `OgreMain`'s imported interface includes
-(not derived from the library path) (issue #68).
+(not derived from the library path).
 `XcbSyncAck.cpp` is
 compiled only when X11 resolved (`OGREQML_HAS_X11`); elsewhere
 `installXcbSyncAck()` is a no-op. The SOVERSION bump policy and its limits are
 documented in [ogreqml/README.md](../ogreqml/README.md).
-
-Not supported today: **Conan and vcpkg**. The remaining blocker is the absence
-of any Ogre 14.5 + Bites recipe (Conan Center's only `ogre` recipe is 1.10.2;
-whether vcpkg's `ogre` port exports the `Bites`/`BitesQt` targets is the open
-check in #69). The dependency-model blocker is gone: CMake package resolution
-with pkg-config fallback and an OS-gated X11 dependency landed with #68. The
-planned path, shared with the Windows port's needs (PLAN.md §15):
-
-1. a Conan (or vcpkg) recipe for Ogre 14.5 with the components this repo uses;
-2. an `ogreqml` recipe wrapping the existing CMake package;
-3. consumer-project CI smokes per manager (#69).
-
-Until then, a package-manager user can only consume the library via a manually
-installed prefix and `CMAKE_PREFIX_PATH` — with all dependencies installed
-outside the manager.
-
-## Where the design stands
-
-- Working log and measured facts: [PLAN.md](../PLAN.md) (steps 1–14 done or
-  closed; the §7-stretch zero-copy landed with #31; §15 ports and the later
-  tracks are open).
-- CI design: [CI_PLAN.md](../CI_PLAN.md).
-- Landed recently: zero-copy Vulkan overlay (#31), texture-replacement material
-  swap (#32). Open design questions live as GitHub issues (worker-thread
-  spike #33; extending the direct path to D3D11/Metal via the §15 porting
-  track).

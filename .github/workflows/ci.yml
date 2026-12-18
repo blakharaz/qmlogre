@@ -567,9 +567,9 @@ jobs:
       # - xvfb for the virtual X server, mesa-utils for the GL probe, imagemagick +
       #   x11-utils for the screenshot grabbers,
       # - libegl-mesa0 + libglx-mesa0 + libgl1-mesa-dri: the EGL/GLX vendor libraries
-      #   and the llvmpipe driver (`swrast_dri.so`). CI_PLAN §4 still names
-      #   `libegl1-mesa`, which Ubuntu dropped after 22.04 (measured: it exists only in
-      #   jammy, while resolute ships libegl-mesa0 instead).
+      #   and the llvmpipe driver (`swrast_dri.so`). Ubuntu 26.04 has no
+      #   `libegl1-mesa` (dropped after 22.04); `libegl-mesa0` is the replacement
+      #   (CI_PLAN §4).
       - name: Install system packages
         run: |
           sudo apt-get update
