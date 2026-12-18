@@ -75,16 +75,34 @@ trap cleanup 0 1 2 15
 # IMPORTED_IMPLIB for SHARED IMPORTED targets when the target platform is
 # Windows. The staged tree keeps the real exported targets and include dirs;
 # only dummy .dll.a placeholders are added (the static library never links
-# them - this is compile-only).
+# them - this is compile-only). -L dereferences on purpose: the staging pass
+# rewrites the exported targets file and creates placeholder import libs, and
+# a preserved symlink would let those writes land in the caller's original
+# install (measured: a symlinked OgreTargets-release.cmake was rewritten
+# outside the staging tree before this dereference).
 ogre_stage="$work/ogre"
 mkdir -p "$ogre_stage"
-cp -a "$ogre_prefix/." "$ogre_stage/"
-python3 - "$ogre_stage/lib/OGRE/cmake/OgreTargets-release.cmake" "$ogre_stage/lib" <<'PY'
+cp -RL "$ogre_prefix/." "$ogre_stage/"
+python3 - "$ogre_stage" "$ogre_stage/lib/OGRE/cmake/OgreTargets-release.cmake" "$ogre_stage/lib" <<'PY'
 import os
 import re
 import sys
 
-config_path, lib_root = sys.argv[1], sys.argv[2]
+stage_root, config_path, lib_root = sys.argv[1:4]
+
+
+def confined(path):
+    # Reject symlinks (or symlinked path components) that resolve outside the
+    # staging tree: every write below must stay inside it.
+    stage = os.path.realpath(stage_root)
+    real = os.path.realpath(path)
+    return real == stage or real.startswith(stage + os.sep)
+
+
+for path in (config_path, lib_root):
+    if not confined(path):
+        sys.exit(f"staged path escapes the staging tree: {path}")
+
 text = open(config_path, encoding="utf-8").read()
 pattern = re.compile(
     r'^  IMPORTED_LOCATION_RELEASE "\$\{_IMPORT_PREFIX\}/lib/([^"]*?)(?:\.so(?:\.[^"]*)?)"$',
@@ -96,6 +114,8 @@ def add_implib(match):
     rel_base = match.group(1)
     implib_rel = rel_base + ".dll.a"
     implib_path = os.path.join(lib_root, implib_rel)
+    if not confined(implib_path):
+        sys.exit(f"import library would escape the staging tree: {implib_path}")
     os.makedirs(os.path.dirname(implib_path), exist_ok=True)
     open(implib_path, "wb").close()
     return (match.group(0) + "\n"

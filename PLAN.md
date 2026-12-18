@@ -1964,6 +1964,22 @@ Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installe
     `SHA256SUMS` verify consistency with the download source rather than an
     independently pinned hash, matching the existing `deps` trust model, and
     the lane is compile-only with a read-only token.
+  - Fourth round on `f7efe88` (no inline; 2 architecture findings):
+    `MinGW verifier writes are not confined to its staged copy` — valid: the
+    staging pass used `cp -a` (links preserved) and then rewrote
+    `OgreTargets-release.cmake` and created `.dll.a` placeholders inside the
+    staged tree; with a caller-supplied Ogre tree those paths could be
+    symlinks resolving outside staging. Red first (container, real Ogre copy):
+    symlinked `OgreTargets-release.cmake` pointing at a sentinel outside the
+    work dir — script exited 0 and the sentinel hash changed. Fixed with
+    `cp -RL` (dereference at staging) plus realpath confinement checks in the
+    staging Python (config path, lib root, and every placeholder path); green:
+    lane passes with symlinked targets file and a symlinked escape dir, the
+    sentinel hash and outside directory listing are unchanged. Noted
+    (trivial, accepted residual): the MinGW lane's Ogre archive + `SHA256SUMS`
+    come from the same mutable release tag; an in-place asset refresh
+    overlapping a run can fail the checksum (fails closed, a retry recovers).
+    The lane is compile-only and the publisher is this repo itself.
 - Re-verified after the resolver rename and Vulkan gate change, rebased onto
   `origin/main` (`d963ac7`, with #89): local
   `scripts/verify-dependency-paths.sh` modes 1–5 passed; fresh Release/Ninja and
