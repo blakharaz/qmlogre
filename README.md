@@ -69,7 +69,7 @@ Demo options (also available as `OGREQML_*` env vars; the flag wins):
 | `scripts/verify-mingw-compile.sh` | compile-only Windows cross build through mingw-w64 (not port evidence) |
 | `docs/` | [architecture](docs/ARCHITECTURE.md) and [contributing](docs/CONTRIBUTING.md) guides |
 | `PLAN.md` | the working plan and the measured-facts log — the engineering memory of this repo |
-| `CI_PLAN.md` | the CI design (toolchain images, matrix, Sonar) |
+| `CI_PLAN.md` | the CI design (toolchain artifacts, matrix, Sonar) |
 | `ogreqml/README.md` | the component's API-level manual |
 
 ## Using the component in your project
@@ -112,15 +112,9 @@ The short form of the API (derive from `QmlOverlayApplication`, implement
 `createScene()`, `attachSceneManager()`, `setQmlSource()`) plus the full support
 matrix is in [ogreqml/README.md](ogreqml/README.md).
 
-**Packaging status:** the CMake package above is the only supported packaging
-path today. There is **no Conan (or vcpkg) support**: no Ogre 14.5 + Bites
-recipe exists for either manager. The dependency-model blocker is gone — the
-package config resolves through CMake config packages first, falls back to
-pkg-config per dependency, and OS-gates X11 — so the remaining path (own Ogre
-recipe, then an `ogreqml` recipe) is outlined in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#packaging) — see issues #68 and
-#69. A compile-only cross build (mingw-w64) is validation for `#ifdef` rot
-only, never port evidence (PLAN.md §15).
+**Packaging:** the CMake package above is the only supported packaging path.
+Conan and vcpkg are not supported: no Ogre 14.5 + Bites recipe exists for
+either manager.
 
 ## Platform & renderer support
 
@@ -128,7 +122,7 @@ only, never port evidence (PLAN.md §15).
 |---|---|
 | Required | Ogre GL3Plus + Qt `xcb` (through `run.sh`) |
 | Supported | legacy GL, `--renderer=` selection, SDL window host |
-| Experimental | Ogre Vulkan render system (readback, and the opt-in `--direct` zero-copy path), native Wayland; Windows/macOS + D3D11/Metal (planned, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#future-platforms-windowsmacos)) |
+| Experimental | Ogre Vulkan render system (readback, and the opt-in `--direct` zero-copy path), native Wayland |
 | Unsupported | GLES2 on desktop; Qt platform plugins other than `xcb` with the Qt host — fails at startup with a message, never a crash |
 
 Details, caveats and the measured numbers behind every row:
@@ -144,15 +138,6 @@ analysis with gcov coverage as a merge gate. PRs touching the component
 cross build with mingw-w64 + Qt6 to catch `#ifdef` rot and wrong API use (never
 port evidence). A single required check, `ci-gate`, aggregates them. Design and
 rationale: [CI_PLAN.md](CI_PLAN.md).
-
-## Roadmap
-
-The open tracks live in [PLAN.md](PLAN.md) and the issue tracker: the
-Windows/macOS port (PLAN.md §15), including the D3D11/Metal counterparts of
-the direct render path, and input ownership — routing mouse/keyboard per
-device between overlay and scene (planned, see the issue tracker). Already
-landed: zero-copy Vulkan overlay via `--direct` (#31), panel-material swap on
-texture replacement (#32).
 
 ## License
 

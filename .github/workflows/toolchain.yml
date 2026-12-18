@@ -1,4 +1,4 @@
-# Reproducible Ogre + Qt provisioning (CI_PLAN.md §1 option A, §8 phase 2).
+# Reproducible Ogre + Qt provisioning (CI_PLAN.md §1 B, §2.3, §8 phase 2).
 # Builds the dependency trees ONCE per pinned version, publishes them as
 # versioned GitHub Release assets, and lets every PR job download them instead
 # of rebuilding Ogre from source. The release tag is derived from the version
