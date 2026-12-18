@@ -83,9 +83,10 @@ The consumer finds it through `CMAKE_PREFIX_PATH` — include the install prefix
 through CMake config packages first — `find_package(OGRE 14.5 …)`,
 `find_package(SDL2)`, `find_package(X11)` — and fall back to pkg-config per
 dependency when a package config is unavailable. The Ogre CMake package
-directory recorded at build time is tried before the consumer's search path
-while it still exists; when the pkg-config fallback is used, the recorded Ogre
-pkg-config directory supplies `OGRE.pc`, so a consumer needs no
+directory used at build time is tried before the consumer's search path while
+it still exists (unless the consumer already imported Ogre targets); when the
+pkg-config fallback is used, the recorded Ogre pkg-config directory supplies
+`OGRE.pc`, so a consumer needs no
 `PKG_CONFIG_PATH` setup as long as that path stays valid (see the caveat in
 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md#ogre)):
 

@@ -164,15 +164,28 @@ if [ ! -x "$work/consumer-pkgconfig/consumer" ]; then
     echo "consumer binary missing after pkg-config build" >&2
     exit 1
 fi
-# The project tree's own build must also survive the fallback path.
+# The project tree's own build must also survive the fallback path. A stale
+# cached OGRE_DIR must not be recorded as the producer's Ogre when pkg-config
+# supplied the dependency.
+mkdir -p "$work/stale-ogre-dir"
+cat >"$work/stale-ogre-dir/OGREConfig.cmake" <<'EOF'
+message(FATAL_ERROR "stale OGREConfig.cmake should not be selected")
+EOF
 env -u PKG_CONFIG_PATH cmake -S "$here" -B "$work/build-pkgconfig" $generator -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_DISABLE_FIND_PACKAGE_OGRE=TRUE \
     -DCMAKE_DISABLE_FIND_PACKAGE_SDL2=TRUE \
-    -DCMAKE_DISABLE_FIND_PACKAGE_X11=TRUE >"$work/root-pkg-configure.log" 2>&1 ||
+    -DCMAKE_DISABLE_FIND_PACKAGE_X11=TRUE \
+    -DOGRE_DIR="$work/stale-ogre-dir" >"$work/root-pkg-configure.log" 2>&1 ||
     { cat "$work/root-pkg-configure.log" >&2; exit 1; }
 if ! grep -q "OGRE=pkg-config" "$work/root-pkg-configure.log"; then
     echo "project tree did not fall back to pkg-config for OGRE:" >&2
     grep -i "$ogreqml_tag" "$work/root-pkg-configure.log" >&2 || true
+    exit 1
+fi
+if ! grep -q 'ogreqml_resolve_dependencies(OgreQmlDeps "[^"]*" "")' \
+    "$work/build-pkgconfig/OgreQmlConfig.cmake"; then
+    echo "pkg-config build recorded an Ogre CMake package dir:" >&2
+    grep "ogreqml_resolve_dependencies" "$work/build-pkgconfig/OgreQmlConfig.cmake" >&2 || true
     exit 1
 fi
 echo "pkg-config fallback passed (consumer + project tree)"
@@ -191,16 +204,23 @@ cmake_minimum_required(VERSION 3.16)
 project(ogreqml_dep_probe LANGUAGES CXX)
 include("${OGREQML_DEP_MODULE}")
 ogreqml_resolve_dependencies(Probe "${OGREQML_PC_DIR}" "${OGREQML_OGRE_CMAKE_DIR}")
-message(STATUS "ogreqml-dep-probe: OGRE_MODE=${Probe_OGRE_MODE} OGRE_INCLUDE_DIRS=[${Probe_OGRE_INCLUDE_DIRS}] OGRE_TARGETS=[${Probe_OGRE_TARGETS}] SDL2_TARGETS=[${Probe_SDL2_TARGETS}] MISSING=[${Probe_MISSING}]")
+message(STATUS "ogreqml-dep-probe: OGRE_MODE=${Probe_OGRE_MODE} OGRE_CMAKE_DIR=[${Probe_OGRE_CMAKE_DIR}] OGRE_INCLUDE_DIRS=[${Probe_OGRE_INCLUDE_DIRS}] OGRE_TARGETS=[${Probe_OGRE_TARGETS}] SDL2_TARGETS=[${Probe_SDL2_TARGETS}] MISSING=[${Probe_MISSING}]")
 if(Probe_MISSING)
     message(FATAL_ERROR "probe missing deps: ${Probe_MISSING}")
 endif()
 if(NOT Probe_OGRE_INCLUDE_DIRS)
     message(FATAL_ERROR "resolver did not report OGRE include dirs")
 endif()
+if(Probe_OGRE_MODE STREQUAL "cmake" AND NOT Probe_OGRE_CMAKE_DIR)
+    message(FATAL_ERROR "resolver did not report the OGRE CMake package dir")
+endif()
 if(OGREQML_EXPECTED_OGRE_INCLUDE AND
    NOT Probe_OGRE_INCLUDE_DIRS STREQUAL OGREQML_EXPECTED_OGRE_INCLUDE)
     message(FATAL_ERROR "resolver reported OGRE include dirs '${Probe_OGRE_INCLUDE_DIRS}', expected '${OGREQML_EXPECTED_OGRE_INCLUDE}'")
+endif()
+if(OGREQML_EXPECTED_OGRE_CMAKE_DIR AND
+   NOT Probe_OGRE_CMAKE_DIR STREQUAL OGREQML_EXPECTED_OGRE_CMAKE_DIR)
+    message(FATAL_ERROR "resolver reported OGRE_CMAKE_DIR '${Probe_OGRE_CMAKE_DIR}', expected '${OGREQML_EXPECTED_OGRE_CMAKE_DIR}'")
 endif()
 if(NOT Probe_OGRE_TARGETS OR NOT Probe_SDL2_TARGETS)
     message(FATAL_ERROR "resolver did not report dependency targets")
@@ -311,6 +331,7 @@ env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-nested" \
     -DOGREQML_DEP_MODULE="$dep_module" -DOGREQML_PC_DIR="" \
     -DOGRE_DIR="$nested_root/cmake" \
     -DOGREQML_EXPECTED_OGRE_INCLUDE="$nested_root/include/OGRE" \
+    -DOGREQML_EXPECTED_OGRE_CMAKE_DIR="$nested_root/cmake" \
     >"$work/dep-probe-nested.log" 2>&1 ||
     { cat "$work/dep-probe-nested.log" >&2; exit 1; }
 if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-nested.log"; then
@@ -328,6 +349,7 @@ env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-hint" \
     -DOGREQML_OGRE_CMAKE_DIR="$hint_root/cmake" \
     -DCMAKE_PREFIX_PATH="$other_root" \
     -DOGREQML_EXPECTED_OGRE_INCLUDE="$hint_root/include/OGRE" \
+    -DOGREQML_EXPECTED_OGRE_CMAKE_DIR="$hint_root/cmake" \
     >"$work/dep-probe-hint.log" 2>&1 ||
     { cat "$work/dep-probe-hint.log" >&2; exit 1; }
 if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-hint.log"; then
@@ -335,6 +357,51 @@ if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-hint.log"; then
     cat "$work/dep-probe-hint.log" >&2
     exit 1
 fi
-echo "imported-target include root and recorded Ogre package passed"
+# A cached OGRE_DIR from an earlier configure must not override the recorded
+# package directory; the recorded package still wins while it exists.
+env -u PKG_CONFIG_PATH cmake -S "$work/dep-probe" -B "$work/dep-probe-cached" \
+    -DOGREQML_DEP_MODULE="$dep_module" -DOGREQML_PC_DIR="" \
+    -DOGREQML_OGRE_CMAKE_DIR="$hint_root/cmake" \
+    -DOGRE_DIR="$other_root/cmake" \
+    -DOGREQML_EXPECTED_OGRE_INCLUDE="$hint_root/include/OGRE" \
+    -DOGREQML_EXPECTED_OGRE_CMAKE_DIR="$hint_root/cmake" \
+    >"$work/dep-probe-cached.log" 2>&1 ||
+    { cat "$work/dep-probe-cached.log" >&2; exit 1; }
+if ! grep -q "OGRE_MODE=cmake" "$work/dep-probe-cached.log"; then
+    echo "cached-OGRE_DIR probe did not take the CMake package path:" >&2
+    cat "$work/dep-probe-cached.log" >&2
+    exit 1
+fi
+# If the consumer already imported Ogre targets, the resolver keeps them
+# instead of trying to load the recorded package on top.
+mkdir -p "$work/imported-probe"
+cat >"$work/imported-probe/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.16)
+project(ogreqml_imported_probe LANGUAGES CXX)
+find_package(OGRE 14.5 COMPONENTS Bites RTShaderSystem Overlay REQUIRED)
+include("${OGREQML_DEP_MODULE}")
+ogreqml_resolve_dependencies(Probe "" "${OGREQML_OGRE_CMAKE_DIR}")
+message(STATUS "ogreqml-imported-probe: OGRE_MODE=${Probe_OGRE_MODE} OGRE_CMAKE_DIR=[${Probe_OGRE_CMAKE_DIR}] OGRE_INCLUDE_DIRS=[${Probe_OGRE_INCLUDE_DIRS}]")
+if(NOT Probe_OGRE_MODE STREQUAL "cmake")
+    message(FATAL_ERROR "resolver lost the pre-imported Ogre targets")
+endif()
+if(OGREQML_EXPECTED_OGRE_INCLUDE AND
+   NOT Probe_OGRE_INCLUDE_DIRS STREQUAL OGREQML_EXPECTED_OGRE_INCLUDE)
+    message(FATAL_ERROR "resolver reported OGRE include dirs '${Probe_OGRE_INCLUDE_DIRS}', expected '${OGREQML_EXPECTED_OGRE_INCLUDE}'")
+endif()
+if(OGREQML_EXPECTED_OGRE_CMAKE_DIR AND
+   NOT Probe_OGRE_CMAKE_DIR STREQUAL OGREQML_EXPECTED_OGRE_CMAKE_DIR)
+    message(FATAL_ERROR "resolver reported OGRE_CMAKE_DIR '${Probe_OGRE_CMAKE_DIR}', expected '${OGREQML_EXPECTED_OGRE_CMAKE_DIR}'")
+endif()
+EOF
+env -u PKG_CONFIG_PATH cmake -S "$work/imported-probe" -B "$work/imported-probe-build" \
+    -DOGRE_DIR="$other_root/cmake" \
+    -DOGREQML_DEP_MODULE="$dep_module" \
+    -DOGREQML_OGRE_CMAKE_DIR="$hint_root/cmake" \
+    -DOGREQML_EXPECTED_OGRE_INCLUDE="$other_root/include/OGRE" \
+    -DOGREQML_EXPECTED_OGRE_CMAKE_DIR="$other_root/cmake" \
+    >"$work/imported-probe.log" 2>&1 ||
+    { cat "$work/imported-probe.log" >&2; exit 1; }
+echo "imported-target include root, recorded Ogre package and pre-imported targets passed"
 
 echo "dependency-path check passed: prefix $prefix"

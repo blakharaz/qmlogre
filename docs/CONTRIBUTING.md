@@ -45,11 +45,13 @@ component of that config, so the target is checked directly; SDL2 resolves via
 `SDL2Config.cmake` and X11 via CMake's `FindX11` (`X11::X11`, `X11::Xext`,
 `X11::xcb`), only on `UNIX AND NOT APPLE`.
 
-The installed package also records the Ogre CMake package directory that
-supplied OGRE at configure time and tries it before the consumer's normal search
-path while it still exists, so a consumer on the same machine resolves the Ogre
-the library was built against. If that path is gone, the consumer's CMake search
-(or the pkg-config fallback) applies.
+The installed package also records the Ogre CMake package directory that the
+resolver actually used at configure time and tries it before the consumer's
+normal search path while it still exists, so a consumer on the same machine
+resolves the Ogre the library was built against. If that path is gone, the
+consumer's CMake search (or the pkg-config fallback) applies. If the consumer
+already imported Ogre targets before `find_package(OgreQml)`, those existing
+targets are used rather than loading the recorded package on top of them.
 
 `/usr/local/ogre` is still not arbitrary for the pkg-config **fallback**:
 `CMakeLists.txt` bakes that prefix (or the directory that actually supplied

@@ -40,10 +40,13 @@ if(OGREQML_DEPS_MISSING)
     message(FATAL_ERROR "ogreqml: missing dependencies: ${OGREQML_DEPS_MISSING}")
 endif()
 # Record the Ogre CMake package directory (empty on the pkg-config path) for
-# the installed package config.
+# the installed package config. A stale cached OGRE_DIR must not be recorded
+# when CMake package discovery was disabled and pkg-config supplied Ogre.
 set(OGREQML_OGRE_CMAKE_DIR "")
-if(OGRE_DIR AND EXISTS "${OGRE_DIR}/OGREConfig.cmake")
-    set(OGREQML_OGRE_CMAKE_DIR "${OGRE_DIR}")
+if(OGREQML_DEPS_OGRE_MODE STREQUAL "cmake"
+   AND OGREQML_DEPS_OGRE_CMAKE_DIR
+   AND EXISTS "${OGREQML_DEPS_OGRE_CMAKE_DIR}/OGREConfig.cmake")
+    set(OGREQML_OGRE_CMAKE_DIR "${OGREQML_DEPS_OGRE_CMAKE_DIR}")
 endif()
 
 # ---------------------------------------------------------------------------

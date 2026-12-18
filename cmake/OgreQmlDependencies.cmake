@@ -17,6 +17,8 @@ include_guard(GLOBAL)
 #
 # Outputs in the caller's scope:
 #   <ogreqml_prefix>_OGRE_TARGETS   Ogre + Bites + BitesQt + RTShaderSystem + Overlay
+#   <ogreqml_prefix>_OGRE_CMAKE_DIR CMake package directory used for Ogre
+#                           (recorded/normal find or pre-imported OGRE_DIR)
 #   <ogreqml_prefix>_OGRE_INCLUDE_DIRS
 #                           Ogre include root (plugin-header lookup; OGREConfig
 #                           leaves OGRE_INCLUDE_DIRS empty)
@@ -48,23 +50,50 @@ function(ogreqml_resolve_dependencies ogreqml_prefix ogreqml_ogre_pkgconfig_dir
 
     # --- Ogre ---------------------------------------------------------------
     set(_ogre_targets "")
+    set(_ogre_cmake_dir "")
     set(_ogre_include_dirs "")
     set(_ogre_mode "")
     # Prefer the package directory recorded at build time when it is still
     # present (installed package config only); otherwise use the consumer's
-    # normal search path.
-    if(ogreqml_ogre_cmake_dir
+    # normal search path. A cached OGRE_DIR from an earlier configure must not
+    # outrank that recorded package, and already-imported targets are kept as
+    # they are rather than reloaded over the recorded package.
+    set(_ogre_preimported FALSE)
+    if(TARGET OgreMain)
+        set(_ogre_preimported TRUE)
+    endif()
+    set(_ogre_found_with_targets FALSE)
+    if(NOT _ogre_preimported AND ogreqml_ogre_cmake_dir
        AND EXISTS "${ogreqml_ogre_cmake_dir}/OGREConfig.cmake")
-        find_package(OGRE 14.5 COMPONENTS Bites RTShaderSystem Overlay QUIET
-            PATHS "${ogreqml_ogre_cmake_dir}" NO_DEFAULT_PATH)
-    endif()
-    if(NOT OGRE_FOUND)
+        set(_ogre_saved_dir "${OGRE_DIR}")
+        set(OGRE_DIR "${ogreqml_ogre_cmake_dir}")
         find_package(OGRE 14.5 COMPONENTS Bites RTShaderSystem Overlay QUIET)
+        if(OGRE_FOUND AND TARGET OgreMain AND TARGET OgreBites AND TARGET OgreBitesQt
+           AND TARGET OgreRTShaderSystem AND TARGET OgreOverlay)
+            set(_ogre_found_with_targets TRUE)
+            set(_ogre_cmake_dir "${ogreqml_ogre_cmake_dir}")
+        else()
+            set(OGRE_DIR "${_ogre_saved_dir}")
+        endif()
     endif()
-    if(OGRE_FOUND AND TARGET OgreMain AND TARGET OgreBites AND TARGET OgreBitesQt
+    if(NOT _ogre_preimported AND NOT _ogre_found_with_targets AND NOT OGRE_FOUND)
+        # A failed recorded-package lookup can still leave Ogre targets behind;
+        # keep those instead of searching over them, otherwise use the
+        # consumer's normal search path.
+        if(TARGET OgreMain)
+            set(_ogre_preimported TRUE)
+        else()
+            find_package(OGRE 14.5 COMPONENTS Bites RTShaderSystem Overlay QUIET)
+        endif()
+    endif()
+    if((OGRE_FOUND OR _ogre_preimported OR _ogre_found_with_targets)
+       AND TARGET OgreMain AND TARGET OgreBites AND TARGET OgreBitesQt
        AND TARGET OgreRTShaderSystem AND TARGET OgreOverlay)
         set(_ogre_targets OgreMain OgreBites OgreBitesQt OgreRTShaderSystem OgreOverlay)
         set(_ogre_mode "cmake")
+        if(_ogre_cmake_dir STREQUAL "" AND OGRE_DIR)
+            set(_ogre_cmake_dir "${OGRE_DIR}")
+        endif()
         # OGREConfig.cmake leaves OGRE_INCLUDE_DIRS empty. Consumers need the
         # include root for Ogre's plugin headers (the Vulkan direct path), so
         # read it from OgreMain's imported include directories instead of
@@ -193,6 +222,7 @@ function(ogreqml_resolve_dependencies ogreqml_prefix ogreqml_ogre_pkgconfig_dir
     endif()
 
     set(${ogreqml_prefix}_OGRE_TARGETS "${_ogre_targets}" PARENT_SCOPE)
+    set(${ogreqml_prefix}_OGRE_CMAKE_DIR "${_ogre_cmake_dir}" PARENT_SCOPE)
     set(${ogreqml_prefix}_OGRE_INCLUDE_DIRS "${_ogre_include_dirs}" PARENT_SCOPE)
     set(${ogreqml_prefix}_SDL2_TARGETS "${_sdl2_targets}" PARENT_SCOPE)
     set(${ogreqml_prefix}_X11_TARGETS "${_x11_targets}" PARENT_SCOPE)

@@ -227,9 +227,10 @@ Overlay)` with its unnamespaced imported targets `OgreMain`, `OgreBites`,
 `OgreBitesQt`, `OgreRTShaderSystem`, `OgreOverlay`, `find_package(SDL2)`, and
 `find_package(X11)` (`X11::X11`, `X11::Xext`, `X11::xcb`) only on X11
 platforms — with a per-dependency pkg-config fallback, the Ogre CMake package
-directory baked in at build time and tried before the consumer's search path
-while it still exists, and the Ogre include root read from `OgreMain`'s imported
-interface includes (not derived from the library path) (issue #68).
+directory used at build time baked in and tried before the consumer's search
+path while it still exists (unless the consumer already imported Ogre targets),
+and the Ogre include root read from `OgreMain`'s imported interface includes
+(not derived from the library path) (issue #68).
 `XcbSyncAck.cpp` is
 compiled only when X11 resolved (`OGREQML_HAS_X11`); elsewhere
 `installXcbSyncAck()` is a no-op. The SOVERSION bump policy and its limits are

@@ -66,8 +66,9 @@ CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_DEMO`,
 Dependencies: Qt via `CMAKE_PREFIX_PATH`; Ogre/SDL2/X11 through CMake packages
 (`find_package(OGRE 14.5 …)`, `SDL2`, `FindX11`) first, pkg-config fallback
 (default `/usr/local/ogre/lib/pkgconfig`, recorded at configure time). The Ogre
-CMake package dir is recorded too and preferred while it exists; the Ogre
-include root comes from `OgreMain`'s imported interface includes.
+CMake package dir used at build time is recorded too and preferred while it
+exists (unless the consumer already imported Ogre targets); the Ogre include
+root comes from `OgreMain`'s imported interface includes.
 `scripts/verify-dependency-paths.sh` checks both paths, the non-X11 probes, the
 config-package variable-clobber probe, nested-libdir include reporting and the
 recorded-package preference. `scripts/verify-mingw-compile.sh`

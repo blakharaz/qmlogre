@@ -1927,6 +1927,23 @@ Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installe
     with `PATHS ... NO_DEFAULT_PATH` before the consumer's normal search. Mode 6
     configures two synthetic Ogre packages (recorded hint + another on
     `CMAKE_PREFIX_PATH`) and asserts the recorded include root wins.
+  - Second review round on `3ec55dc` (one inline finding, still COMMENTED):
+    `Honor the recorded directory when OGRE_DIR is cached` — a consumer's
+    cached `OGRE_DIR` outranks the `PATHS` argument, so reconfiguring an old
+    build tree kept the previously found Ogre even though the recorded package
+    existed. Reproduced with two synthetic packages: cached `OGRE_DIR=B`, hint
+    A, CMake 4.x selected B; clean cache selected A. Fixes: the resolver now
+    temporarily sets `OGRE_DIR` to the recorded directory for the first
+    `find_package` (restoring the old value on failure), keeps
+    already-imported Ogre targets instead of loading a package over them, and
+    reports `<prefix>_OGRE_CMAKE_DIR` so `CMakeLists.txt` records the directory
+    the resolver actually used — and only when the CMake package path was used
+    (a stale cached `OGRE_DIR` in a pkg-config build is not recorded; red
+    first: the installed config embedded the stale dir, mode 2 asserted the
+    recorded arg is empty and failed). Mode 6 gained a cached-`OGRE_DIR` probe
+    (recorded hint must win) and a pre-imported-targets probe (consumer
+    `find_package(OGRE)` before the resolver keeps its own Ogre; include root
+    and reported package dir both checked); mode 6 green.
   - Accepted residual (not changed): the MinGW lane evaluates downloaded Qt/Ogre
     archives on the runner; Qt's `.sha256` sidecars and the Ogre release
     `SHA256SUMS` verify consistency with the download source rather than an
@@ -1942,6 +1959,11 @@ Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installe
   modes 1–6 passed (also with an explicit prefix holding a decoy config); fresh
   Release/Ninja and shared/Ninja builds passed all 23 `ctest` cases;
   `actionlint`, `clang-format --dry-run --Werror` and `git diff --check` clean.
+- Re-verified after the second-round resolver changes (recorded-dir override
+  of cached `OGRE_DIR`, pre-imported-target handling, `<prefix>_OGRE_CMAKE_DIR`
+  output): deps script modes 1–6 green; fresh Release/Ninja and shared/Ninja
+  builds 23/23; mingw container lane green; `actionlint`, `sh -n` and
+  `git diff --check` clean.
 
 ### 18. CI: headless smoke run (issue #4, landed)
 
