@@ -3,13 +3,14 @@
 # versioned GitHub Release assets, and lets every PR job download them instead
 # of rebuilding Ogre from source. The release tag is derived from the version
 # variables + TOOLCHAIN_REVISION; bump a version or the revision (for build-flag
-# changes) to publish a new, immutable release.
+# changes) to publish a new, versioned release (re-running for the same tag
+# replaces its assets with --clobber).
 
 name: Toolchain
 
 on:
   # Manual builds can target different Ogre/Qt versions; the release tag is
-  # derived from them, so each combination gets its own immutable artifact.
+  # derived from them, so each combination gets its own release tag.
   workflow_dispatch:
     inputs:
       ogre_version:

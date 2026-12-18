@@ -37,16 +37,18 @@ free tier. Three options:
 | Option | How | Verdict |
 |---|---|---|
 | **A. Prebuilt dependency image** | A `toolchain.yml` workflow builds a Docker image (Ubuntu 26.04 + Qt 6.12.1 via aqtinstall + Ogre 14.5 built into `/usr/local/ogre`) and pushes it to GHCR. CI jobs run `runs-on: ubuntu-26.04` with `container: ghcr.io/blakharaz/qmlogre-ci:…`. | Rebuilds only when the toolchain inputs change. Per-PR cost drops to just our own compile. Matches the `/usr/local/ogre` path the CMakeLists already hardcodes. **Not adopted** — the implemented variant is versioned release tarballs (§2.3); the image remains the longer-term option. |
-| B. Versioned release tarballs + cache (**implemented**) | `toolchain.yml` builds Qt + Ogre once and publishes tarballs on an immutable release tag; CI jobs restore them via `actions/cache` and fall back to the release assets. | Self-contained, no container registry; a cache miss re-downloads the tarballs. `deps` keeps a source-build fallback. |
+| B. Versioned release tarballs + cache (**implemented**) | `toolchain.yml` builds Qt + Ogre once and publishes tarballs under a release tag derived from the versions + `TOOLCHAIN_REVISION` (a re-run with the same tag replaces the assets via `--clobber`); CI jobs restore them via `actions/cache` and fall back to the release assets. | Self-contained, no container registry; a cache miss re-downloads the tarballs. `deps` keeps a source-build fallback. |
 | C. Distro packaging (Fedora/PPA) | Hope that distro repos carry Qt 6.8 *and* Ogre 14.5 with BitesQt. | Rejected: Ogre in distro repos is still 1.12-era; a Qt PPA is not a reproducible CI foundation. |
 
 **Implemented: versioned toolchain artifacts (§2.3).** `toolchain.yml` builds the
-Qt + Ogre trees once and publishes them as tarballs on an immutable release tag
-derived from the pinned versions plus `TOOLCHAIN_REVISION`, so a PR can never be
-built against a silently different Ogre than the one it was developed with. Every
-job consumes the same assets (with a source-build fallback where noted). The
-GHCR image (option A) was not adopted; it remains the longer-term option if the
-tarball restore ever becomes the bottleneck.
+Qt + Ogre trees once and publishes them as tarballs on a versioned release tag
+derived from the pinned versions plus `TOOLCHAIN_REVISION`, so a PR is built
+against the intended Ogre version. The release is not write-once: re-running the
+workflow for the same tag replaces its assets (`gh release upload --clobber`),
+so the tag identifies a recipe, not an immutable artifact — a bump still means a
+new tag. Every job consumes the same assets (with a source-build fallback where
+noted). The GHCR image (option A) was not adopted; it remains the longer-term
+option if the tarball restore ever becomes the bottleneck.
 
 Sketch of the option-A `ci/toolchain/Dockerfile` (not implemented — kept as the
 reference for the Ogre build flags the tarball recipe uses):
@@ -99,7 +101,7 @@ publishing.
 `toolchain.yml` triggers: `workflow_dispatch` (version/revision overrides) + a
 monthly `schedule` (security updates for the build inputs); it builds Qt + Ogre,
 verifies the expected install layout and publishes `qt-…tar.gz` / `ogre-…tar.gz` +
-`SHA256SUMS` as assets of an immutable release tag (§2.3).
+`SHA256SUMS` as assets of the versioned release tag
 
 ## 2. Workflow inventory
 
@@ -209,7 +211,7 @@ See §5 for the edition/licensing choice and the required setup.
 
 Manual dispatch + monthly schedule → build Qt 6.12.1 and Ogre v14.5.2 once →
 verify the expected install layout → pack them as `qt-…tar.gz` / `ogre-…tar.gz` with
-`SHA256SUMS` → publish as assets of the immutable release tag
+`SHA256SUMS` → publish as assets of the versioned release tag
 `toolchain-ogre-14.5.2-qt-6.12.1-v3`, derived at runtime from the pinned
 `OGRE_VERSION` / `QT_VERSION` plus a `TOOLCHAIN_REVISION` bumped only when the
 build recipe changes. Manual dispatch accepts `ogre_version`, `qt_version` and

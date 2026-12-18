@@ -1773,13 +1773,18 @@ Facts (checked against both registries):
   whether its install rules export the `Bites`/`BitesQt` CMake targets this component links.
 - Conan Center carries `ogre` only at **1.10.2** — unusable for 14.5 + Bites. A Conan path needs
   a self-maintained (or contributed) 14.5.x recipe first; Qt6 is fine in both registries.
-- `OgreQmlConfig.cmake.in` (§13) resolves every dependency with `pkg_check_modules`
+- *(Pre-#68 state, superseded by the checked item below — kept as the record of what the
+  refactor had to change.)* `OgreQmlConfig.cmake.in` (§13) resolved every dependency with
+  `pkg_check_modules`
   (OGRE>=14.5, OGRE-Bites, OGRE-BitesQt, OGRE-RTShaderSystem, OGRE-Overlay, sdl2, x11 xext xcb)
   plus a configure-time-baked `PKG_CONFIG_PATH` — neither package manager's CMake integration
-  works through that. This is the same seam §15 already named for Windows ("`find_package(Ogre)`/
+  worked through that. This is the same seam §15 already named for Windows ("`find_package(Ogre)`/
   imported-target alternative"); one refactor serves Conan, vcpkg and the vcpkg-Windows track.
-- The X11 dependency (`XcbSyncAck`, §14 — x11/xext/xcb) has to become an OS-gated condition in
-  the dependency list, not an unconditional requirement.
+  Current resolver: CMake config packages first (`find_package(OGRE …)`, `SDL2`), X11 via
+  `FindX11`, with the pkg-config path demoted to a per-dependency fallback.
+- *(Pre-#68 state, now done.)* The X11 dependency (`XcbSyncAck`, §14 — x11/xext/xcb) had to
+  become an OS-gated condition in the dependency list rather than an unconditional requirement;
+  it is gated to `UNIX AND NOT APPLE` in `cmake/OgreQmlDependencies.cmake`.
 
 Realistic order (each stage independently useful, strictly in this dependency order):
 

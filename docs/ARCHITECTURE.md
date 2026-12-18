@@ -183,9 +183,13 @@ headers pull in `volk`/`vk_mem_alloc`, which an Ogre install does not ship, so
 
 Ogre gates D3D11 at CMake level (`WIN32;DirectX11_FOUND`) and Metal (`APPLE`,
 ObjC++/ARC, `-framework Metal`). Qt's RHI is equally OS-bound: D3D11/D3D12 on
-Windows, Metal on macOS. Vulkan is the cross-platform renderer: the same
-`VulkanBackend` code covers Windows (build packaging only; the direct path's
-device adoption is the part to re-validate there).
+Windows, Metal on macOS. Vulkan is the cross-platform renderer in principle: the same
+`VulkanBackend` / `VulkanDirectBackend` code is meant to cover Windows, but that
+port is unvalidated — no run has happened there, the `mingw` CI job is
+compile-only (`#ifdef`-rot check, not runtime evidence), and the demo's platform
+guards in `demo/main.cpp` assume an X11 display and the `xcb` Qt plugin (or
+`wayland` for SDL), so running it on Windows needs those guards changed as well
+as build packaging and re-validation of the direct path's device adoption.
 
 What a new OS backend must do: implement the `OverlayBackend` contract with the
 platform's Qt APIs (`QQuickRenderTarget::fromD3D11Texture`,

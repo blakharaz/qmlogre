@@ -211,10 +211,11 @@ find_package(OgreQml REQUIRED)
 target_link_libraries(myapp PRIVATE OgreQml::ogreqml)
 ```
 
-The package config re-finds Qt and resolves Ogre, SDL2 and (on X11 platforms)
-X11 through CMake config packages first, with a per-dependency pkg-config
-fallback; the Ogre pkg-config directory recorded at build time is re-added, so a
-consumer needs no setup beyond `CMAKE_PREFIX_PATH`. The tree keeps that check reproducible: `examples/consumer/` is a small
+The package config re-finds Qt and resolves Ogre and SDL2 through CMake config
+packages first, X11 (on X11 platforms) through CMake's `FindX11` module, with a
+per-dependency pkg-config fallback; the Ogre pkg-config directory recorded at
+build time is re-added, so a consumer needs no setup beyond
+`CMAKE_PREFIX_PATH`. The tree keeps that check reproducible: `examples/consumer/` is a small
 external application (Bites host + `attachSceneManager()` + `setQmlSource()` + a QML bridge
 object) and `scripts/verify-installed-package.sh` runs the whole chain - build, install to a
 prefix, build the consumer against it, 5 s smoke run. Measured on this machine: 506 log lines,
