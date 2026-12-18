@@ -21,7 +21,7 @@ The plan is written against what the project actually needs:
 |---|---|---|
 | CMake ≥ 3.16, C++20 | `CMakeLists.txt` | trivial on any current runner |
 | Qt ≥ 6.8 (Gui/Core/Quick/QuickControls2/Qml/OpenGL) | `qt_standard_project_setup(REQUIRES 6.8)` | **not** in Ubuntu 26.04 apt (6.4) — must come from aqtinstall or a newer base image |
-| Ogre ≥ 14.5 with Bites, BitesQt, RTSS, Overlay, Vulkan plugin headers | `pkg_check_modules`, hardcoded `/usr/local/ogre` | **not packaged anywhere usable** — must be built from source once and reused |
+| Ogre ≥ 14.5 with Bites, BitesQt, RTSS, Overlay, Vulkan plugin headers | CMake package `OGRE` first (recorded dir preferred), pkg-config fallback | **not packaged anywhere usable** — must be built from source once and reused |
 | SDL2, X11/Xext/xcb, Vulkan loader headers | `pkg_check_modules` | plain apt packages |
 | A running X11/EGL session to *run* the app | `run.sh` (xcb + EGL_PLATFORM=x11) | headless smoke tests need Xvfb + Mesa software GL (llvmpipe) |
 | C/C++ analysis with SonarQube | this plan | edition choice is the one real decision — see §5 |

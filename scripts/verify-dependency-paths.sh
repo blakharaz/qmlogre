@@ -426,6 +426,32 @@ env -u PKG_CONFIG_PATH cmake -S "$work/imported-probe" -B "$work/imported-probe-
     -DOGREQML_EXPECTED_OGRE_CMAKE_DIR="$other_root/cmake" \
     >"$work/imported-probe.log" 2>&1 ||
     { cat "$work/imported-probe.log" >&2; exit 1; }
-echo "imported-target include root, recorded Ogre package and pre-imported targets passed"
+# The Ogre Vulkan plugin header search must be confined to the *selected*
+# Ogre: with a package whose include root has no RenderSystems/Vulkan and a
+# different installation supplying the header on CMAKE_PREFIX_PATH, the
+# project configure must report the direct path as unavailable.
+noplugin_root="$work/fake-ogre-noplugin"
+vuln_other="$work/fake-ogre-with-vulkan"
+make_fake_ogre "$noplugin_root/cmake" "$noplugin_root/include/OGRE" \
+    "$noplugin_root/lib/libOgreMain.so"
+mkdir -p "$vuln_other/include/OGRE/RenderSystems/Vulkan"
+: >"$vuln_other/include/OGRE/RenderSystems/Vulkan/OgreVulkanRenderSystem.h"
+env -u PKG_CONFIG_PATH cmake -S "$here" -B "$work/build-vuln-confine" $generator \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DOGRE_DIR="$noplugin_root/cmake" \
+    -DCMAKE_PREFIX_PATH="$vuln_other" >"$work/vuln-confine.log" 2>&1 ||
+    { cat "$work/vuln-confine.log" >&2; exit 1; }
+if ! grep -q "ogreqml: OGRE=cmake" "$work/vuln-confine.log"; then
+    echo "Vulkan-confinement probe did not resolve Ogre through the fake package:" >&2
+    grep -i "$ogreqml_tag" "$work/vuln-confine.log" >&2 || true
+    exit 1
+fi
+if ! grep -q "were not found - building without the direct" "$work/vuln-confine.log"; then
+    echo "direct Vulkan path enabled although the selected Ogre lacks the plugin headers:" >&2
+    grep -i "$ogreqml_tag" "$work/vuln-confine.log" >&2 || true
+    exit 1
+fi
+echo "imported-target include root, recorded Ogre package, pre-imported targets and" \
+     "Vulkan plugin-header confinement passed"
 
 echo "dependency-path check passed: prefix $prefix"

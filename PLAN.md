@@ -1828,6 +1828,8 @@ Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installe
   `OGREQML_PC_OGRE_INCLUDE_DIRS`. Found in review: without that output the pkg-config
   fallback only kept the direct Vulkan path alive through the hard-coded
   `/usr/local/ogre/include/OGRE` hint, so a custom Ogre prefix would have lost it silently.
+   (Corrected later: those hard-coded `PATHS` are gone — the plugin-header search is now
+   confined to the resolver-reported include root, see the fifth CodeRabbit round.)
 - `scripts/verify-dependency-paths.sh` (issue #68) measured here: mode 1 builds the consumer
   with pkg-config masked out of `PATH` entirely (a symlink dir of everything in `PATH`
   except `pkg-config`; `command -v pkg-config` fails) — configure prints
@@ -1980,6 +1982,20 @@ Measured for the dependency-path stage (issue #68, dev box, Ogre 14.5.2 installe
     come from the same mutable release tag; an in-place asset refresh
     overlapping a run can fail the checksum (fails closed, a retry recovers).
     The lane is compile-only and the publisher is this repo itself.
+  - Fifth round on `2d807b3` (no inline; 1 architecture finding, trivial):
+    `direct Vulkan backend can compile against a second Ogre installation's
+    plugin headers` — valid: `find_path(OGRE_VULKAN_PLUGIN_INCLUDE_DIR)` had
+    hard-coded `PATHS /usr/local/ogre/include/OGRE /usr/include/OGRE` plus the
+    default CMake search, so with a selected Ogre that lacks
+    `RenderSystems/Vulkan`, headers came from elsewhere. Mode 6 gained a
+    project-tree probe: fake Ogre package without plugin headers + a separate
+    prefix on `CMAKE_PREFIX_PATH` that has them. Red first: configure resolved
+    `OGRE=cmake` with the direct path silently enabled. Fixed by confining the
+    search to `HINTS <resolver OGRE_INCLUDE_DIRS>` with `NO_DEFAULT_PATH` (the
+    hard-coded PATHS predate the resolver's include-dir output); green: the
+    probe logs `were not found - building without the direct (zero-copy)
+    overlay path`, and the local + mingw lanes still enable
+    `OGREQML_HAS_VULKAN_DIRECT` against their real Ogre.
 - Re-verified after the resolver rename and Vulkan gate change, rebased onto
   `origin/main` (`d963ac7`, with #89): local
   `scripts/verify-dependency-paths.sh` modes 1–5 passed; fresh Release/Ninja and

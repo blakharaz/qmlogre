@@ -75,11 +75,16 @@ if(OGREQML_VULKAN_DIRECT)
     if(Vulkan_INCLUDE_DIRS AND NOT VULKAN_INCLUDE_DIRS)
         set(VULKAN_INCLUDE_DIRS "${Vulkan_INCLUDE_DIRS}")
     endif()
+    # The plugin header search stays confined to the selected Ogre's include
+    # root (reported by the resolver on both dependency paths). Searching the
+    # default paths or fixed install dirs could compile the direct backend
+    # against a *different* Ogre installation's layouts (measured: a selected
+    # Ogre without the plugin headers resolved them through the fixed paths).
     find_path(OGRE_VULKAN_PLUGIN_INCLUDE_DIR
         NAMES OgreVulkanRenderSystem.h
         HINTS ${OGREQML_DEPS_OGRE_INCLUDE_DIRS}
-        PATHS /usr/local/ogre/include/OGRE /usr/include/OGRE
-        PATH_SUFFIXES RenderSystems/Vulkan OGRE/RenderSystems/Vulkan)
+        PATH_SUFFIXES RenderSystems/Vulkan OGRE/RenderSystems/Vulkan
+        NO_DEFAULT_PATH)
     if(VULKAN_INCLUDE_DIRS AND OGRE_VULKAN_PLUGIN_INCLUDE_DIR)
         set(OGREQML_VULKAN_DIRECT_ENABLED ON)
     else()
