@@ -266,7 +266,8 @@ PR wall time: ~5–8 min for the whole matrix in parallel.
 
 `CMakeLists.txt` registers 23 headless CTest suites under `tests/` (Qt Test,
 no Ogre, display or GPU); every matrix leg runs them and the sonar leg runs the
-gcov-instrumented set for coverage. The harness arrived in this order:
+gcov-instrumented set — unit tests **plus the `smoke_overlay_gl` run** — for
+coverage (see 2b). The harness arrived in this order:
 
 1. **Pure-logic unit tests** — *shipped with issue #3*: a `tests/` subdir,
    `enable_testing()` + CTest + Qt Test (`Qt6::Test`), run in every build leg. The GPU-independent
@@ -304,6 +305,25 @@ gcov-instrumented set for coverage. The harness arrived in this order:
    through EGL), and the job runs a non-gating GL probe (`glxinfo -B` + an EGL
    init/pbuffer/context program) whose log is uploaded next to the smoke log, so the external
    risk of that leg is readable without re-running it.
+2b. **Coverage producer, current shape** — the sonar leg runs
+   `ctest … -LE vulkan` (all unit tests + the GL smoke run) in its gcov build, then
+   `gcovr --filter 'ogreqml/' --exclude 'demo/' --exclude 'tests/' --sonar`.
+   Measured with gcov on the dev machine (instrumented build, the three smoke paths run
+   through `run.sh`, PLAN.md §18 has the setup): the unit tests alone execute only the
+   inline seam-header set — the component's GPU-glue translation units compile
+   instrumented but never run, so they sit blank and the Sonar metric lands in the low
+   double digits. Adding the `smoke_overlay_gl` run moves every above-the-seam TU off
+   zero; the two Vulkan smoke runs (registered with the extra `vulkan` label) are the
+   only thing that ever executes `Vulkan*.cpp`, but they stay out of the gating legs —
+   software Vulkan is proven on runners only by the non-gating nightly (item 3), which
+   builds nothing with gcov, so the coverage report has no data for those TUs. The
+   smoke run *executes* `demo/` as the vehicle, but gcovr's filter and
+   `sonar.coverage.exclusions=demo/**` keep the demo out of the metric — its lines are
+   not part of the coverage denominator at all. Remaining known zeros in the report:
+   `Vulkan*.cpp` (the nightly runs those paths, but that build is not gcov-instrumented
+   and stays non-gating by design), and `QmlPanelOverlayElement.cpp`, which the demo
+   never links (the OverlayManager-based path has no caller in-tree, so no gcda is
+   ever written for it).
 3. **Nightly track — shipped as `.github/workflows/nightly.yml` (issue #8).** Three
    non-gating categories, scheduled `04:37 UTC` + `workflow_dispatch` (once the file is
    on `main`, dispatch on a PR branch is the pre-merge check for later changes; a new

@@ -356,6 +356,33 @@ if(OGREQML_BUILD_TESTS AND OGREQML_BUILD_DEMO)
             # that hangs (a config dialog waiting for input, a dead windowing host).
             TIMEOUT 180
             LABELS "smoke")
+
+        # The same verdict on the two Vulkan paths (readback = VulkanBackend.cpp,
+        # --direct = VulkanDirectBackend.cpp). These runs are the only thing that
+        # ever executes those translation units (measured with a gcov-instrumented
+        # build on the dev machine; setup recorded in PLAN.md §18).
+        # The extra "vulkan" label keeps them out of every CI leg for now: the
+        # runner image has no Vulkan driver ("vkCreateInstance: Found no
+        # drivers!", PLAN.md §18); enabling them in CI means proving the runs on
+        # lavapipe (mesa-vulkan-drivers) first.
+        add_test(NAME smoke_overlay_vulkan
+                 COMMAND ${OGREQML_XVFB_RUN} -a
+                         $<TARGET_FILE:${PROJECT_NAME}>
+                         --renderer=Vulkan --no-media --frames=60 --exit)
+        set_tests_properties(smoke_overlay_vulkan PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1"
+            TIMEOUT 180
+            LABELS "smoke;vulkan")
+        if(OGREQML_VULKAN_DIRECT_ENABLED)
+            add_test(NAME smoke_overlay_vulkan_direct
+                     COMMAND ${OGREQML_XVFB_RUN} -a
+                             $<TARGET_FILE:${PROJECT_NAME}>
+                             --renderer=Vulkan --direct --no-media --frames=60 --exit)
+            set_tests_properties(smoke_overlay_vulkan_direct PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1"
+                TIMEOUT 180
+                LABELS "smoke;vulkan")
+        endif()
     else()
         message(STATUS "ogreqml: no xvfb-run found - the headless smoke case is not registered "
                        "(run ./run.sh to check the overlay on a real display)")
