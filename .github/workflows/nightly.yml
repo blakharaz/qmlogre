@@ -1,0 +1,441 @@
+# Nightly verification track (issue #8, CI_PLAN.md §4.3): three categories, none
+# of them ever part of ci-gate — a red here cannot block a PR; it is triaged via
+# a tracking issue instead (the `report` job files/updates it).
+#
+#   1. vulkan-lavapipe   - the real binary on the Vulkan render system under
+#                          software Vulkan (lavapipe): readback path and the
+#                          opt-in --direct zero-copy path, each one run carrying
+#                          both the verdict (--frames/--exit) and a screenshot
+#                          artifact. Measured on the runner image in a container
+#                          before this workflow existed (PLAN.md §20): 60-frame
+#                          run 2 s, 600-frame run + grab 10 s, both paths PASSED.
+#   2. toolchain-refresh - rebuild the frozen Qt + Ogre recipe (the toolchain.yml
+#                          one) against the *current* base image, with no caches,
+#                          then configure/build this repo and the unit tests
+#                          against the fresh trees. It publishes nothing: it
+#                          answers "would a toolchain bump still build today",
+#                          which is what base-image rot would break next.
+#   3. report            - green/red summary per category + the tracking issue.
+#
+# Scheduled runs only fire on the default branch; `workflow_dispatch` on a PR
+# branch is how a change to this file itself is verified before merge.
+# No concurrency block: a manual verification must never cancel the scheduled
+# evidence run (and vice versa) — they are independent measurements.
+
+name: Nightly
+
+on:
+  schedule:
+    - cron: '37 4 * * *'   # 04:37 UTC, off the :00/:30 schedule congestion
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Same pinned inputs as ci.yml/toolchain.yml (repo variables override).
+  QT_VERSION: ${{ vars.QT_VERSION || '6.12.1' }}
+  OGRE_VERSION: ${{ vars.OGRE_VERSION || 'v14.5.2' }}
+  TOOLCHAIN_REVISION: ${{ vars.TOOLCHAIN_REVISION || 'v3' }}
+  QT_DIR: /opt/Qt
+  OGRE_PREFIX: /usr/local/ogre
+  # Lavapipe (software Vulkan) ICD, shipped by mesa-vulkan-drivers. Path
+  # measured on ubuntu:26.04 (device "llvmpipe (LLVM 22.1.2, 256 bits)").
+  LVP_ICD: /usr/share/vulkan/icd.d/lvp_icd.json
+  # Debian sid snapshot of ICU 73 (as in ci.yml): aqt's Qt binaries link ICU 73.
+  ICU73_DEB_URL: https://snapshot.debian.org/archive/debian/20230617T000000Z/pool/main/i/icu/libicu73_73.2-1_amd64.deb
+  ICU73_DEB_SHA256: 2ae3e9cb9ff6999c856177c1c49473c4b0d45a41672aca62ed07bf52a2fb0c1d
+
+jobs:
+  # The software-Vulkan smoke: what the gating `smoke` job does for GL3Plus +
+  # llvmpipe, here for the Vulkan render system + lavapipe, both overlay paths.
+  # CI_PLAN §4: "software Vulkan on runners is flakier than software GL, so it
+  # earns coverage without blocking PRs" — that is why this job lives here and
+  # not in ci.yml.
+  vulkan-lavapipe:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      # The gating smoke job's runtime closure (kept in sync with it: same
+      # packages, measured against the toolchain tarball's NEEDED union and Qt's
+      # xcb plugin, PLAN.md §18) plus lavapipe and vulkan-tools. mesa-vulkan-
+      # drivers also ships hardware ICDs; VK_ICD_FILENAMES below pins lavapipe
+      # so the run cannot silently land on another driver.
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config ccache \
+            libglvnd-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxcb1-dev libxrandr2 \
+            libvulkan-dev \
+            libfreetype6-dev \
+            libsdl2-dev libpugixml1v5 \
+            xvfb x11-utils imagemagick mesa-utils \
+            libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xinput0 \
+            libxcb-xkb1 libx11-xcb1 libxkbcommon0 libxkbcommon-x11-0 \
+            mesa-vulkan-drivers vulkan-tools
+
+      - name: Prepare install directories
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
+
+      # Read-only consumers of the PR-warmed toolchain caches (actions/cache/
+      # restore never saves, so `deps` stays the producer), with the same
+      # release-tarball fallback the smoke job uses on a cache miss.
+      - name: Cache Qt
+        id: cache-qt
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Cache Ogre
+        id: cache-ogre
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Fetch toolchain packages on a cache miss
+        run: |
+          tag="toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}"
+          if [ '${{ steps.cache-qt.outputs.cache-hit }}' != 'true' ]; then
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/${{ github.repository }}/releases/download/$tag/qt-${QT_VERSION}-gcc_64.tar.gz" \
+              -o "$RUNNER_TEMP/qt.tgz" \
+              || { echo "::error::no cached Qt and release package '$tag' is unavailable"; exit 1; }
+            tar -xzf "$RUNNER_TEMP/qt.tgz" -C /opt
+          fi
+          if [ '${{ steps.cache-ogre.outputs.cache-hit }}' != 'true' ]; then
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/${{ github.repository }}/releases/download/$tag/ogre-${OGRE_VERSION}.tar.gz" \
+              -o "$RUNNER_TEMP/ogre.tgz" \
+              || { echo "::error::no cached Ogre and release package '$tag' is unavailable"; exit 1; }
+            tar -xzf "$RUNNER_TEMP/ogre.tgz" -C /usr/local
+          fi
+
+      # Same ccache key as the gcc/Release legs (build matrix + smoke job): the
+      # nightly builds the same configuration the dev machine uses.
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-gcc-Release-v1
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      - name: Build
+        run: cmake --build build --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      # Non-gating environment probe next to the run log (same role as the
+      # smoke job's GLX/EGL probe): which Vulkan device the ICD pin really
+      # resolves to on today's runner image.
+      - name: Probe lavapipe (non-gating)
+        env:
+          VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/vulkan-artifacts-probe"
+          {
+            echo "--- vulkaninfo --summary (VK_ICD_FILENAMES=$VK_ICD_FILENAMES) ---"
+            vulkaninfo --summary
+          } > "$RUNNER_TEMP/vulkan-artifacts-probe/vulkaninfo.log" 2>&1 || true
+          grep -E 'apiVersion|deviceName|driverInfo' \
+            "$RUNNER_TEMP/vulkan-artifacts-probe/vulkaninfo.log" || true
+
+      # One capture script, two runs (readback, then --direct). The run itself
+      # is the verdict — `--frames=600 --exit` exits 0 only when the overlay
+      # pumped a frame inside the budget (PLAN.md §18) — and the same run hands
+      # over the screenshot artifact mid-budget, so the job needs one run per
+      # path, not a verdict run plus a capture run. Measured on the runner image
+      # (container probe, PLAN.md §20): readiness at 1 s, grab at +3 s, run ends
+      # at ~10 s; screenshot statistics mean=0.119 stddev=0.133 on both paths.
+      # The screenshot stays an artifact for a human: the only automated
+      # question asked of it is whether it is a flat colour (stddev=0), same
+      # rule as the smoke job — panel presence/placement is the user's checklist.
+      - name: Prepare capture script
+        run: |
+          cat > "$RUNNER_TEMP/capture.sh" <<'EOS'
+          #!/bin/sh
+          out=$1
+          shift
+          # The outer bound catches a hung run (config dialog, dead windowing
+          # host); a completed run ends itself at its frame budget, which is
+          # also what makes the ordered teardown and the `Smoke run` verdict
+          # line appear in this log.
+          timeout 240s "$@" > "$out/app.log" 2>&1 &
+          app=$!
+          i=0
+          while [ "$i" -lt 120 ] && ! grep -q 'Overlay path:' "$out/app.log" 2>/dev/null; do
+            i=$((i + 1))
+            sleep 1
+          done
+          sleep 3
+          # Two grabbers, both timeout-bounded (xwd first: measured working on
+          # the runner; `import` can hang waiting for an interactive pick —
+          # measured locally, smoke job comment). A missing frame is not an
+          # error: the log carries the verdict.
+          timeout 20s sh -c 'xwd -root -silent | convert xwd:- png:-' > "$out/screenshot.png" 2>/dev/null ||
+            timeout 20s import -window root "$out/screenshot.png" 2>/dev/null || true
+          if [ -s "$out/screenshot.png" ]; then
+            mean=$(identify -format '%[fx:mean]' "$out/screenshot.png" 2>/dev/null || true)
+            stddev=$(identify -format '%[fx:standard_deviation]' "$out/screenshot.png" 2>/dev/null || true)
+            echo "captured $(identify -format '%wx%H depth=%z' "$out/screenshot.png") mean=$mean stddev=$stddev"
+            if [ "$stddev" = "0" ]; then
+              echo "::warning::the captured frame is one flat colour - nothing was composited into it"
+            fi
+          else
+            rm -f "$out/screenshot.png" # a failed grab leaves an empty file behind
+            echo "::warning::no screenshot captured - the log artifact still tells the story"
+          fi
+          wait "$app"
+          status=$?
+          echo "app exit=$status"
+          grep -E 'Using render system|Overlay path|Smoke run' "$out/app.log" || true
+          # Belt against a silent green: --frames/--exit logs its verdict at
+          # the same time it exits 0, so exit 0 without that line means the
+          # run we think we measured is not the run that happened.
+          if [ "$status" = "0" ] && ! grep -q 'Smoke run PASSED' "$out/app.log"; then
+            echo "::error::the run exited 0 without a 'Smoke run PASSED' line"
+            exit 1
+          fi
+          exit "$status"
+          EOS
+          chmod +x "$RUNNER_TEMP/capture.sh"
+
+      # run.sh is the only launch path (AGENTS.md rule): it exports the Qt/Ogre
+      # GL pairing (QT_QPA_PLATFORM=xcb, EGL_PLATFORM=x11, QT_XCB_GL_INTEGRATION
+      # =xcb_egl, QT_ASSUME_STDERR_HAS_CONSOLE=1); the step env adds the two
+      # pins this leg owns — software GL for the Qt side and the lavapipe ICD
+      # for the Ogre side.
+      - name: Vulkan readback run (verdict + frame)
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
+        run: |
+          out="$RUNNER_TEMP/vulkan-artifacts-readback"
+          mkdir -p "$out"
+          xvfb-run -a "$RUNNER_TEMP/capture.sh" "$out" ./run.sh --renderer=vulkan --no-media --frames=600 --exit
+
+      - name: Vulkan direct run (verdict + frame)
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
+        run: |
+          out="$RUNNER_TEMP/vulkan-artifacts-direct"
+          mkdir -p "$out"
+          xvfb-run -a "$RUNNER_TEMP/capture.sh" "$out" ./run.sh --renderer=vulkan --direct --no-media --frames=600 --exit
+
+      - name: Upload Vulkan artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-vulkan
+          path: |
+            ${{ runner.temp }}/vulkan-artifacts-probe/
+            ${{ runner.temp }}/vulkan-artifacts-readback/
+            ${{ runner.temp }}/vulkan-artifacts-direct/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Rebuild the pinned toolchain from the frozen recipe on today's runner image.
+  # Deliberately cache-free in both directions: the whole point is to build
+  # against the refreshed base image (restoring the PR-warmed trees would re-run
+  # the same recipe against the same state and prove nothing), and a half-built
+  # tree from a failed refresh must never be saved under the keys PR jobs
+  # restore. Publishes nothing — the release assets are toolchain.yml's job,
+  # version-pinned; this job only answers "does the recipe still build?".
+  # Consumer tail: this repo configured/built against the fresh trees and the
+  # unit tests run, so a recipe that builds but breaks consumption is red too.
+  toolchain-refresh:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config git ccache \
+            python3 python3-pip pipx \
+            libglvnd-dev libgl1-mesa-dev libglu1-mesa-dev mesa-common-dev \
+            libgles2-mesa-dev mesa-vulkan-drivers \
+            libvulkan-dev libvulkan-volk-dev glslang-dev spirv-tools \
+            spirv-headers \
+            libx11-dev libxext-dev libxcb1-dev libxcursor-dev libxrandr-dev \
+            libxi-dev libxtst-dev libxkbcommon-dev \
+            libfreetype6-dev libpugixml-dev libzzip-dev \
+            libsdl2-dev
+
+      - name: Prepare install directories
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
+
+      # Record the build inputs before anything is built: when this job goes
+      # red after being green, the dpkg/compiler deltas are the bisect starting
+      # point, and they go into the report artifact.
+      - name: Record the base image
+        run: |
+          rep="$RUNNER_TEMP/refresh-report"
+          mkdir -p "$rep"
+          {
+            date -u
+            cat /etc/os-release | head -3
+            gcc --version | head -1
+            cmake --version | head -1
+            ninja --version
+            dpkg-query -W 'libc6' 'g++' 'libglvnd-dev' 'libvulkan-dev' \
+              'glslang-dev' 'spirv-tools' 'libfreetype6-dev' 'libzzip-dev' \
+              'libpugixml-dev' 'libsdl2-dev' 2>&1 || true
+          } > "$rep/base-image.txt"
+          cat "$rep/base-image.txt"
+
+      # The toolchain.yml recipe verbatim (keep the two in sync; toolchain.yml
+      # stays the publisher, this job the fresh-environment proof).
+      - name: Install Qt ${{ env.QT_VERSION }} (aqtinstall)
+        run: |
+          pipx run --spec aqtinstall==3.3.0 aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O "$QT_DIR" \
+            --archives qtbase qtdeclarative qtshadertools qtsvg
+
+      - name: Vendor ICU 73 runtime into the Qt tree
+        run: |
+          qtlib="$QT_DIR/$QT_VERSION/gcc_64/lib"
+          curl --proto '=https' --tlsv1.2 -fsSL "$ICU73_DEB_URL" -o "$RUNNER_TEMP/libicu73.deb"
+          echo "$ICU73_DEB_SHA256  $RUNNER_TEMP/libicu73.deb" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/icu" && (cd "$RUNNER_TEMP/icu" && ar x ../libicu73.deb)
+          tar -xf "$RUNNER_TEMP/icu/data.tar.xz" -C "$RUNNER_TEMP/icu"
+          cp -a "$RUNNER_TEMP/icu"/usr/lib/*/libicu{data,i18n,uc}.so.73* "$qtlib/"
+
+      - name: Build and install Ogre ${{ env.OGRE_VERSION }}
+        run: |
+          git clone --depth 1 --branch "$OGRE_VERSION" https://github.com/OGRECave/ogre
+          cmake -S ogre -B ogre-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$OGRE_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64" \
+            -DOGRE_BUILD_DEPENDENCIES=OFF \
+            -DOGRE_BUILD_SAMPLES=OFF \
+            -DOGRE_BUILD_TESTS=OFF \
+            -DOGRE_BUILD_RENDERSYSTEM_GL=ON \
+            -DOGRE_BUILD_RENDERSYSTEM_GL3PLUS=ON \
+            -DOGRE_BUILD_RENDERSYSTEM_VULKAN=ON \
+            -DOGRE_BUILD_PLUGIN_GLSLANG=ON \
+            -DOGRE_BUILD_COMPONENT_OVERLAY=ON \
+            -DOGRE_BUILD_COMPONENT_BITES=ON \
+            -DOGRE_BUILD_COMPONENT_RTSHADERSYSTEM=ON
+          cmake --build ogre-build --parallel
+          cmake --install ogre-build
+
+      - name: Verify the dependency trees
+        run: |
+          rep="$RUNNER_TEMP/refresh-report"
+          export PKG_CONFIG_PATH="$OGRE_PREFIX/lib/pkgconfig"
+          pkg-config --modversion OGRE OGRE-Bites OGRE-BitesQt \
+            OGRE-RTShaderSystem OGRE-Overlay | tee "$rep/pkgconfig-versions.txt"
+          test -f "$OGRE_PREFIX/include/OGRE/RenderSystems/Vulkan/OgreVulkanRenderSystem.h"
+          test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/cmake/Qt6/Qt6Config.cmake"
+          test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/libicui18n.so.73"
+
+      # Consumption tail: the configuration the dev machine and the smoke job
+      # use, against the *fresh* trees this job just built. The unit suites run
+      # (`-LE smoke`: the xvfb case needs the runtime closure the build legs
+      # deliberately do not install — the Vulkan job above owns running things).
+      - name: Build this repo against the fresh toolchain
+        run: |
+          rep="$RUNNER_TEMP/refresh-report"
+          cmake -S . -B build-refresh -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+            -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64" \
+            > "$rep/configure.log" 2>&1
+          grep -E 'ogreqml:' "$rep/configure.log" || true
+          cmake --build build-refresh --parallel
+          find build-refresh -name 'VulkanDirectBackend.cpp.o' | grep -q . \
+            || { echo "::error::the fresh toolchain did not enable the Vulkan direct path"; exit 1; }
+          ctest --test-dir build-refresh --output-on-failure -LE smoke \
+            | tee "$rep/ctest.log"
+          grep -q '100% tests passed' "$rep/ctest.log" \
+            || { echo "::error::unit tests failed against the fresh toolchain"; exit 1; }
+
+      - name: Upload refresh report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-toolchain-refresh
+          path: ${{ runner.temp }}/refresh-report/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # The nightly report: green/red per category in the run summary, plus the
+  # tracking issue that keeps a red actionable without ever gating a PR
+  # (#8's acceptance rule). One rolling issue, deduplicated by its exact title:
+  # every red run appends a comment with its results and its run link.
+  report:
+    runs-on: ubuntu-26.04
+    needs: [vulkan-lavapipe, toolchain-refresh]
+    if: always()
+    permissions:
+      contents: read
+      issues: write
+    env:
+      VULKAN: ${{ needs.vulkan-lavapipe.result }}
+      REFRESH: ${{ needs.toolchain-refresh.result }}
+    steps:
+      - name: Write the category summary
+        run: |
+          {
+            echo "## Nightly results"
+            echo ""
+            echo "| category | result |"
+            echo "|---|---|"
+            echo "| vulkan-lavapipe (readback + --direct under lavapipe) | $VULKAN |"
+            echo "| toolchain-refresh (recipe rebuild + consumption) | $REFRESH |"
+            echo ""
+            echo "Artifacts: \`nightly-vulkan\` (app logs, captured frames, the lavapipe probe), \`nightly-toolchain-refresh\` (base-image record, pkg-config versions, ctest log)."
+            echo ""
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Track a red nightly via issue
+        if: env.VULKAN != 'success' || env.REFRESH != 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          title="Nightly CI failure tracking"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          existing=$(gh issue list -R "$GITHUB_REPOSITORY" \
+            --search "state:open in:title \"$title\"" --json number --jq '.[0].number // ""')
+          {
+            echo "Nightly run $run_url ended red."
+            echo ""
+            echo "| category | result |"
+            echo "|---|---|"
+            echo "| vulkan-lavapipe | $VULKAN |"
+            echo "| toolchain-refresh | $REFRESH |"
+            echo ""
+            echo "Nightly jobs never gate PRs (CI_PLAN.md §4.3); artifacts are on the run page: \`nightly-vulkan\`, \`nightly-toolchain-refresh\`."
+          } > "$RUNNER_TEMP/issue-body.md"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/issue-body.md"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" \
+              --label ci --label infrastructure --body-file "$RUNNER_TEMP/issue-body.md"
+          fi

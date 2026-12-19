@@ -10,7 +10,8 @@ Qt 6.12.1. The SonarQube Cloud scan uses `sonar-project.properties` and
 `sonarqube-scan-action` (§5); it fails closed until `SONAR_TOKEN` is set.
 Scope: everything GitHub runs per PR and per push to `main` for `blakharaz/qmlogre`,
 including SonarQube static analysis. Release packaging is out of scope (a later
-phase can add it). The remaining open item is the nightly job set (#8, §4).
+phase can add it). The nightly job set (#8, §4) landed as `.github/workflows/nightly.yml`
+— PLAN.md §20 carries the measured facts.
 
 The plan is written against what the project actually needs:
 
@@ -109,6 +110,8 @@ verifies the expected install layout and publishes `qt-…tar.gz` / `ogre-…tar
 .github/workflows/
   ci.yml          # every PR + push to main: fast lane, build matrix, Sonar scan
   toolchain.yml   # on demand / monthly: build+publish the Qt/Ogre tarballs
+  nightly.yml     # daily + on demand: the non-gating nightly track (#8) — never
+                  # part of ci-gate; a red files/updates a tracking issue
 ```
 
 The Sonar scan is a **dedicated job in `ci.yml`** (no second workflow): it runs on
@@ -296,9 +299,37 @@ gcov-instrumented set for coverage. The harness arrived in this order:
    through EGL), and the job runs a non-gating GL probe (`glxinfo -B` + an EGL
    init/pbuffer/context program) whose log is uploaded next to the smoke log, so the external
    risk of that leg is readable without re-running it.
-3. **Optional / non-gating:** nightly job running the Vulkan path under lavapipe
-   (`VK_ICD_FILENAMES` → `lvp_icd.json`), since software Vulkan on runners is
-   flakier than llvmpipe GL (open, #8). Screenshot artifacts per smoke run *shipped* with the `smoke`
+3. **Nightly track — shipped as `.github/workflows/nightly.yml` (issue #8).** Three
+   non-gating categories, scheduled `04:37 UTC` + `workflow_dispatch` (dispatch on a PR
+   branch is how the workflow itself is verified pre-merge — schedules only fire on the
+   default branch):
+   - `vulkan-lavapipe`: the real binary on the **Vulkan render system** under software
+     Vulkan (`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`, from
+     `mesa-vulkan-drivers`), **both** overlay paths — the readback default and the opt-in
+     `--direct` zero-copy path. One run per path carries the verdict (`--frames=600
+     --exit`, exit 0 only with a pumped frame — the same rule as the gating smoke, plus a
+     belt asserting the `Smoke run PASSED` line accompanies exit 0) and hands over a
+     screenshot artifact through the smoke job's two-grabber capture script; the flat-frame
+     `stddev=0` warning is the only automated question asked of the image, panel
+     presence/placement stays the user's checklist. A non-gating `vulkaninfo --summary`
+     probe records which device the pin resolves to. This closes §4's original "nightly
+     lavapipe" item and extends it to `--direct` — measured working under lavapipe before
+     the workflow existed (PLAN.md §20).
+   - `toolchain-refresh`: rebuilds the pinned Qt + Ogre recipe against the **current**
+     runner image, deliberately cache-free in both directions (a refresh that restored the
+     PR-warmed trees would re-measure nothing; a half-built tree from a failed refresh must
+     never be saved under keys the PR jobs restore). This matters more than it looks:
+     `toolchain.yml` restores those same cache keys on its monthly run, so the full recipe
+     only re-executes after a cache eviction — the nightly is the regular fresh-environment
+     proof the pinned release otherwise never gets. The job publishes nothing (the release
+     assets stay toolchain.yml's job) and ends with a consumption tail: this repo
+     configured/built against the fresh trees + the unit suites (`ctest -LE smoke`), with a
+     report artifact (base-image record, pkg-config versions, logs).
+   - `report`: per-category green/red in the run summary; a red creates or comments a
+     single rolling tracking issue (deduplicated by its exact title, labels `ci` +
+     `infrastructure`) — #8's acceptance rule: a nightly red never blocks a PR merge, but
+     is triaged via a tracked issue.
+4. **Optional / non-gating:** Screenshot artifacts per smoke run *shipped* with the `smoke`
    job — free visual regression eyeballing for a rendering prototype — captured by two
    `timeout`-bounded grabbers and never gating: a session that will not hand over its root
    pixels must not stall the pipeline (measured locally: ImageMagick 7's `import -window`
@@ -411,6 +442,9 @@ deletion disabled, squash-only merges.
 
 When a new gating job is added, it must be added to `ci-gate`'s `needs` and
 result-check list — that is the only required status check on `main`.
+The `nightly.yml` jobs are deliberately **not** wired into `ci-gate`: the nightly
+track can never gate a PR (#8's acceptance rule); its reds surface as run-summary
+failures and the rolling tracking issue.
 PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 
 ## 7. Decisions to make before implementing
@@ -451,7 +485,9 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
    merge; missing `SONAR_TOKEN` is an error, never a silent skip.
 5. **Hygiene** — style portion done: `.clang-format`, fast `style` job with
    clang-format + qmllint, wired into `ci-gate`; README carries the CI and
-   Quality Gate badges. Remaining: the nightly lavapipe job (#8).
+   Quality Gate badges. Nightly portion done: the lavapipe Vulkan track, the
+   toolchain refresh and the tracking-issue report shipped with issue #8
+   (`.github/workflows/nightly.yml`, PLAN.md §20).
 
 ## 9. Open risks
 
