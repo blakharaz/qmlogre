@@ -73,7 +73,7 @@ jobs:
             libvulkan-dev \
             libfreetype6-dev \
             libsdl2-dev libpugixml1v5 \
-            xvfb x11-utils imagemagick mesa-utils \
+            xvfb x11-utils imagemagick \
             libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
