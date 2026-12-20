@@ -151,6 +151,39 @@ private slots:
         QVERIFY(flow.publish(fresh));
     }
 
+    void tokensCannotCrossBetweenFlows() const
+    {
+        // Two rotations side by side: tokens carry flow identity too, so a token from one
+        // machine can never publish or abort another's slot, even where (slot, stamp)
+        // would otherwise collide.
+        ThreadedHandover a(2);
+        ThreadedHandover b(2);
+        const auto ta = *a.acquireForWriting();
+        const auto tb = *b.acquireForWriting();
+        QVERIFY(!b.publish(ta));
+        QVERIFY(!b.abort(ta));
+        QVERIFY(!a.publish(tb));
+        QVERIFY(!a.abort(tb));
+        QCOMPARE(int(b.slot(tb.slot).phase), int(SlotPhase::Producing));
+        QCOMPARE(b.lastPublishedSequence(), std::uint64_t(0));
+        QVERIFY(b.publish(tb));
+    }
+
+    void assignmentCannotReviveTokens() const
+    {
+        // Rebuilding the machine by assignment must not rewind the stamp space: an old
+        // token may not match a fresh flow's acquisition.
+        ThreadedHandover flow(1);
+        const auto stale = *flow.acquireForWriting();
+        flow = ThreadedHandover(1);
+        const auto fresh = *flow.acquireForWriting();
+        QCOMPARE(fresh.slot, stale.slot);
+        QVERIFY(!flow.publish(stale));
+        QVERIFY(!flow.abort(stale));
+        QCOMPARE(int(flow.slot(fresh.slot).phase), int(SlotPhase::Producing));
+        QVERIFY(flow.publish(fresh));
+    }
+
     void staleAcquisitionCannotTouchAPriorSlotsReuse() const
     {
         // Same rotation, no rebuild: a token from an earlier acquisition of the slot is

@@ -37,8 +37,10 @@ struct SlotRecord
 /// The index alone is not an identity: across a setSlotCount() rebuild, or after the slot
 /// completed and was acquired again, the same index belongs to a different acquisition -
 /// and a stale token could then abort or publish a buffer a newer producer is writing
-/// (PR #95 review, third measured bug class of this shape). The stamp is drawn from a
-/// counter that spans the object's whole life, so no token survives its acquisition.
+/// (PR #95 review, third measured bug class of this shape). The stamp comes from a
+/// program-wide counter, so it never repeats - not for a later acquisition of this
+/// machine, not after rebuilding it by assignment, and never across two
+/// ThreadedHandover instances whose tokens could otherwise collide.
 struct AcquireToken
 {
     int slot{};
@@ -134,7 +136,7 @@ public:
             if (s.phase == SlotPhase::Free)
             {
                 s.phase = SlotPhase::Producing;
-                s.stamp = ++lastStamp_;
+                s.stamp = nextStamp();
                 return AcquireToken{s.index, s.stamp};
             }
         }
@@ -220,6 +222,16 @@ private:
         return count < 1 ? 1 : count;
     }
 
+    /// Stamps are program-wide, not per-machine: tokens of one flow can never be mistaken
+    /// for another's, and rebuilding a machine (assignment) cannot rewind the stamp space.
+    /// Like everything here the counter assumes the backend serializes entry to the
+    /// machine - it records mistakes, it does not lock.
+    static std::uint64_t nextStamp()
+    {
+        static std::uint64_t counter = 0;
+        return ++counter;
+    }
+
     void refreshIndexes()
     {
         for (std::size_t i = 0; i < slots_.size(); ++i)
@@ -228,6 +240,5 @@ private:
 
     std::vector<SlotRecord> slots_;
     std::uint64_t lastSequence_ = 0;
-    std::uint64_t lastStamp_ = 0;
     int dropped_ = 0;
 };
