@@ -13,7 +13,7 @@ foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_hidpi_sc
              test_backend_selection test_swapchain_log_filter test_primary_window_watch
              test_panel_material_rules test_overlay_naming test_target_registry
              test_host_pump_rules test_qml_source_resolution test_item_tree_lookup
-             test_pixel_layout test_threaded_handover)
+             test_pixel_layout test_threaded_handover test_render_target_rules)
     add_executable(${name} ${name}.cpp)
     set_target_properties(${name} PROPERTIES AUTOMOC ON)
     # The pure helpers are component-internal headers; tests include them from

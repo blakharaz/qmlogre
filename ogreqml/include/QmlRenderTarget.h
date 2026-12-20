@@ -16,6 +16,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include <Ogre.h>
 #include <OgreInput.h>
@@ -279,6 +280,9 @@ private:
     /// ratio to install, committed only once the resize succeeds.
     void resizeDirect(int w, int h, qreal dpr);
     void destroyOgreTexture();
+    /// Frees direct-mode textures whose image the scene graph may still reference
+    /// until a frame through the replacement was handed over (RenderTargetRules.h).
+    void releasePendingTextures();
     /// Shared implementation of resize()/setDevicePixelRatio(): applies a logical
     /// size and ratio together and only allocates once at the final geometry.
     void applyGeometry(int w, int h, qreal dpr);
@@ -294,6 +298,10 @@ private:
 
     Ogre::TexturePtr mTexture;
     Ogre::String mTexName;
+    /// Direct-mode textures superseded by a resize but not yet safe to free: the
+    /// scene graph may still reference their image until a frame rendered through
+    /// the replacement was handed over.
+    std::vector<Ogre::String> mRetiredTextures;
     int mTexCounter = 0;
     /// Allocated texture dimensions; >= mWidth/mHeight and only ever grow.
     int mTexW = 0;

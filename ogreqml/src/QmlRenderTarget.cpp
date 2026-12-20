@@ -8,6 +8,7 @@
 #include "ItemTreeLookup.h"
 #include "OverlayScaling.h"
 #include "QmlSourceResolution.h"
+#include "RenderTargetRules.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -60,6 +61,7 @@ QmlRenderTarget::~QmlRenderTarget()
     }
 
     destroyOgreTexture();
+    releasePendingTextures();
 }
 
 void QmlRenderTarget::destroyOgreTexture()
@@ -68,6 +70,13 @@ void QmlRenderTarget::destroyOgreTexture()
         Ogre::TextureManager::getSingleton().remove(mTexName);
     mTexName.clear();
     mTexture.reset();
+}
+
+void QmlRenderTarget::releasePendingTextures()
+{
+    if (Ogre::TextureManager* textures = Ogre::TextureManager::getSingletonPtr())
+        for (const Ogre::String& name : takePendingTextures(mRetiredTextures))
+            textures->remove(name);
 }
 
 bool QmlRenderTarget::createQuickResources()
@@ -663,12 +672,20 @@ void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
     // whatever Ogre has recorded, and a later initialization transition can only discard
     // this frame's contents - not corrupt the layout. The next frame (~one pump tick later,
     // after a scene frame) redraws them.
-    if (!render())
+    //
+    // A failed render means the scene graph never got the chance to let go: the old
+    // texture stays registered as pending (retired below) and is only freed by a
+    // later successful frame or at destruction.
+    const bool handedOver = render();
+    if (!handedOver)
         qWarning() << "QmlRenderTarget: the first frame on the resized overlay texture was not handed over";
     mBackend->waitForPendingFrames();
 
-    if (Ogre::TextureManager::getSingletonPtr() && !oldName.empty())
-        Ogre::TextureManager::getSingleton().remove(oldName);
+    retireSupersededTexture(mRetiredTextures, oldName);
+    const std::vector<Ogre::String> releasable = releasableTexturesAfterFrame(mRetiredTextures, handedOver);
+    if (Ogre::TextureManager* textures = Ogre::TextureManager::getSingletonPtr())
+        for (const Ogre::String& name : releasable)
+            textures->remove(name);
 }
 
 bool QmlRenderTarget::activateOgreContext()
