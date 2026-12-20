@@ -351,7 +351,10 @@ if(OGREQML_BUILD_TESTS AND OGREQML_BUILD_DEMO)
         # renderer's EGL support needs (measured in CI: every render-system plugin
         # load logs "MESA-EGL: warning: DRI3 error: Could not get DRI3 device").
         set_tests_properties(smoke_overlay_gl PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1;LIBGL_ALWAYS_SOFTWARE=1"
+            # OGREQML_DIRECT=0: the demo takes the zero-copy request from that
+            # environment variable too, so pin the readback path the case is
+            # about (the verdict counts pumped frames, not the path).
+            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1;LIBGL_ALWAYS_SOFTWARE=1;OGREQML_DIRECT=0"
             # Software GL draws this run in seconds; the ceiling only catches a run
             # that hangs (a config dialog waiting for input, a dead windowing host).
             TIMEOUT 180
@@ -361,16 +364,19 @@ if(OGREQML_BUILD_TESTS AND OGREQML_BUILD_DEMO)
         # --direct = VulkanDirectBackend.cpp). These runs are the only thing that
         # ever executes those translation units (measured with a gcov-instrumented
         # build on the dev machine; setup recorded in PLAN.md §18).
-        # The extra "vulkan" label keeps them out of every CI leg for now: the
-        # runner image has no Vulkan driver ("vkCreateInstance: Found no
-        # drivers!", PLAN.md §18); enabling them in CI means proving the runs on
-        # lavapipe (mesa-vulkan-drivers) first.
+        # The extra "vulkan" label keeps them out of the gating CI legs: software
+        # Vulkan is proven on runners only by the non-gating nightly track
+        # (PLAN.md §20, lavapipe via mesa-vulkan-drivers), and that build is not
+        # gcov-instrumented. OGREQML_DIRECT=0 on the readback case pins the path:
+        # the demo honours that variable, so an inherited OGREQML_DIRECT=1 would
+        # otherwise make this case run direct (the --direct sibling's CLI flag
+        # outranks the environment).
         add_test(NAME smoke_overlay_vulkan
                  COMMAND ${OGREQML_XVFB_RUN} -a
                          $<TARGET_FILE:${PROJECT_NAME}>
                          --renderer=Vulkan --no-media --frames=60 --exit)
         set_tests_properties(smoke_overlay_vulkan PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1"
+            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1;OGREQML_DIRECT=0"
             TIMEOUT 180
             LABELS "smoke;vulkan")
         if(OGREQML_VULKAN_DIRECT_ENABLED)
