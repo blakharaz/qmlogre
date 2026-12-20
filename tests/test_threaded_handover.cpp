@@ -274,16 +274,16 @@ private slots:
         std::vector<std::uint64_t> second;
         first.reserve(perThread);
         second.reserve(perThread);
-        std::thread one(hammer, std::ref(first));
-        std::thread two(hammer, std::ref(second));
+        std::jthread one(hammer, std::ref(first));
+        std::jthread two(hammer, std::ref(second));
         one.join();
         two.join();
         std::vector<std::uint64_t> all;
         all.reserve(first.size() + second.size());
         all.insert(all.end(), first.begin(), first.end());
         all.insert(all.end(), second.begin(), second.end());
-        std::sort(all.begin(), all.end());
-        QVERIFY(std::adjacent_find(all.begin(), all.end()) == all.end());
+        std::ranges::sort(all);
+        QVERIFY(std::ranges::adjacent_find(all) == all.end());
     }
 
     void abortReturnsTheSlotUnused() const

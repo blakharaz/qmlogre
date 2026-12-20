@@ -244,12 +244,12 @@ private:
     /// Stamps are program-wide, not per-machine: tokens of one flow can never be mistaken
     /// for another's, and rebuilding a machine (assignment) cannot rewind the stamp space.
     /// The counter itself is shared across machines - acquisitions on separate machines
-    /// from separate threads touch it - so it is atomic; a relaxed increment only needs
-    /// uniqueness, no ordering with the per-machine state (which the backend serializes).
+    /// from separate threads touch it - so it is atomic. No ordering with the per-machine
+    /// state is needed (the backend serializes that), hence the plain default.
     static std::uint64_t nextStamp()
     {
         static std::atomic<std::uint64_t> counter{0};
-        return counter.fetch_add(1, std::memory_order_relaxed) + 1;
+        return counter.fetch_add(1) + 1;
     }
 
     void refreshIndexes()
