@@ -1,0 +1,202 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+/// Which side of a handover slot currently owns it.
+///
+/// The threaded overlay path (issue #33, measured in PLAN.md §7d; landing as #94) moves
+/// the render control, its context and the readback onto one dedicated thread, and frames
+/// cross to the scene thread through rotating slots - CPU buffers, and on the GL side the
+/// pair of FBOs the producer rotates between. A slot has exactly one owner at a time; this
+/// is that record, free of GL/thread types so the rules can be tested headless. The probe
+/// this models failed twice from bookkeeping, not from the GPU: resetting a "last produced"
+/// counter desynced the flow control and stalled at frame 59 of 60, and a stale slot index
+/// made the consumer sample frame 7 while asking for frame 5.
+enum class SlotPhase
+{
+    Free,      ///< nobody owns it; a producer may take it
+    Producing, ///< the overlay thread is writing it; invisible to the consumer
+    Published, ///< written, sequence stamped; waiting to be claimed
+    Consuming, ///< the scene thread holds it (upload / attach in flight); producer must not touch
+};
+
+/// One slot's state, for diagnostics and tests.
+struct SlotRecord
+{
+    int index{};
+    std::uint64_t sequence{}; ///< the last sequence published into this slot (0 = never used)
+    SlotPhase phase{SlotPhase::Free};
+};
+
+/// A slot plus the frame it carries, as handed to the consumer.
+struct HandoverFrame
+{
+    int slot{};
+    std::uint64_t sequence{};
+};
+
+/// Rotation + flow control for handover slots.
+///
+/// Two rules, both learned from the measured failure modes:
+/// - sequences are monotonic for the object's lifetime, including across a resize that
+///   rebuilds the buffers (`setSlotCount` never rewinds the counter);
+/// - a slot the consumer still holds (`Consuming`) or has not yet claimed (`Published`) is
+///   not available to the producer, so "frames in flight" is the count of non-free slots,
+///   not a pair of counters that can drift apart.
+/// The consumer takes the newest published frame and releases the older ones: with an
+/// overlay, skipping ahead is correct, but a skipped slot must return to the free pool or
+/// the producer starves after slotCount skips.
+class ThreadedHandover
+{
+public:
+    explicit ThreadedHandover(int slotCount = 2) : slots_(std::size_t(clampCount(slotCount)))
+    {
+        refreshIndexes();
+    }
+
+    int slotCount() const
+    {
+        return int(slots_.size());
+    }
+
+    /// Rebuilds the rotation (a resize reallocates the buffers). Phases reset - the old
+    /// buffers are gone - but the sequence counter deliberately does not: a consumer that
+    /// compares sequences across the resize must not see a rewind. Call it while nothing is
+    /// `Consuming` (or after discarding that slot's completion fence): a held slot simply
+    /// disappears, and its later complete() is then a rejected no-op.
+    void setSlotCount(int count)
+    {
+        slots_.assign(std::size_t(clampCount(count)), SlotRecord{});
+        refreshIndexes();
+    }
+
+    SlotRecord slot(int index) const
+    {
+        if (index < 0 || std::size_t(index) >= slots_.size())
+            return SlotRecord{index, 0, SlotPhase::Free};
+        return slots_[std::size_t(index)];
+    }
+
+    std::uint64_t lastPublishedSequence() const
+    {
+        return lastSequence_;
+    }
+
+    /// Slots owned by somebody (`Published` + `Consuming`): the flow-control headroom is
+    /// `slotCount() - inFlight()`.
+    int inFlight() const
+    {
+        int busy = 0;
+        for (const SlotRecord& s : slots_)
+            busy += s.phase != SlotPhase::Free;
+        return busy;
+    }
+
+    /// Published frames the consumer skipped over (never claimed). A diagnostic, not a
+    /// correctness signal: skipping is the intended "newest wins" behaviour.
+    int droppedFrames() const
+    {
+        return dropped_;
+    }
+
+    /// Take a slot to write into, or nullopt when every slot is busy - the producer then
+    /// skips the frame rather than overwriting one still in flight.
+    std::optional<int> acquireForWriting()
+    {
+        for (SlotRecord& s : slots_)
+        {
+            if (s.phase == SlotPhase::Free)
+            {
+                s.phase = SlotPhase::Producing;
+                return s.index;
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// The write failed or became pointless (e.g. the window is hidden): give the slot back
+    /// without publishing, so the sequence counter stays honest.
+    bool abort(int index)
+    {
+        return transition(index, SlotPhase::Producing, SlotPhase::Free);
+    }
+
+    /// Hand the written slot to the consumer with the next sequence. Only a slot this
+    /// object handed out via acquireForWriting() can be published - a stray index (the
+    /// stale-slot bug class) is rejected and moves no counters.
+    bool publish(int index)
+    {
+        if (index < 0 || std::size_t(index) >= slots_.size())
+            return false;
+        SlotRecord& s = slots_[std::size_t(index)];
+        if (s.phase != SlotPhase::Producing)
+            return false;
+        s.sequence = ++lastSequence_;
+        s.phase = SlotPhase::Published;
+        return true;
+    }
+
+    /// Claim the newest published frame for the scene thread. Older published frames are
+    /// released back to the free pool (and counted) - nobody will read them.
+    std::optional<HandoverFrame> claimNewest()
+    {
+        std::optional<SlotRecord*> newest;
+        for (SlotRecord& s : slots_)
+        {
+            if (s.phase != SlotPhase::Published)
+                continue;
+            if (!newest || s.sequence > (*newest)->sequence)
+                newest = &s;
+        }
+        if (!newest)
+            return std::nullopt;
+        for (SlotRecord& s : slots_)
+        {
+            if (s.phase == SlotPhase::Published && &s != *newest)
+            {
+                s.phase = SlotPhase::Free;
+                ++dropped_;
+            }
+        }
+        (*newest)->phase = SlotPhase::Consuming;
+        return HandoverFrame{(*newest)->index, (*newest)->sequence};
+    }
+
+    /// The consumer's GPU work for this slot is done (fence signalled / upload returned):
+    /// the slot may be written again. Only a claimed slot can be completed, so a doubled
+    /// notification is a no-op, not a state change.
+    bool complete(int index)
+    {
+        return transition(index, SlotPhase::Consuming, SlotPhase::Free);
+    }
+
+private:
+    static int clampCount(int count)
+    {
+        return count < 1 ? 1 : count;
+    }
+
+    void refreshIndexes()
+    {
+        for (std::size_t i = 0; i < slots_.size(); ++i)
+            slots_[i].index = int(i);
+    }
+
+    bool transition(int index, SlotPhase from, SlotPhase to)
+    {
+        if (index < 0 || std::size_t(index) >= slots_.size())
+            return false;
+        SlotRecord& s = slots_[std::size_t(index)];
+        if (s.phase != from)
+            return false;
+        s.phase = to;
+        return true;
+    }
+
+    std::vector<SlotRecord> slots_;
+    std::uint64_t lastSequence_ = 0;
+    int dropped_ = 0;
+};
