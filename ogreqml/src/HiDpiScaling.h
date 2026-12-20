@@ -104,6 +104,27 @@ inline OverlayResizeAction overlayResizeAction(int winW, int winH, qreal dpr, co
     return None;
 }
 
+/// The ratio QmlOverlayHost caches after setDevicePixelRatio(). Without a live
+/// initialized target the host is the only owner of the request, so it caches
+/// the normalized value; with one, the target has already normalized/applied
+/// or rejected it, so the host mirrors the ratio the target actually kept
+/// instead of reporting a ratio the installed target never took.
+inline qreal hostDprAfterRatioRequest(bool liveTarget, qreal requested, qreal targetDpr)
+{
+    return liveTarget ? normalizeDpr(targetDpr) : normalizeDpr(requested);
+}
+
+/// The ratio QmlOverlayHost caches after resize(w, h, dpr). A non-positive size
+/// never commits the requested ratio; without a live target the normalized
+/// request is cached (initialize() will apply it), with one the target's
+/// committed ratio is mirrored so host, target and panel UVs stay in step.
+inline qreal hostDprAfterResize(bool liveTarget, int w, int h, qreal requested, qreal targetDpr, qreal currentDpr)
+{
+    if (w <= 0 || h <= 0)
+        return normalizeDpr(currentDpr);
+    return liveTarget ? normalizeDpr(targetDpr) : normalizeDpr(requested);
+}
+
 /// True when two events saw the same window ratio. A ratio change between two
 /// events moves the physical point under a logical coordinate, so a pointer
 /// gesture spanning the change is not a click at the release position.

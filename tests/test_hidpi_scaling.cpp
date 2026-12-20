@@ -142,6 +142,29 @@ private slots:
         QVERIFY(samePointerScale(0.0, 1.0));
     }
 
+    void hostCachesNormalizedRequestUntilTargetIsLive() const
+    {
+        // Before a live target exists the host is the only owner of the ratio.
+        QCOMPARE(hostDprAfterRatioRequest(false, 0.0, 1.0), 1.0);
+        QCOMPARE(hostDprAfterRatioRequest(false, 1.5, 1.0), 1.5);
+        // With a live target the ratio the target actually kept is mirrored.
+        QCOMPARE(hostDprAfterRatioRequest(true, 2.0, 1.5), 1.5);
+        QCOMPARE(hostDprAfterRatioRequest(true, 0.0, 1.0), 1.0);
+    }
+
+    void hostResizeNeverCommitsAnInvalidSizeRatio() const
+    {
+        // A non-positive size must not change the cached ratio, live or not.
+        QCOMPARE(hostDprAfterResize(false, 0, 600, 2.0, 1.0, 1.0), 1.0);
+        QCOMPARE(hostDprAfterResize(true, 800, 0, 2.0, 1.0, 1.5), 1.5);
+        // Without a live target a valid resize caches the normalized request.
+        QCOMPARE(hostDprAfterResize(false, 800, 600, 0.0, 1.0, 1.0), 1.0);
+        QCOMPARE(hostDprAfterResize(false, 800, 600, 1.5, 1.0, 1.0), 1.5);
+        // With a live target the ratio the target kept is mirrored (a rejected
+        // resize leaves it at the old ratio).
+        QCOMPARE(hostDprAfterResize(true, 800, 600, 2.0, 1.5, 1.0), 1.5);
+    }
+
     void ogreWindowNeedsResizeOnlyWhenThePixelExtentMoves() const
     {
         // The drawable size is qRound(logical * dpr): 1024x681 at 1.5 -> 1536x1022.

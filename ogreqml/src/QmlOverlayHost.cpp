@@ -1,4 +1,5 @@
 #include "QmlOverlayHost.h"
+#include "HiDpiScaling.h"
 #include "HostPumpRules.h"
 
 #include <OgreOverlaySystem.h>
@@ -79,15 +80,21 @@ void QmlOverlayHost::setUiKeysEnabled(bool on)
 
 void QmlOverlayHost::setDevicePixelRatio(qreal dpr)
 {
-    mDpr = dpr;
     if (!mTarget)
+    {
+        mDpr = hostDprAfterRatioRequest(false, dpr, dpr);
         return;
+    }
     mTarget->setDevicePixelRatio(dpr);
-    // The target resizes to the new physical extent, so the panel's UV
-    // sub-region has to follow it exactly as resize() maps it - a host that
-    // only drives this live setter (without the application adapter's resize()
-    // call) must not keep sampling the old size.
-    if (mTarget->isInitialized())
+    const bool live = mTarget->isInitialized();
+    // The target owns the applied ratio once it is live: a failed resize or a
+    // normalized request means the host must mirror what the target kept.
+    mDpr = hostDprAfterRatioRequest(live, dpr, mTarget->devicePixelRatio());
+    if (live)
+        // The target resizes to the new physical extent, so the panel's UV
+        // sub-region has to follow it exactly as resize() maps it - a host that
+        // only drives this live setter (without the application adapter's resize()
+        // call) must not keep sampling the old size.
         mPanel.resize(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(),
                       mTarget->textureIsBottomUp());
 }
@@ -178,13 +185,23 @@ void QmlOverlayHost::resize(int w, int h)
 
 void QmlOverlayHost::resize(int w, int h, qreal dpr)
 {
-    mDpr = dpr;
-    if (!mTarget || !mTarget->isInitialized() || w <= 0 || h <= 0)
+    const bool live = mTarget && mTarget->isInitialized();
+    if (!live)
+    {
+        // No live target yet: only the requested ratio can be cached, and an
+        // invalid size does not commit it. initialize() applies the cached one.
+        mDpr = hostDprAfterResize(false, w, h, dpr, mDpr, mDpr);
         return;
+    }
 
     // One geometry update for both: a simultaneous size + ratio change must not
     // first allocate the old logical size at the new ratio and then resize.
-    mTarget->resize(w, h, dpr);
+    if (w > 0 && h > 0)
+        mTarget->resize(w, h, dpr);
+    mDpr = hostDprAfterResize(true, w, h, dpr, mTarget->devicePixelRatio(), mDpr);
+    if (w <= 0 || h <= 0)
+        return;
+
     // Map the dimensions the target actually kept, not the requested ones: a
     // failed resize leaves the old FBO/texture in place and pixelWidth()/
     // pixelHeight() report that state (physical pixels, see above).
