@@ -2251,9 +2251,11 @@ Consequences now in `CMakeLists.txt`/`ci.yml`: the sonar leg installs the app ru
 closure (xvfb + mesa + Qt xcb set) so `smoke_overlay_gl` registers AND runs there, and
 its ctest line changed `-LE smoke` → `-LE vulkan` (unit + GL smoke feed gcovr); the two
 Vulkan cases are registered as `smoke_overlay_vulkan{,_direct}` with label
-`smoke;vulkan`, gated at configure time on an ICD manifest sitting in the loader's
-system discovery dirs (without one, a default local `ctest` would go red at
-`vkCreateInstance` on a GL-only box). The gating CI legs keep them out: software
+`smoke;vulkan`, gated at configure time on an ICD manifest in any loader search
+location (sysconf, `/usr/local/share`, `/usr/share`, each `XDG_DATA_DIRS` entry, the
+per-user dir), and they ctest-SKIP (not fail) on "Found no drivers!" output for the
+manifest-exists-but-nothing-loads case. Without those, a default local `ctest` would go
+red on a GL-only or broken-driver box. The gating CI legs keep them out: software
 Vulkan is proven on
 runners only by the non-gating nightly track (§20: both paths pass under
 `VK_ICD_FILENAMES` → `lvp_icd.json` once `mesa-vulkan-drivers` is installed), and that
