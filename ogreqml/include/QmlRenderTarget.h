@@ -283,6 +283,8 @@ private:
     /// Frees direct-mode textures whose image the scene graph may still reference
     /// until a frame through the replacement was handed over (RenderTargetRules.h).
     void releasePendingTextures();
+    /// Frees every retired texture after a handed-over direct frame drained the queue.
+    void releaseRetiredTexturesAfterHandover();
     /// Shared implementation of resize()/setDevicePixelRatio(): applies a logical
     /// size and ratio together and only allocates once at the final geometry.
     void applyGeometry(int w, int h, qreal dpr);

@@ -44,6 +44,17 @@ private slots:
         QVERIFY(pending.empty());
     }
 
+    void pumpRetryOnlyDrainsRetiredTexturesOnASuccessfulDirectFrame() const
+    {
+        QVERIFY(pumpRetryReleasesRetiredTextures(true, true, true));
+        // A failed draw/handover keeps the retired textures pending.
+        QVERIFY(!pumpRetryReleasesRetiredTextures(true, false, true));
+        // Nothing to drain is not a reason to wait on the device.
+        QVERIFY(!pumpRetryReleasesRetiredTextures(true, true, false));
+        // Only direct mode retires textures.
+        QVERIFY(!pumpRetryReleasesRetiredTextures(false, true, true));
+    }
+
     void frameIsProducedOnlyWhenDrawnAndHandedOver() const
     {
         QVERIFY(overlayFrameProduced(true, true));

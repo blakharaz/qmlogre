@@ -25,6 +25,14 @@ inline void retireSupersededTexture(std::vector<std::string>& pending, std::stri
         pending.push_back(std::move(name));
 }
 
+/// True when a failed frame left retired textures pending and the retry frame
+/// just succeeded: the caller drains the shared queue and frees them. A failed
+/// retry keeps them pending; no pending texture means no wait is needed.
+inline bool pumpRetryReleasesRetiredTextures(bool direct, bool frameProduced, bool hasRetired)
+{
+    return direct && frameProduced && hasRetired;
+}
+
 /// The pending names that may now be freed. Only a handed-over frame lets the
 /// scene graph release its reference to the old target; on a failed frame the
 /// whole pending set stays for the next attempt.

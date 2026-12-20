@@ -88,6 +88,14 @@ void QmlRenderTarget::releasePendingTextures()
             textures->remove(name);
 }
 
+void QmlRenderTarget::releaseRetiredTexturesAfterHandover()
+{
+    const std::vector<Ogre::String> releasable = releasableTexturesAfterFrame(mRetiredTextures, true);
+    if (Ogre::TextureManager* textures = Ogre::TextureManager::getSingletonPtr())
+        for (const Ogre::String& name : releasable)
+            textures->remove(name);
+}
+
 bool QmlRenderTarget::createQuickResources()
 {
     if (!mBackend)
@@ -402,7 +410,17 @@ void QmlRenderTarget::renderIfDirty()
     // handed the image over to the layout Ogre samples it in - no readback, no upload.
     const bool handedOver = isDirect() ? drew : updateOgreTexture();
     if (overlayFrameProduced(drew, handedOver))
+    {
         ++mOverlayFrames;
+        // A pump retry that handed over the frame also finishes the retirement a
+        // failed direct resize started; drain the queue before freeing the old
+        // image (same ordering as resizeDirect()).
+        if (pumpRetryReleasesRetiredTextures(isDirect(), true, !mRetiredTextures.empty()))
+        {
+            mBackend->waitForPendingFrames();
+            releaseRetiredTexturesAfterHandover();
+        }
+    }
     else
         // A failed frame leaves the previous frame on screen and the backend keeps
         // its handover state so the next frame retries. With mDirty already cleared
@@ -697,10 +715,8 @@ void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
     mBackend->waitForPendingFrames();
 
     retireSupersededTexture(mRetiredTextures, oldName);
-    const std::vector<Ogre::String> releasable = releasableTexturesAfterFrame(mRetiredTextures, handedOver);
-    if (Ogre::TextureManager* textures = Ogre::TextureManager::getSingletonPtr())
-        for (const Ogre::String& name : releasable)
-            textures->remove(name);
+    if (handedOver)
+        releaseRetiredTexturesAfterHandover();
 }
 
 bool QmlRenderTarget::activateOgreContext()
