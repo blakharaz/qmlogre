@@ -321,7 +321,10 @@ gcov-instrumented set for coverage. The harness arrived in this order:
      runner image, deliberately cache-free in both directions (a refresh that restored the
      PR-warmed trees would re-measure nothing; a half-built tree from a failed refresh must
      never be saved under keys the PR jobs restore). This matters more than it looks:
-     `toolchain.yml` restores those same cache keys on its monthly run, so the full recipe
+     `toolchain.yml` restores those same cache keys on its monthly run (and after this
+     alignment all three workflows resolve the pin tuple identically: inputs >
+     `vars.*` > literal, so a repo-variable override moves publisher and consumers
+     together), so the full recipe
      only re-executes after a cache eviction — the nightly is the regular fresh-environment
      proof the pinned release otherwise never gets. The job publishes nothing (the release
      assets stay toolchain.yml's job) and ends with a consumption tail: this repo

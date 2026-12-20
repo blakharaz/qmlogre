@@ -2408,6 +2408,14 @@ Review-round tightening (#92), each re-measured in the same container style:
   toolchain-refresh report steps now `mkdir -p` their own output dir instead of
   relying on an earlier step (measured: skipping the earlier step left the redirect
   with `No such file or directory`).
+- Pin resolution drift (found in review): `ci.yml`/`nightly.yml` resolve the
+  toolchain tuple as `vars.* || literal`, but `toolchain.yml` — the scheduled
+  publisher — resolved only `inputs.* || literal`, and scheduled runs have empty
+  inputs: a repo-variable override would move the PR jobs, cache keys and nightly
+  to one tuple while the monthly publisher stayed on the literal defaults. Fixed
+  by making the publisher resolve `inputs > vars > literal`, identical to the
+  consumers. No repo variables are set today, so every pinned value was already
+  the literal and this drift was latent, not live.
 - Dispatch mechanics, measured at landing time: `gh workflow run nightly.yml --ref
   <branch>` returns HTTP 404 until the file exists on the default branch — a new
   workflow cannot be dispatched pre-merge, so the container probe is the pre-merge

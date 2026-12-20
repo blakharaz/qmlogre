@@ -35,12 +35,16 @@ permissions:
   contents: read
 
 env:
-  # `inputs` is empty for scheduled runs, so those always use the defaults.
-  QT_VERSION: ${{ inputs.qt_version || '6.12.1' }}
-  OGRE_VERSION: ${{ inputs.ogre_version || 'v14.5.2' }}
+  # Resolution order inputs > vars > literal, identical to ci.yml/nightly.yml:
+  # `inputs` is empty for scheduled runs, and a repo-variable override must
+  # move the publisher together with every consumer (same tuple, same cache
+  # keys, same release tag) — a publisher left on the literal defaults while
+  # the PR jobs build an overridden tuple is a pin-drift trap.
+  QT_VERSION: ${{ inputs.qt_version || vars.QT_VERSION || '6.12.1' }}
+  OGRE_VERSION: ${{ inputs.ogre_version || vars.OGRE_VERSION || 'v14.5.2' }}
   # v3: vendored the ICU 73 runtime into the Qt tree (aqt's binaries link
   # ICU 73; Ubuntu 26.04 ships ICU 78 and no release ships 73).
-  TOOLCHAIN_REVISION: ${{ inputs.toolchain_revision || 'v3' }}
+  TOOLCHAIN_REVISION: ${{ inputs.toolchain_revision || vars.TOOLCHAIN_REVISION || 'v3' }}
   QT_DIR: /opt/Qt
   OGRE_PREFIX: /usr/local/ogre
   # Debian sid snapshot of ICU 73, permanent snapshot.debian.org URL pinned
