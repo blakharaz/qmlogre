@@ -530,7 +530,7 @@ struct AppSettings
     /// frames, then decide pass/fail and end. 0 (default) = no budget, run until the
     /// window closes. --frames / OGREQML_FRAMES.
     int frames = 0;
-    /// Build a media-free scene (--no-media / OGREQML_MEDIA_FREE=0): no
+    /// Build a media-free scene (--no-media / OGREQML_MEDIA_FREE=1): no
     /// `ogrehead.mesh`. The QML overlay needs no Ogre media, so a smoke run can
     /// exercise the pump on a toolchain that has no sample media installed.
     bool mediaFree = false;
