@@ -19,7 +19,10 @@ namespace
     bool isLiveSceneManager(const Ogre::SceneManager* smgr)
     {
         const Ogre::Root* root = Ogre::Root::getSingletonPtr();
-        if (!root)
+        // isInitialised() is the lifetime signal that does not touch the registry:
+        // Root::shutdown() (Ogre 14.5.2) resets mSceneManagerEnum before clearing
+        // mIsInitialised, and getSceneManagers() dereferences that reset pointer.
+        if (!root || !root->isInitialised())
             return false;
         const Ogre::SceneManagerInstanceMap& managers = root->getSceneManagers();
         return std::any_of(managers.begin(), managers.end(),

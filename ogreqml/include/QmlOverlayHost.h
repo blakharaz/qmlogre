@@ -148,7 +148,8 @@ public:
     /// The host stores the raw scene-manager pointer. If a scene manager can be
     /// destroyed while the host outlives it (a scene switch, or `Ogre::Root::shutdown()`
     /// before host destruction), call detachSceneManager() first; shutdown() only
-    /// dereferences managers Ogre's Root still owns, and skips the rest.
+    /// dereferences managers Ogre's Root still owns while initialized, and skips the
+    /// rest (including after `Root::shutdown()` cleared the scene-manager registry).
     void attachSceneManager(Ogre::SceneManager* smgr, Ogre::OverlaySystem* overlaySystem);
 
     /// Removes the overlay listener from `smgr` (when it is still alive) and drops
