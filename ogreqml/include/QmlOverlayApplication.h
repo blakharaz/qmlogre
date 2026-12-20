@@ -193,11 +193,14 @@ public:
     }
 
     /// The window's device pixel ratio as the component last saw it (the Qt
-    /// host reads it from the QWindow, the SDL host is always 1). Applications
-    /// whose own listeners convert event coordinates need it (issue #64).
+    /// host reads it from the QWindow, the SDL host is always 1). Independent
+    /// of the overlay's applied ratio: a rejected overlay resize leaves it at
+    /// the window's ratio, which is the space scene input coordinates live in.
+    /// Applications whose own listeners convert event coordinates need it
+    /// (issue #64).
     qreal devicePixelRatio() const
     {
-        return mHost.devicePixelRatio();
+        return mWindowDpr;
     }
 
     /// The primary window's last mouse position as Qt delivered it, in
@@ -349,6 +352,11 @@ public:
             if (win != this->getRenderWindow())
                 return;
 
+            // Scene input converts from the window's coordinate space, so this
+            // ratio tracks the QWindow even when the overlay resize below fails
+            // and the target keeps its old applied ratio.
+            mWindowDpr = dpr;
+
             // HiDPI (issue #64): the Qt host's framebuffer is physical while
             // Bites describes the window and its events in the QWindow's logical
             // pixels (measured, PLAN.md §19). Re-read the ratio (a move to a
@@ -447,6 +455,7 @@ protected:
                         if (!window || !win)
                             return;
                         const qreal dpr = window->devicePixelRatio();
+                        mWindowDpr = dpr;
                         resizeOgreWindowToPixels(win, window, dpr);
                         mHost.resize(window->width(), window->height(), dpr);
                     },
@@ -458,7 +467,10 @@ protected:
             // itself is only re-described afterwards: the overlay reads its
             // logical size from the window during initialize().
             if (const QWindow* qt = nativeWindow())
-                mHost.setDevicePixelRatio(qt->devicePixelRatio());
+            {
+                mWindowDpr = qt->devicePixelRatio();
+                mHost.setDevicePixelRatio(mWindowDpr);
+            }
         }
 
         createScene();
@@ -485,7 +497,7 @@ protected:
         {
             if (const QWindow* win = nativeWindow())
             {
-                resizeOgreWindowToPixels(this->getRenderWindow(), win, mHost.devicePixelRatio());
+                resizeOgreWindowToPixels(this->getRenderWindow(), win, mWindowDpr);
                 // Answer KWin's _NET_WM_SYNC_REQUEST ourselves: Qt only drives the
                 // window's XSync counter from the QWidget paint path, which a bare
                 // QWindow does not have, so the first drag-resize would stall for
@@ -548,6 +560,9 @@ private:
     /// Qt host: the raw pointer position from the primary window's event watch,
     /// in fractional window-logical pixels (see pointerPosition()).
     QPointF mPointerPosition;
+    /// Qt host: the primary window's last observed device pixel ratio, kept
+    /// separate from the overlay's applied ratio (see devicePixelRatio()).
+    qreal mWindowDpr = 1.0;
     QObject* mQtWatch = nullptr;
 
     QString mRenderer;
