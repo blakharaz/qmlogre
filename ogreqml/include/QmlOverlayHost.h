@@ -144,7 +144,18 @@ public:
     /// registers that on its internal dummy scene only. Every scene manager that
     /// should show the overlay has to be attached here; forgetting it is the
     /// "texture has content but nothing is drawn" failure.
+    ///
+    /// The host stores the raw scene-manager pointer. If a scene manager can be
+    /// destroyed while the host outlives it (a scene switch, or `Ogre::Root::shutdown()`
+    /// before host destruction), call detachSceneManager() first; shutdown() only
+    /// dereferences managers Ogre's Root still owns, and skips the rest.
     void attachSceneManager(Ogre::SceneManager* smgr, Ogre::OverlaySystem* overlaySystem);
+
+    /// Removes the overlay listener from `smgr` (when it is still alive) and drops
+    /// the stored link. Call before destroying a scene manager the host was
+    /// attached to while the host outlives it. Safe to call for an unknown or
+    /// already-detached pointer.
+    void detachSceneManager(Ogre::SceneManager* smgr);
 
     /// Window geometry changed (in the window's own - logical - pixels, the same
     /// space the Bites input arrives in): re-layout the QML and re-map the panel.

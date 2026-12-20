@@ -224,6 +224,14 @@ public:
         mHost.attachSceneManager(smgr, this->getOverlaySystem());
     }
 
+    /// Stops drawing in `smgr` and drops the host's link to it (see
+    /// QmlOverlayHost::detachSceneManager); call before destroying a scene manager
+    /// the host outlives.
+    void detachSceneManager(Ogre::SceneManager* smgr)
+    {
+        mHost.detachSceneManager(smgr);
+    }
+
     /// Renders QML (when dirty) + Ogre every `intervalMs`, pumping the host's
     /// events first.
     void startRenderLoop(std::optional<int> intervalMs = std::nullopt)

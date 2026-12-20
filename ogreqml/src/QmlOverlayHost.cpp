@@ -8,6 +8,25 @@
 #include <QDebug>
 #include <QQuickWindow>
 
+#include <algorithm>
+#include <utility>
+
+namespace
+{
+    /// True when Ogre's Root still owns `smgr`. A standalone host user (or
+    /// Root::shutdown()) can destroy a scene manager before the host's shutdown();
+    /// a pointer Ogre no longer owns is dangling and must not be dereferenced.
+    bool isLiveSceneManager(const Ogre::SceneManager* smgr)
+    {
+        const Ogre::Root* root = Ogre::Root::getSingletonPtr();
+        if (!root)
+            return false;
+        const Ogre::SceneManagerInstanceMap& managers = root->getSceneManagers();
+        return std::any_of(managers.begin(), managers.end(),
+                           [smgr](const auto& entry) { return entry.second == smgr; });
+    }
+} // namespace
+
 /// Feeds the window's mouse and key events to the QML scene graph.
 ///
 /// Kept private to the component: the host outlives the render target it forwards
@@ -178,6 +197,19 @@ void QmlOverlayHost::attachSceneManager(Ogre::SceneManager* smgr, Ogre::OverlayS
     mSceneManagers.push_back({smgr, overlaySystem});
 }
 
+void QmlOverlayHost::detachSceneManager(Ogre::SceneManager* smgr)
+{
+    if (!smgr)
+        return;
+    const auto it = std::find_if(mSceneManagers.begin(), mSceneManagers.end(),
+                                 [smgr](const SceneManagerLink& link) { return link.smgr == smgr; });
+    if (it == mSceneManagers.end())
+        return;
+    if (isLiveSceneManager(smgr))
+        smgr->removeRenderQueueListener(it->system);
+    mSceneManagers.erase(it);
+}
+
 void QmlOverlayHost::resize(int w, int h)
 {
     resize(w, h, mDpr);
@@ -336,7 +368,8 @@ void QmlOverlayHost::shutdown()
     stopRenderLoop();
 
     for (const SceneManagerLink& link : mSceneManagers)
-        link.smgr->removeRenderQueueListener(link.system);
+        if (isLiveSceneManager(link.smgr))
+            link.smgr->removeRenderQueueListener(link.system);
     mSceneManagers.clear();
 
     // The panel's material holds the texture, and OverlayManager names are global:
