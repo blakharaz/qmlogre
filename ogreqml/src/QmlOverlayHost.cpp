@@ -25,8 +25,7 @@ namespace
         if (!root || !root->isInitialised())
             return false;
         const Ogre::SceneManagerInstanceMap& managers = root->getSceneManagers();
-        return std::any_of(managers.begin(), managers.end(),
-                           [smgr](const auto& entry) { return entry.second == smgr; });
+        return std::ranges::any_of(managers, [smgr](const auto& entry) { return entry.second == smgr; });
     }
 } // namespace
 
@@ -204,8 +203,8 @@ void QmlOverlayHost::detachSceneManager(Ogre::SceneManager* smgr)
 {
     if (!smgr)
         return;
-    const auto it = std::find_if(mSceneManagers.begin(), mSceneManagers.end(),
-                                 [smgr](const SceneManagerLink& link) { return link.smgr == smgr; });
+    const auto it =
+        std::ranges::find_if(mSceneManagers, [smgr](const SceneManagerLink& link) { return link.smgr == smgr; });
     if (it == mSceneManagers.end())
         return;
     if (isLiveSceneManager(smgr))
@@ -220,8 +219,7 @@ void QmlOverlayHost::resize(int w, int h)
 
 void QmlOverlayHost::resize(int w, int h, qreal dpr)
 {
-    const bool live = mTarget && mTarget->isInitialized();
-    if (!live)
+    if (const bool live = mTarget && mTarget->isInitialized(); !live)
     {
         // No live target yet: only the requested ratio can be cached, and an
         // invalid size does not commit it. initialize() applies the cached one.

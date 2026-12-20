@@ -89,8 +89,9 @@ namespace
             // rule first so an empty technique/pass never reaches getPass(0)'s at().
             const std::size_t techniques = clone->getNumTechniques();
             const std::size_t passes = techniques > 0 ? clone->getTechnique(0)->getNumPasses() : 0;
-            const std::size_t units = passes > 0 ? clone->getTechnique(0)->getPass(0)->getNumTextureUnitStates() : 0;
-            if (!panelMaterialHasSampler(techniques, passes, units))
+            if (const std::size_t units =
+                    passes > 0 ? clone->getTechnique(0)->getPass(0)->getNumTextureUnitStates() : 0;
+                !panelMaterialHasSampler(techniques, passes, units))
             {
                 mm.remove(name);
                 continue;
@@ -111,8 +112,8 @@ namespace
             return false;
         const std::size_t techniques = mat->getNumTechniques();
         const std::size_t passes = techniques > 0 ? mat->getTechnique(0)->getNumPasses() : 0;
-        const std::size_t units = passes > 0 ? mat->getTechnique(0)->getPass(0)->getNumTextureUnitStates() : 0;
-        if (!panelMaterialHasSampler(techniques, passes, units))
+        if (const std::size_t units = passes > 0 ? mat->getTechnique(0)->getPass(0)->getNumTextureUnitStates() : 0;
+            !panelMaterialHasSampler(techniques, passes, units))
             return false;
         const Ogre::TextureUnitState* tu = mat->getTechnique(0)->getPass(0)->getTextureUnitState(0);
         return tu && tu->_getTexturePtr().get() == tex.get();
@@ -137,8 +138,8 @@ namespace
     {
         const std::size_t techniques = mat->getNumTechniques();
         const std::size_t passes = techniques > 0 ? mat->getTechnique(0)->getNumPasses() : 0;
-        const std::size_t units = passes > 0 ? mat->getTechnique(0)->getPass(0)->getNumTextureUnitStates() : 0;
-        if (!panelMaterialHasSampler(techniques, passes, units))
+        if (const std::size_t units = passes > 0 ? mat->getTechnique(0)->getPass(0)->getNumTextureUnitStates() : 0;
+            !panelMaterialHasSampler(techniques, passes, units))
             return ownedName;
 
         const Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);

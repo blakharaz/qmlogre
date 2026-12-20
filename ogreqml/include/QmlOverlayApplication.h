@@ -28,6 +28,10 @@ void installSdlCloseWatch();
 void installXcbSyncAck(const QWindow* window);
 void installSwapchainLogFilter();
 Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested, QStringList& matches);
+/// @internal Reports a --renderer= request findRenderSystem() could not resolve:
+/// the partial matches it collected, or - when nothing matched at all - every
+/// available system, so the log answers "what could I have typed?".
+void reportUnknownRenderer(const QString& renderer, QStringList& matches, Ogre::Root* root);
 /// Re-describes the render window to the render system at the framebuffer's
 /// physical size (Qt host; see `windowResized` and PLAN.md §19).
 void resizeOgreWindowToPixels(Ogre::RenderWindow* win, const QWindow* qtWindow, qreal dpr);
@@ -403,7 +407,7 @@ protected:
             Ogre::RenderSystem* rs = findRenderSystem(this->getRoot(), mRenderer, mMatches);
             if (!rs)
             {
-                reportUnknownRenderer();
+                ::reportUnknownRenderer(mRenderer, mMatches, this->getRoot());
                 mConfigFailed = true;
                 return false;
             }
@@ -537,22 +541,6 @@ private:
     {
         if (!miscParams.contains("vsync"))
             miscParams["vsync"] = mVSyncOn ? "true" : "false";
-    }
-
-    /// Reports a --renderer= request that findRenderSystem() could not resolve:
-    /// the partial matches it collected, or - when nothing matched at all - every
-    /// available system, so the log answers "what could I have typed?".
-    void reportUnknownRenderer()
-    {
-        if (mMatches.isEmpty())
-            for (const Ogre::RenderSystem* avail : this->getRoot()->getAvailableRenderers())
-                mMatches << QString::fromStdString(avail->getName());
-
-        qCritical().noquote() << "Unknown renderer" << mRenderer
-                              << (mMatches.isEmpty() ? QStringLiteral(".")
-                                                     : QStringLiteral(": no render system matched."));
-        for (const QString& candidate : mMatches)
-            qCritical().noquote() << "   " << candidate;
     }
 
     QmlOverlayHost mHost;
