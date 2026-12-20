@@ -2414,8 +2414,14 @@ Review-round tightening (#92), each re-measured in the same container style:
   inputs: a repo-variable override would move the PR jobs, cache keys and nightly
   to one tuple while the monthly publisher stayed on the literal defaults. Fixed
   by making the publisher resolve `inputs > vars > literal`, identical to the
-  consumers. No repo variables are set today, so every pinned value was already
-  the literal and this drift was latent, not live.
+  consumers — and its `workflow_dispatch` inputs were `required: true` with
+  non-empty defaults, so a manual run left untouched sent literals that outrank
+  `vars.*` (clobbering the literal tag's assets while PR jobs build the
+  overridden tuple). Second fix: dispatch inputs become blank-by-design
+  (`required: false`, no `default:`), so inputs → vars → literals holds on every
+  trigger and operators wanting a literal tuple type it in. Scope measured at
+  review time: no repo variables are set on this repo, so every pinned value was
+  already the literal — this drift was latent, not live.
 - Dispatch mechanics, measured at landing time: `gh workflow run nightly.yml --ref
   <branch>` returns HTTP 404 until the file exists on the default branch — a new
   workflow cannot be dispatched pre-merge, so the container probe is the pre-merge

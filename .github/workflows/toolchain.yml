@@ -11,35 +11,39 @@ name: Toolchain
 on:
   # Manual builds can target different Ogre/Qt versions; the release tag is
   # derived from them, so each combination gets its own release tag.
+  # The inputs deliberately have no default and are not required: a blank
+  # field sends the empty string, so resolution falls through to the
+  # repository variables and then the literal defaults - the same order the
+  # consumers use, for every trigger. A prefilled literal would silently
+  # outrank a repo-variable override. Operators who want a literal tuple
+  # type it in explicitly.
   workflow_dispatch:
     inputs:
       ogre_version:
-        description: 'Ogre git tag (e.g. v14.5.2)'
+        description: 'Ogre git tag (blank = vars.OGRE_VERSION, else v14.5.2)'
         type: string
-        required: true
-        default: 'v14.5.2'
+        required: false
       qt_version:
-        description: 'Qt version for aqtinstall (e.g. 6.12.1)'
+        description: 'Qt version for aqtinstall (blank = vars.QT_VERSION, else 6.12.1)'
         type: string
-        required: true
-        default: '6.12.1'
+        required: false
       toolchain_revision:
-        description: 'Build-recipe revision (same versions, different flags)'
+        description: 'Build-recipe revision (blank = vars.TOOLCHAIN_REVISION, else v3)'
         type: string
-        required: true
-        default: 'v3'
+        required: false
   schedule:
-    - cron: '17 3 1 * *'   # monthly refresh, always uses the defaults below
+    - cron: '17 3 1 * *'   # monthly refresh; inputs empty, so vars + literal defaults
 
 permissions:
   contents: read
 
 env:
-  # Resolution order inputs > vars > literal, identical to ci.yml/nightly.yml:
-  # `inputs` is empty for scheduled runs, and a repo-variable override must
-  # move the publisher together with every consumer (same tuple, same cache
-  # keys, same release tag) — a publisher left on the literal defaults while
-  # the PR jobs build an overridden tuple is a pin-drift trap.
+  # Resolution order inputs > vars > literal on every trigger: scheduled runs
+  # have empty inputs, and manual dispatch inputs start blank (see the
+  # workflow_dispatch comment above), so a repo-variable override moves the
+  # publisher together with every consumer (same tuple, same cache keys, same
+  # release tag). A publisher left on the literal defaults while the PR jobs
+  # build an overridden tuple is a pin-drift trap.
   QT_VERSION: ${{ inputs.qt_version || vars.QT_VERSION || '6.12.1' }}
   OGRE_VERSION: ${{ inputs.ogre_version || vars.OGRE_VERSION || 'v14.5.2' }}
   # v3: vendored the ICU 73 runtime into the Qt tree (aqt's binaries link

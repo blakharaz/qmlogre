@@ -218,9 +218,12 @@ verify the expected install layout → pack them as `qt-…tar.gz` / `ogre-…ta
 `toolchain-ogre-14.5.2-qt-6.12.1-v3`, derived at runtime from the pinned
 `OGRE_VERSION` / `QT_VERSION` plus a `TOOLCHAIN_REVISION` bumped only when the
 build recipe changes. Manual dispatch accepts `ogre_version`, `qt_version` and
-`toolchain_revision` overrides (scheduled runs always use the defaults); to make
-CI consume an alternate artifact, set the matching repo variables
-`OGRE_VERSION` / `QT_VERSION` / `TOOLCHAIN_REVISION` (unset = defaults).
+`toolchain_revision` overrides; the inputs are blank-by-design (`required: false`,
+no `default:`), and scheduled runs have empty inputs, so every trigger resolves
+the tuple inputs → repo variables → literal defaults. Setting the repo variables
+`OGRE_VERSION` / `QT_VERSION` / `TOOLCHAIN_REVISION` (unset = defaults) therefore
+moves the publisher and every consumer together — to build an alternate tuple
+manually, type it into the dispatch fields.
 `ci.yml`'s `deps` job derives the same tag and downloads those
 assets (TLS-only `curl`) with the original source build as fallback. The `sonar`
 job derives the same tag and downloads the *same* assets as a consumer
@@ -322,9 +325,10 @@ gcov-instrumented set for coverage. The harness arrived in this order:
      PR-warmed trees would re-measure nothing; a half-built tree from a failed refresh must
      never be saved under keys the PR jobs restore). This matters more than it looks:
      `toolchain.yml` restores those same cache keys on its monthly run (and after this
-     alignment all three workflows resolve the pin tuple identically: inputs >
-     `vars.*` > literal, so a repo-variable override moves publisher and consumers
-     together), so the full recipe
+     alignment all three workflows resolve the pin tuple identically on every trigger:
+     inputs > `vars.*` > literal — the publisher's dispatch inputs are blank-by-design
+     so they cannot outrank a repo-variable override — hence a `vars.*` override moves
+     publisher and consumers together), so the full recipe
      only re-executes after a cache eviction — the nightly is the regular fresh-environment
      proof the pinned release otherwise never gets. The job publishes nothing (the release
      assets stay toolchain.yml's job) and ends with a consumption tail: this repo
