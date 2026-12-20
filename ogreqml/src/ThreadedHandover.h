@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -29,7 +30,7 @@ struct SlotRecord
     int index{};
     std::uint64_t sequence{}; ///< the last sequence published into this slot (0 = never used)
     SlotPhase phase{SlotPhase::Free};
-    std::uint64_t stamp{}; ///< the token of the current producer acquisition (0 = none)
+    std::uint64_t stamp{}; ///< stamp of the latest producer acquisition (0 = never)
 };
 
 /// A producer's claim on one slot, as handed out by acquireForWriting().
@@ -48,10 +49,17 @@ struct AcquireToken
 };
 
 /// A slot plus the frame it carries, as handed to the consumer.
+///
+/// Like the producer's token, the pair (slot, sequence) is not an identity on its own:
+/// two fresh machines both hand out (0, 1), so a frame carried from one to the other -
+/// or across a rebuild of the same one - could complete a claim it has nothing to do
+/// with (PR #95 review, round 4). The stamp pins the frame to the acquisition that
+/// published it, drawn from the same program-wide counter as the tokens.
 struct HandoverFrame
 {
     int slot{};
     std::uint64_t sequence{};
+    std::uint64_t stamp{}; ///< the producer acquisition this frame was published by
 };
 
 /// Rotation + flow control for handover slots.
@@ -65,7 +73,10 @@ struct HandoverFrame
 /// - every side of the handover acts with an identity it was handed: the producer with an
 ///   `AcquireToken` (stale tokens cannot publish or abort a slot re-acquired after a
 ///   rebuild or a completion), the consumer with the `HandoverFrame` from `claimNewest()`
-///   (stale completions cannot free a newer claim).
+///   (stale completions cannot free a newer claim). Both identities carry an acquisition
+///   stamp from a program-wide atomic counter, so they cannot collide with another
+///   machine's either; the machine itself is movable but not copyable - a copy would
+///   duplicate live tokens.
 /// The consumer takes the newest published frame and releases the older ones: with an
 /// overlay, skipping ahead is correct, but a skipped slot must return to the free pool or
 /// the producer starves after slotCount skips.
@@ -76,6 +87,13 @@ public:
     {
         refreshIndexes();
     }
+
+    /// Not copyable: a copy would duplicate the `Producing` records - stamps included -
+    /// and then accept the original's tokens. Moving relocates the machine instead.
+    ThreadedHandover(const ThreadedHandover&) = delete;
+    ThreadedHandover& operator=(const ThreadedHandover&) = delete;
+    ThreadedHandover(ThreadedHandover&&) = default;
+    ThreadedHandover& operator=(ThreadedHandover&&) = default;
 
     int slotCount() const
     {
@@ -197,20 +215,21 @@ public:
             }
         }
         (*newest)->phase = Consuming;
-        return HandoverFrame{(*newest)->index, (*newest)->sequence};
+        return HandoverFrame{(*newest)->index, (*newest)->sequence, (*newest)->stamp};
     }
 
     /// The consumer's GPU work for this frame is done (fence signalled / upload returned):
-    /// the slot may be written again. Identity is the (slot, sequence) pair a claim handed
-    /// out - a late completion from an earlier generation of the same slot, or one held
-    /// across a setSlotCount() rebuild, must not free the current holder; and a doubled
-    /// notification is a no-op, not a state change.
+    /// the slot may be written again. Identity is the frame a claim handed out - slot,
+    /// sequence and the acquisition stamp it was published under - so a late completion
+    /// from an earlier generation of the same slot, one held across a setSlotCount()
+    /// rebuild, or one carried in from another machine must not free the current holder;
+    /// and a doubled notification is a no-op, not a state change.
     bool complete(const HandoverFrame& frame)
     {
         if (frame.slot < 0 || std::size_t(frame.slot) >= slots_.size())
             return false;
         SlotRecord& s = slots_[std::size_t(frame.slot)];
-        if (s.phase != SlotPhase::Consuming || s.sequence != frame.sequence)
+        if (s.phase != SlotPhase::Consuming || s.sequence != frame.sequence || s.stamp != frame.stamp)
             return false;
         s.phase = SlotPhase::Free;
         return true;
@@ -224,12 +243,13 @@ private:
 
     /// Stamps are program-wide, not per-machine: tokens of one flow can never be mistaken
     /// for another's, and rebuilding a machine (assignment) cannot rewind the stamp space.
-    /// Like everything here the counter assumes the backend serializes entry to the
-    /// machine - it records mistakes, it does not lock.
+    /// The counter itself is shared across machines - acquisitions on separate machines
+    /// from separate threads touch it - so it is atomic; a relaxed increment only needs
+    /// uniqueness, no ordering with the per-machine state (which the backend serializes).
     static std::uint64_t nextStamp()
     {
-        static std::uint64_t counter = 0;
-        return ++counter;
+        static std::atomic<std::uint64_t> counter{0};
+        return counter.fetch_add(1, std::memory_order_relaxed) + 1;
     }
 
     void refreshIndexes()

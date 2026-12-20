@@ -11,7 +11,11 @@
 // without a GPU, so the rotation is.
 #include <QtTest>
 
+#include <algorithm>
 #include <optional>
+#include <thread>
+#include <type_traits>
+#include <vector>
 
 #include "ThreadedHandover.h"
 
@@ -199,6 +203,87 @@ private slots:
         QVERIFY(!flow.abort(first));
         QCOMPARE(int(flow.slot(second.slot).phase), int(SlotPhase::Producing));
         QVERIFY(flow.publish(second));
+    }
+
+    void copiesAreForbiddenAndMovesWork() const
+    {
+        // A copy would duplicate the machine with its live `Producing` records - stamps
+        // included - so the copy would accept the original's tokens (PR #95 review, round
+        // 4). Moving relocates the machine instead of duplicating its acquisitions.
+        static_assert(!std::is_copy_constructible_v<ThreadedHandover>);
+        static_assert(!std::is_copy_assignable_v<ThreadedHandover>);
+        static_assert(std::is_move_constructible_v<ThreadedHandover>);
+        static_assert(std::is_move_assignable_v<ThreadedHandover>);
+        ThreadedHandover source(2);
+        const ThreadedHandover moved(std::move(source));
+        QCOMPARE(moved.slotCount(), 2);
+    }
+
+    void framesCannotCrossBetweenFlows() const
+    {
+        // Two one-slot flows both hand out the frame (0, 1): completion identity has to
+        // carry the acquisition as well, or completing A's frame on B releases B's current
+        // claim (PR #95 review, round 4).
+        ThreadedHandover a(1);
+        ThreadedHandover b(1);
+        QVERIFY(a.publish(*a.acquireForWriting()));
+        const auto fromA = *a.claimNewest();
+        QVERIFY(b.publish(*b.acquireForWriting()));
+        const auto onB = *b.claimNewest();
+        QCOMPARE(fromA.slot, onB.slot);
+        QCOMPARE(fromA.sequence, onB.sequence);
+        QVERIFY(!b.complete(fromA));
+        QCOMPARE(int(b.slot(onB.slot).phase), int(SlotPhase::Consuming));
+        QVERIFY(b.complete(onB));
+    }
+
+    void frameHeldAcrossAssignmentCannotComplete() const
+    {
+        // The same collision through assignment: a fresh machine re-issues (0, 1), and a
+        // frame retained from before the assignment must not complete the new claim.
+        ThreadedHandover flow(1);
+        QVERIFY(flow.publish(*flow.acquireForWriting()));
+        const auto stale = *flow.claimNewest();
+        flow = ThreadedHandover(1);
+        QVERIFY(flow.publish(*flow.acquireForWriting()));
+        const auto fresh = *flow.claimNewest();
+        QCOMPARE(stale.slot, fresh.slot);
+        QCOMPARE(stale.sequence, fresh.sequence);
+        QVERIFY(!flow.complete(stale));
+        QCOMPARE(int(flow.slot(fresh.slot).phase), int(SlotPhase::Consuming));
+        QVERIFY(flow.complete(fresh));
+    }
+
+    void stampUniquenessAcrossThreads() const
+    {
+        // The stamp counter is program-wide (tokens of different machines must never
+        // collide), so acquisitions on separate machines from separate threads touch
+        // shared state - it must be unique even under contention (PR #95 review, round 4).
+        constexpr int perThread = 40000;
+        const auto hammer = [](std::vector<std::uint64_t>& seen)
+        {
+            ThreadedHandover flow(1);
+            for (int i = 0; i < perThread; ++i)
+            {
+                const auto token = *flow.acquireForWriting();
+                seen.push_back(token.stamp);
+                flow.abort(token);
+            }
+        };
+        std::vector<std::uint64_t> first;
+        std::vector<std::uint64_t> second;
+        first.reserve(perThread);
+        second.reserve(perThread);
+        std::thread one(hammer, std::ref(first));
+        std::thread two(hammer, std::ref(second));
+        one.join();
+        two.join();
+        std::vector<std::uint64_t> all;
+        all.reserve(first.size() + second.size());
+        all.insert(all.end(), first.begin(), first.end());
+        all.insert(all.end(), second.begin(), second.end());
+        std::sort(all.begin(), all.end());
+        QVERIFY(std::adjacent_find(all.begin(), all.end()) == all.end());
     }
 
     void abortReturnsTheSlotUnused() const

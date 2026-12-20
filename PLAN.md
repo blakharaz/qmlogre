@@ -622,13 +622,16 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
   rediscovering it: `ogreqml/src/ThreadedHandover.h` (phases `Free/Producing/Published/
   Consuming`, monotonic sequences that survive a `setSlotCount` rebuild, in-flight = count
   of non-free slots, consumer claims the newest and releases the skipped ones, and identity
-  on both sides - the producer acts with an `AcquireToken` stamped from a program-wide
-  counter, the consumer with the `HandoverFrame` from `claimNewest()`, so a spent or
-  foreign token can neither publish a frame nor free a slot it no longer owns: the bug
-  classes PR #95's review caught, across rebuilds, re-acquisitions, other flows and
-  assignment) with the headless suite `tests/test_threaded_handover.cpp` - 16 cases,
-  including the measured probe failures (counter reset -> stall at frame 59/60; stale
-  index -> frame 7 read while asking 5). ctest: 24/24 (was 23/23).
+  on both sides - the producer acts with an `AcquireToken`, the consumer with the
+  `HandoverFrame` from `claimNewest()`, both stamped from a program-wide atomic counter,
+  so a spent or foreign token or frame can neither publish a frame nor free a slot it no
+  longer owns: the bug classes PR #95's review caught, across rebuilds, re-acquisitions,
+  other flows and assignment; the machine is movable but not copyable (a copy would
+  duplicate live tokens) with the headless suite `tests/test_threaded_handover.cpp` -
+  20 cases, including the measured probe failures (counter reset -> stall at frame
+  59/60; stale index -> frame 7 read while asking 5) and a stamp-collision stress case
+  (two threads on two machines, 40k acquisitions each: collided in 3/3 runs with a
+  plain counter, clean with the atomic one). ctest: 24/24 (was 23/23).
 - *EGLImage/dma-buf import as a GL zero-copy route:* recorded as available on this driver,
   explicitly not chosen (Mesa-specific, and it needs a buffer-allocation subsystem).
 
