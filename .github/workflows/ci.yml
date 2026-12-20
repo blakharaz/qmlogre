@@ -948,7 +948,12 @@ jobs:
       # findings: PLAN.md §18). The smoke run EXECUTES demo/ code as the
       # vehicle, but gcovr's filter and Sonar's coverage.exclusions keep the
       # demo itself out of the metric; uninstrumented Ogre/Qt code stays out
-      # of the data altogether.
+      # of the data altogether. negative_hits.warn_once_per_file: the threaded
+      # stress case (stampUniquenessAcrossThreads) updates gcov's non-thread-safe
+      # counters from two threads, so branch arcs come out negative (gcc bug
+      # 68080) - measured on PR #95's sonar leg (`branch 9 taken -533`, gcovr
+      # exit 64) and reproduced locally at gcovr 8.9/gcc 16; gcovr's own remedy,
+      # and branch counters are advisory - line coverage is unaffected.
       - name: Unit tests + coverage XML
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         run: |
@@ -957,6 +962,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends gcovr
           gcovr --root . --object-dir build-sonar \
             --filter 'ogreqml/' --exclude 'demo/' --exclude 'tests/' \
+            --gcov-ignore-parse-errors=negative_hits.warn_once_per_file \
             --sonar --output coverage.xml
           test -s coverage.xml   # fail loudly instead of scanning without coverage
 

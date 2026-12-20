@@ -511,7 +511,12 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
    producer (gcovr → `coverage.xml` → `sonar.coverageReportPaths`). Acceptance met
    by measurement: an intentional scaling-math bug fails CI. The `--frames/--exit`
    smoke test shipped with issue #4 / PR #85 (`smoke_overlay_gl` + the `smoke` job
-   in `ci-gate`).
+   in `ci-gate`). Measured runtime fact (PR #95): a ctest case that exercises
+   instrumented code from two threads (`stampUniquenessAcrossThreads`) makes gcov
+   report negative branch hits (gcc bug 68080; `branch 9 taken -533`, gcovr exit 64
+   on the sonar leg; reproduced locally at gcovr 8.9/gcc 16) — the gcovr call passes
+   gcovr's own remedy `--gcov-ignore-parse-errors=negative_hits.warn_once_per_file`;
+   line coverage is unaffected.
 4. **Sonar**: onboard SonarCloud, `sonar-project.properties`, dedicated `sonar`
    job. Acceptance: PRs show inline findings; red gate blocks
    merge; missing `SONAR_TOKEN` is an error, never a silent skip.
