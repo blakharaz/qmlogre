@@ -2251,10 +2251,12 @@ Consequences now in `CMakeLists.txt`/`ci.yml`: the sonar leg installs the app ru
 closure (xvfb + mesa + Qt xcb set) so `smoke_overlay_gl` registers AND runs there, and
 its ctest line changed `-LE smoke` → `-LE vulkan` (unit + GL smoke feed gcovr); the two
 Vulkan cases are registered as `smoke_overlay_vulkan{,_direct}` with label
-`smoke;vulkan` — the gating CI legs keep them out: software Vulkan is proven on runners
-only by the non-gating nightly track (§20: both paths pass under `VK_ICD_FILENAMES` →
-`lvp_icd.json` once `mesa-vulkan-drivers` is installed; without it the runner has no
-Vulkan driver — the earlier "vkCreateInstance: Found no drivers!" fact), and that
+`smoke;vulkan`, gated at configure time on an ICD manifest sitting in the loader's
+system discovery dirs (without one, a default local `ctest` would go red at
+`vkCreateInstance` on a GL-only box). The gating CI legs keep them out: software
+Vulkan is proven on
+runners only by the non-gating nightly track (§20: both paths pass under
+`VK_ICD_FILENAMES` → `lvp_icd.json` once `mesa-vulkan-drivers` is installed), and that
 nightly build is not gcov-instrumented. Two facts about the remaining
 blanks: `QmlPanelOverlayElement.cpp` gets **no `.gcda` at all** — the static-library
 linker drops the TU because nothing in-tree instantiates the OverlayManager element

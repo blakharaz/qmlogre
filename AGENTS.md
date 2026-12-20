@@ -55,8 +55,9 @@ ctest --test-dir build --output-on-failure               # the only automated te
 ctest --test-dir build -R smoke_overlay_gl                # the same run under xvfb-run —
                                                          # only registered when xvfb-run exists
 ctest --test-dir build -L smoke                          # gl + the two vulkan smoke cases
-                                                         # (smoke_overlay_vulkan{,_direct}, label "vulkan";
-                                                         # CI legs run gl only, sonar leg: -LE vulkan)
+                                                         # (smoke_overlay_vulkan{,_direct}, label "vulkan",
+                                                         # registered only with xvfb-run AND a Vulkan ICD
+                                                         # manifest; CI legs run gl only, sonar leg: -LE vulkan)
 scripts/verify-installed-package.sh                      # install + external-consumer chain
                                                          # (export CMAKE_PREFIX_PATH when Qt is outside system paths)
 scripts/verify-dependency-paths.sh                       # both dependency paths + non-X11/imported-target probes

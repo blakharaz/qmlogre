@@ -364,13 +364,22 @@ if(OGREQML_BUILD_TESTS AND OGREQML_BUILD_DEMO)
         # --direct = VulkanDirectBackend.cpp). These runs are the only thing that
         # ever executes those translation units (measured with a gcov-instrumented
         # build on the dev machine; setup recorded in PLAN.md §18).
-        # The extra "vulkan" label keeps them out of the gating CI legs: software
-        # Vulkan is proven on runners only by the non-gating nightly track
-        # (PLAN.md §20, lavapipe via mesa-vulkan-drivers), and that build is not
-        # gcov-instrumented. OGREQML_DIRECT=0 on the readback case pins the path:
-        # the demo honours that variable, so an inherited OGREQML_DIRECT=1 would
-        # otherwise make this case run direct (the --direct sibling's CLI flag
-        # outranks the environment).
+        # Runtime gate: xvfb-run says nothing about Vulkan drivers, and the
+        # default local ctest run would turn a GL-only machine red at
+        # vkCreateInstance ("Found no drivers!", PLAN.md §18). Register only when
+        # an ICD manifest sits in the loader's standard system discovery dirs -
+        # the same system-package signal CI's mesa-vulkan-drivers install
+        # provides. The extra "vulkan" label keeps the cases out of the gating
+        # CI legs regardless: software Vulkan is proven on runners only by the
+        # non-gating nightly track (PLAN.md §20), and that build is not
+        # gcov-instrumented. OGREQML_DIRECT=0 on the readback case pins the
+        # path: the demo honours that variable, so an inherited OGREQML_DIRECT=1
+        # would otherwise make this case run direct (the --direct sibling's CLI
+        # flag outranks the environment).
+        file(GLOB OGREQML_VULKAN_ICD_MANIFESTS
+            /usr/share/vulkan/icd.d/*.json
+            /etc/vulkan/icd.d/*.json)
+        if(OGREQML_VULKAN_ICD_MANIFESTS)
         add_test(NAME smoke_overlay_vulkan
                  COMMAND ${OGREQML_XVFB_RUN} -a
                          $<TARGET_FILE:${PROJECT_NAME}>
@@ -388,6 +397,11 @@ if(OGREQML_BUILD_TESTS AND OGREQML_BUILD_DEMO)
                 ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1"
                 TIMEOUT 180
                 LABELS "smoke;vulkan")
+        endif()
+        else()
+            message(STATUS "ogreqml: no Vulkan ICD manifest in /usr/share/vulkan/icd.d or "
+                           "/etc/vulkan/icd.d - the Vulkan smoke cases are not registered "
+                           "(install a Vulkan driver, e.g. mesa-vulkan-drivers, to get them)")
         endif()
     else()
         message(STATUS "ogreqml: no xvfb-run found - the headless smoke case is not registered "
