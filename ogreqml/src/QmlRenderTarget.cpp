@@ -523,12 +523,14 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
 
     // The render target is about to be recreated (and the QML layout re-laid out),
     // so the next frame must be drawn no matter what the scene graph requested.
+    // The ratio is committed only by whichever successful path below installs the
+    // new target: every early return leaves devicePixelRatio() reporting the state
+    // that is still in effect.
     mDirty = true;
-    mDpr = normalized;
 
     if (isDirect())
     {
-        resizeDirect(w, h);
+        resizeDirect(w, h, normalized);
         return;
     }
 
@@ -566,7 +568,7 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
     }
 
     // The window still points at the resources the backend just released.
-    target.setDevicePixelRatio(mDpr); // see createQuickResources(): the ratio rides on the target
+    target.setDevicePixelRatio(normalized); // see createQuickResources(): the ratio rides on the target
     mQuickWindow->setRenderTarget(target);
     mQuickWindow->setWidth(w);
     mQuickWindow->setHeight(h);
@@ -576,11 +578,12 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
 
     mBackend->doneCurrent();
 
-    // Only now, after both resources are in place, report the new size.
+    // Only now, after both resources are in place, report the new size and ratio.
     mWidth = w;
     mHeight = h;
     mPixelW = geom.pixelW;
     mPixelH = geom.pixelH;
+    mDpr = normalized;
 }
 
 /// The direct mode counterpart of resize().
@@ -590,14 +593,14 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
 /// on it. Hence: allocate the new one next to the old one, retarget, run one frame so
 /// the scene graph lets go of the old target, wait for the queue, and only then free
 /// it. The caller rebinds the panel's sampler through `mapQmlPanelTexture()`.
-void QmlRenderTarget::resizeDirect(int w, int h)
+void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
 {
     const Ogre::String oldName = mTexName;
     const Ogre::TexturePtr oldTex = mTexture;
     const int oldTexW = mTexW;
     const int oldTexH = mTexH;
 
-    const OverlayGeometry geom = overlayGeometry(w, h, mDpr);
+    const OverlayGeometry geom = overlayGeometry(w, h, dpr);
 
     mBackend->waitForPendingFrames();
 
@@ -632,7 +635,7 @@ void QmlRenderTarget::resizeDirect(int w, int h)
         return;
     }
 
-    target.setDevicePixelRatio(mDpr); // see createQuickResources(): the ratio rides on the target
+    target.setDevicePixelRatio(dpr); // see createQuickResources(): the ratio rides on the target
     mQuickWindow->setRenderTarget(target);
     mQuickWindow->setWidth(w);
     mQuickWindow->setHeight(h);
@@ -640,11 +643,12 @@ void QmlRenderTarget::resizeDirect(int w, int h)
     if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject.get()))
         item->setSize(QSizeF(w, h));
 
-    // Only now, after both sides hold the new texture, report the new size.
+    // Only now, after both sides hold the new texture, report the new size and ratio.
     mWidth = w;
     mHeight = h;
     mPixelW = geom.pixelW;
     mPixelH = geom.pixelH;
+    mDpr = dpr;
 
     // One frame through the new target so the scene graph releases its reference to
     // the old one, then drain the queue: the old image may not be freed while the

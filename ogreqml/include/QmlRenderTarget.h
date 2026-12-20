@@ -275,8 +275,9 @@ private:
     /// Readback path only: direct mode has no UV sub-region, its texture is the window.
     bool ensureOgreTexture(int w, int h);
     /// Direct mode's resize: new texture, new render target, and the old texture only
-    /// freed once the scene graph is done with it.
-    void resizeDirect(int w, int h);
+    /// freed once the scene graph is done with it. `dpr` is the already-normalized
+    /// ratio to install, committed only once the resize succeeds.
+    void resizeDirect(int w, int h, qreal dpr);
     void destroyOgreTexture();
     /// Shared implementation of resize()/setDevicePixelRatio(): applies a logical
     /// size and ratio together and only allocates once at the final geometry.
