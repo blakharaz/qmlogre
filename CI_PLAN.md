@@ -223,7 +223,9 @@ no `default:`), and scheduled runs have empty inputs, so every trigger resolves
 the tuple inputs → repo variables → literal defaults. Setting the repo variables
 `OGRE_VERSION` / `QT_VERSION` / `TOOLCHAIN_REVISION` (unset = defaults) therefore
 moves the publisher and every consumer together — to build an alternate tuple
-manually, type it into the dispatch fields.
+manually, type it into the dispatch fields, but then it is the publisher run only:
+set the matching repo variables as well if `ci.yml`/`nightly.yml` must consume the
+same tuple (they never receive dispatch inputs of another workflow).
 `ci.yml`'s `deps` job derives the same tag and downloads those
 assets (TLS-only `curl`) with the original source build as fallback. The `sonar`
 job derives the same tag and downloads the *same* assets as a consumer
@@ -328,7 +330,8 @@ gcov-instrumented set for coverage. The harness arrived in this order:
      alignment all three workflows resolve the pin tuple identically on every trigger:
      inputs > `vars.*` > literal — the publisher's dispatch inputs are blank-by-design
      so they cannot outrank a repo-variable override — hence a `vars.*` override moves
-     publisher and consumers together), so the full recipe
+     publisher and consumers together on schedules and blank dispatches (a hand-typed
+     dispatch tuple outranks vars in the publisher run only, §2.3), so the full recipe
      only re-executes after a cache eviction — the nightly is the regular fresh-environment
      proof the pinned release otherwise never gets. The job publishes nothing (the release
      assets stay toolchain.yml's job) and ends with a consumption tail: this repo

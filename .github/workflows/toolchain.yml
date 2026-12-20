@@ -42,8 +42,11 @@ env:
   # have empty inputs, and manual dispatch inputs start blank (see the
   # workflow_dispatch comment above), so a repo-variable override moves the
   # publisher together with every consumer (same tuple, same cache keys, same
-  # release tag). A publisher left on the literal defaults while the PR jobs
-  # build an overridden tuple is a pin-drift trap.
+  # release tag) on schedules and blank dispatches. A hand-typed dispatch
+  # input outranks vars in THIS run only — no other workflow sees it, so
+  # consuming such a tuple in CI means setting the matching repo variables.
+  # A publisher left on the literal defaults while the PR jobs build an
+  # overridden tuple is a pin-drift trap.
   QT_VERSION: ${{ inputs.qt_version || vars.QT_VERSION || '6.12.1' }}
   OGRE_VERSION: ${{ inputs.ogre_version || vars.OGRE_VERSION || 'v14.5.2' }}
   # v3: vendored the ICU 73 runtime into the Qt tree (aqt's binaries link

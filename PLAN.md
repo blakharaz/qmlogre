@@ -2419,7 +2419,11 @@ Review-round tightening (#92), each re-measured in the same container style:
   `vars.*` (clobbering the literal tag's assets while PR jobs build the
   overridden tuple). Second fix: dispatch inputs become blank-by-design
   (`required: false`, no `default:`), so inputs → vars → literals holds on every
-  trigger and operators wanting a literal tuple type it in. Scope measured at
+  trigger and operators wanting a literal tuple type it in. The residual asymmetry
+  is deliberate: a hand-typed dispatch input outranks vars in the publisher run
+  only — no other workflow receives another workflow's dispatch inputs — so
+  consuming such a tuple in CI still means setting the matching repo variables
+  (CI_PLAN.md §2.3). Scope measured at
   review time: no repo variables are set on this repo, so every pinned value was
   already the literal — this drift was latent, not live.
 - Dispatch mechanics, measured at landing time: `gh workflow run nightly.yml --ref
