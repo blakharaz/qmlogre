@@ -621,12 +621,13 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
 - *The slot bookkeeping of item 4 lands now*, so #94 inherits the protocol instead of
   rediscovering it: `ogreqml/src/ThreadedHandover.h` (phases `Free/Producing/Published/
   Consuming`, monotonic sequences that survive a `setSlotCount` rebuild, in-flight = count
-  of non-free slots, consumer claims the newest and releases the skipped ones) with the
-  headless suite `tests/test_threaded_handover.cpp` - 12 cases including the measured
-  failure classes (a stray re-publish moving no counter; a completion of a slot nobody
-  claimed; a late completion for an earlier generation of the same slot - completion
-  identity is the (slot, sequence) pair, a PR #95 review finding) and a completion held
-  across a resize. ctest: 24/24 (was 23/23).
+  of non-free slots, consumer claims the newest and releases the skipped ones, and identity
+  on both sides - the producer acts with a stamped `AcquireToken`, the consumer with the
+  `HandoverFrame` from `claimNewest()`, so a spent token or a late completion can neither
+  publish a frame nor free a slot it no longer owns: the bug classes PR #95's review
+  caught) with the headless suite `tests/test_threaded_handover.cpp` - 14 cases, including
+  the measured probe failures (counter reset -> stall at frame 59/60; stale index -> frame
+  7 read while asking 5). ctest: 24/24 (was 23/23).
 - *EGLImage/dma-buf import as a GL zero-copy route:* recorded as available on this driver,
   explicitly not chosen (Mesa-specific, and it needs a buffer-allocation subsystem).
 

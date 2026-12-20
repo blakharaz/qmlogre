@@ -5,8 +5,10 @@
 // side the two rotating FBOs the producer draws into. The probe that measured this shape
 // stalled at frame 59 of 60 and once sampled frame 7 while asking for frame 5, because its
 // "in flight" counters were reset instead of monotonic and a slot could be taken while the
-// consumer still owned it. This class is those two rules made explicit; the GL objects
-// themselves are not testable without a GPU, so the rotation is.
+// consumer still owned it. This class is those rules made explicit: identity on every side
+// of the handover (an acquisition token for the producer, a (slot, sequence) frame for the
+// completion), and sequences that never rewind. The GL objects themselves are not testable
+// without a GPU, so the rotation is.
 #include <QtTest>
 
 #include <optional>
@@ -34,10 +36,10 @@ private slots:
         ThreadedHandover flow(2);
         const auto first = flow.acquireForWriting();
         QVERIFY(first.has_value());
-        QCOMPARE(int(flow.slot(*first).phase), int(SlotPhase::Producing));
+        QCOMPARE(int(flow.slot(first->slot).phase), int(SlotPhase::Producing));
         // The other slot is still free, so a second producer (the FBO rotation has the same
         // shape) gets a different index.
-        QVERIFY(flow.acquireForWriting().value() != *first);
+        QVERIFY(flow.acquireForWriting()->slot != first->slot);
         // Both busy: nothing left to write into.
         QVERIFY(!flow.acquireForWriting().has_value());
     }
@@ -52,8 +54,8 @@ private slots:
         QVERIFY(again.has_value());
         QVERIFY(flow.publish(*again));
         QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(2));
-        // Re-publishing an idle slot must not move the counter: the probe's stall came from
-        // exactly this kind of bookkeeping desync.
+        // Re-publishing with a spent token must not move the counter: the probe's stall came
+        // from exactly this kind of bookkeeping desync.
         QVERIFY(!flow.publish(*s));
         QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(2));
     }
@@ -61,27 +63,27 @@ private slots:
     void claimTakesTheNewest() const
     {
         ThreadedHandover flow(3);
-        const int a = *flow.acquireForWriting();
+        const auto a = *flow.acquireForWriting();
         flow.publish(a);
-        const int b = *flow.acquireForWriting();
+        const auto b = *flow.acquireForWriting();
         flow.publish(b);
         const auto claimed = flow.claimNewest();
         QVERIFY(claimed.has_value());
-        QCOMPARE(claimed->slot, b);
+        QCOMPARE(claimed->slot, b.slot);
         QCOMPARE(claimed->sequence, std::uint64_t(2));
-        QCOMPARE(int(flow.slot(b).phase), int(SlotPhase::Consuming));
+        QCOMPARE(int(flow.slot(b.slot).phase), int(SlotPhase::Consuming));
         // The skipped frame is released, not stranded: a Published slot nobody claims must
         // come back to the free pool, or the producer stalls after slotCount skips.
-        QCOMPARE(int(flow.slot(a).phase), int(SlotPhase::Free));
+        QCOMPARE(int(flow.slot(a.slot).phase), int(SlotPhase::Free));
         QCOMPARE(flow.droppedFrames(), 1);
     }
 
     void inflightBlocksTheProducer() const
     {
         ThreadedHandover flow(2);
-        const int a = *flow.acquireForWriting();
+        const auto a = *flow.acquireForWriting();
         flow.publish(a);
-        const int b = *flow.acquireForWriting();
+        const auto b = *flow.acquireForWriting();
         flow.publish(b);
         // Both published, nobody consumed: flow control holds the producer.
         QVERIFY(!flow.acquireForWriting().has_value());
@@ -97,19 +99,19 @@ private slots:
     void completingNeedsAConsumingSlot() const
     {
         ThreadedHandover flow(2);
-        const int a = *flow.acquireForWriting();
+        const auto a = *flow.acquireForWriting();
         // Not published, not claimed: the consumer's completion must not touch it.
-        QVERIFY(!flow.complete(HandoverFrame{a, 0}));
+        QVERIFY(!flow.complete(HandoverFrame{a.slot, 0}));
         flow.publish(a);
         // Published but never claimed, and a completion naming the wrong sequence: rejected.
-        QVERIFY(!flow.complete(HandoverFrame{a, 0}));
-        QVERIFY(!flow.complete(HandoverFrame{a, 99}));
+        QVERIFY(!flow.complete(HandoverFrame{a.slot, 0}));
+        QVERIFY(!flow.complete(HandoverFrame{a.slot, 99}));
         const auto claimed = flow.claimNewest();
         QVERIFY(claimed.has_value());
         QVERIFY(flow.complete(*claimed));
         // A repeated completion (the fence callback firing twice) is not a state change.
         QVERIFY(!flow.complete(*claimed));
-        QCOMPARE(int(flow.slot(a).phase), int(SlotPhase::Free));
+        QCOMPARE(int(flow.slot(a.slot).phase), int(SlotPhase::Free));
     }
 
     void staleCompletionCannotFreeANewerClaim() const
@@ -117,54 +119,71 @@ private slots:
         // One slot, two generations: a late completion for the first claim must not free the
         // slot the second claim still holds - identity is (slot, sequence), not the slot.
         ThreadedHandover flow(1);
-        const int a = *flow.acquireForWriting();
+        const auto a = *flow.acquireForWriting();
         flow.publish(a);
         const auto first = flow.claimNewest();
         QVERIFY(first.has_value());
         QVERIFY(flow.complete(*first));
-        flow.acquireForWriting();
-        flow.publish(a);
+        const auto again = *flow.acquireForWriting();
+        flow.publish(again);
         const auto second = flow.claimNewest();
         QVERIFY(second.has_value());
         QVERIFY(second->sequence > first->sequence);
         QVERIFY(!flow.complete(*first));
-        QCOMPARE(int(flow.slot(a).phase), int(SlotPhase::Consuming));
+        QCOMPARE(int(flow.slot(a.slot).phase), int(SlotPhase::Consuming));
         QVERIFY(flow.complete(*second));
     }
 
-    void completionDoesNotSurviveResize() const
+    void staleAcquisitionCannotTouchAReusedSlot() const
     {
+        // A producer's token held across a setSlotCount rebuild must not abort or publish
+        // the same index once a new producer acquired it: the token is bound to one
+        // acquisition, not to the index.
         ThreadedHandover flow(2);
-        const int a = *flow.acquireForWriting();
-        flow.publish(a);
-        const auto claimed = flow.claimNewest();
-        QVERIFY(claimed.has_value());
+        const auto stale = *flow.acquireForWriting();
         flow.setSlotCount(3);
-        QVERIFY(!flow.complete(*claimed));
-        // And still inert once the rebuilt rotation hands out and publishes a slot again.
-        const int b = *flow.acquireForWriting();
-        flow.publish(b);
-        const auto next = flow.claimNewest();
-        QVERIFY(next.has_value());
-        QVERIFY(!flow.complete(*claimed));
-        QCOMPARE(int(flow.slot(b).phase), int(SlotPhase::Consuming));
+        const auto fresh = *flow.acquireForWriting();
+        QCOMPARE(fresh.slot, stale.slot);
+        QVERIFY(!flow.abort(stale));
+        QVERIFY(!flow.publish(stale));
+        QCOMPARE(int(flow.slot(fresh.slot).phase), int(SlotPhase::Producing));
+        QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(0));
+        QVERIFY(flow.publish(fresh));
+    }
+
+    void staleAcquisitionCannotTouchAPriorSlotsReuse() const
+    {
+        // Same rotation, no rebuild: a token from an earlier acquisition of the slot is
+        // inert once the slot was completed and acquired again.
+        ThreadedHandover flow(1);
+        const auto first = *flow.acquireForWriting();
+        QVERIFY(flow.publish(first));
+        const auto claimed = *flow.claimNewest();
+        QVERIFY(flow.complete(claimed));
+        const auto second = *flow.acquireForWriting();
+        QCOMPARE(second.slot, first.slot);
+        QVERIFY(!flow.publish(first));
+        QVERIFY(!flow.abort(first));
+        QCOMPARE(int(flow.slot(second.slot).phase), int(SlotPhase::Producing));
+        QVERIFY(flow.publish(second));
     }
 
     void abortReturnsTheSlotUnused() const
     {
         ThreadedHandover flow(2);
-        const int a = *flow.acquireForWriting();
+        const auto a = *flow.acquireForWriting();
         QVERIFY(flow.abort(a));
-        QCOMPARE(int(flow.slot(a).phase), int(SlotPhase::Free));
+        QCOMPARE(int(flow.slot(a.slot).phase), int(SlotPhase::Free));
         // Nothing was published, so the sequence did not move and the slot is reusable.
         QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(0));
-        QVERIFY((*flow.acquireForWriting()) == a);
+        const auto again = flow.acquireForWriting();
+        QVERIFY(again.has_value() && again->slot == a.slot);
     }
 
     void resizeKeepsSequencesMonotonic() const
     {
         ThreadedHandover flow(2);
-        flow.publish(*flow.acquireForWriting());
+        QVERIFY(flow.publish(*flow.acquireForWriting()));
         QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(1));
         // A resize rebuilds the buffers mid-stream. Counters must not restart (the probe's
         // -1 reset is the bug this prevents) and no slot may stay busy.
@@ -172,18 +191,38 @@ private slots:
         QCOMPARE(flow.slotCount(), 3);
         QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(1));
         QCOMPARE(flow.inFlight(), 0);
-        const int a = *flow.acquireForWriting();
-        flow.publish(a);
+        const auto a = *flow.acquireForWriting();
+        QVERIFY(flow.publish(a));
         QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(2));
+    }
+
+    void completionDoesNotSurviveResize() const
+    {
+        ThreadedHandover flow(2);
+        const auto a = *flow.acquireForWriting();
+        flow.publish(a);
+        const auto claimed = flow.claimNewest();
+        QVERIFY(claimed.has_value());
+        flow.setSlotCount(3);
+        QVERIFY(!flow.complete(*claimed));
+        // And still inert once the rebuilt rotation hands out and publishes a slot again.
+        const auto b = *flow.acquireForWriting();
+        flow.publish(b);
+        const auto next = flow.claimNewest();
+        QVERIFY(next.has_value());
+        QVERIFY(!flow.complete(*claimed));
+        QCOMPARE(int(flow.slot(b.slot).phase), int(SlotPhase::Consuming));
     }
 
     void unknownSlotsAreRejected() const
     {
         ThreadedHandover flow(2);
-        QVERIFY(!flow.publish(-1));
-        QVERIFY(!flow.publish(2));
+        QVERIFY(!flow.publish(AcquireToken{-1, 1}));
+        QVERIFY(!flow.publish(AcquireToken{2, 1}));
         QVERIFY(!flow.complete(HandoverFrame{7, 1}));
-        QVERIFY(!flow.abort(999));
+        QVERIFY(!flow.abort(AcquireToken{999, 1}));
+        // A real index with a stamp nobody handed out is rejected too.
+        QVERIFY(!flow.publish(AcquireToken{0, 12345}));
         QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(0));
     }
 
@@ -192,14 +231,15 @@ private slots:
         // Degenerate rotation (latency-first configurations): publish and consume the same
         // single slot, one frame at a time.
         ThreadedHandover flow(1);
-        const int a = *flow.acquireForWriting();
+        const auto a = *flow.acquireForWriting();
         QVERIFY(!flow.acquireForWriting().has_value());
         flow.publish(a);
         QVERIFY(!flow.acquireForWriting().has_value());
         const auto claimed = flow.claimNewest();
         QVERIFY(claimed.has_value());
         QVERIFY(flow.complete(*claimed));
-        QVERIFY((*flow.acquireForWriting()) == a);
+        const auto again = flow.acquireForWriting();
+        QVERIFY(again.has_value() && again->slot == a.slot);
     }
 };
 

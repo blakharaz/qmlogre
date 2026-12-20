@@ -29,6 +29,20 @@ struct SlotRecord
     int index{};
     std::uint64_t sequence{}; ///< the last sequence published into this slot (0 = never used)
     SlotPhase phase{SlotPhase::Free};
+    std::uint64_t stamp{}; ///< the token of the current producer acquisition (0 = none)
+};
+
+/// A producer's claim on one slot, as handed out by acquireForWriting().
+///
+/// The index alone is not an identity: across a setSlotCount() rebuild, or after the slot
+/// completed and was acquired again, the same index belongs to a different acquisition -
+/// and a stale token could then abort or publish a buffer a newer producer is writing
+/// (PR #95 review, third measured bug class of this shape). The stamp is drawn from a
+/// counter that spans the object's whole life, so no token survives its acquisition.
+struct AcquireToken
+{
+    int slot{};
+    std::uint64_t stamp{};
 };
 
 /// A slot plus the frame it carries, as handed to the consumer.
@@ -40,12 +54,16 @@ struct HandoverFrame
 
 /// Rotation + flow control for handover slots.
 ///
-/// Two rules, both learned from the measured failure modes:
+/// Rules, each learned from a measured failure mode:
 /// - sequences are monotonic for the object's lifetime, including across a resize that
 ///   rebuilds the buffers (`setSlotCount` never rewinds the counter);
 /// - a slot the consumer still holds (`Consuming`) or has not yet claimed (`Published`) is
 ///   not available to the producer, so "frames in flight" is the count of non-free slots,
-///   not a pair of counters that can drift apart.
+///   not a pair of counters that can drift apart;
+/// - every side of the handover acts with an identity it was handed: the producer with an
+///   `AcquireToken` (stale tokens cannot publish or abort a slot re-acquired after a
+///   rebuild or a completion), the consumer with the `HandoverFrame` from `claimNewest()`
+///   (stale completions cannot free a newer claim).
 /// The consumer takes the newest published frame and releases the older ones: with an
 /// overlay, skipping ahead is correct, but a skipped slot must return to the free pool or
 /// the producer starves after slotCount skips.
@@ -66,7 +84,8 @@ public:
     /// buffers are gone - but the sequence counter deliberately does not: a consumer that
     /// compares sequences across the resize must not see a rewind. Call it while nothing is
     /// `Consuming` (or after discarding that slot's completion fence): a held slot simply
-    /// disappears, and its later complete() is then a rejected no-op.
+    /// disappears, and its later complete() is then a rejected no-op - as are any held
+    /// AcquireTokens, whose stamps never repeat.
     void setSlotCount(int count)
     {
         slots_.assign(std::size_t(clampCount(count)), SlotRecord{});
@@ -106,42 +125,45 @@ public:
     }
 
     /// Take a slot to write into, or nullopt when every slot is busy - the producer then
-    /// skips the frame rather than overwriting one still in flight.
-    std::optional<int> acquireForWriting()
+    /// skips the frame rather than overwriting one still in flight. The token is the only
+    /// way back: publish()/abort() accept nothing else for this slot.
+    std::optional<AcquireToken> acquireForWriting()
     {
         for (SlotRecord& s : slots_)
         {
             if (s.phase == SlotPhase::Free)
             {
                 s.phase = SlotPhase::Producing;
-                return s.index;
+                s.stamp = ++lastStamp_;
+                return AcquireToken{s.index, s.stamp};
             }
         }
         return std::nullopt;
     }
 
     /// The write failed or became pointless (e.g. the window is hidden): give the slot back
-    /// without publishing, so the sequence counter stays honest.
-    bool abort(int index)
+    /// without publishing, so the sequence counter stays honest. Only the acquisition this
+    /// token was handed out for can return it.
+    bool abort(const AcquireToken& token)
     {
-        if (index < 0 || std::size_t(index) >= slots_.size())
+        if (token.slot < 0 || std::size_t(token.slot) >= slots_.size())
             return false;
-        SlotRecord& s = slots_[std::size_t(index)];
-        if (s.phase != SlotPhase::Producing)
+        SlotRecord& s = slots_[std::size_t(token.slot)];
+        if (s.phase != SlotPhase::Producing || s.stamp != token.stamp)
             return false;
         s.phase = SlotPhase::Free;
         return true;
     }
 
-    /// Hand the written slot to the consumer with the next sequence. Only a slot this
-    /// object handed out via acquireForWriting() can be published - a stray index (the
-    /// stale-slot bug class) is rejected and moves no counters.
-    bool publish(int index)
+    /// Hand the written slot to the consumer with the next sequence. Only this exact
+    /// acquisition can publish - a spent or foreign token (the stale-index bug class, on
+    /// either side of a rebuild) is rejected and moves no counters.
+    bool publish(const AcquireToken& token)
     {
-        if (index < 0 || std::size_t(index) >= slots_.size())
+        if (token.slot < 0 || std::size_t(token.slot) >= slots_.size())
             return false;
-        SlotRecord& s = slots_[std::size_t(index)];
-        if (s.phase != SlotPhase::Producing)
+        SlotRecord& s = slots_[std::size_t(token.slot)];
+        if (s.phase != SlotPhase::Producing || s.stamp != token.stamp)
             return false;
         s.sequence = ++lastSequence_;
         s.phase = SlotPhase::Published;
@@ -206,5 +228,6 @@ private:
 
     std::vector<SlotRecord> slots_;
     std::uint64_t lastSequence_ = 0;
+    std::uint64_t lastStamp_ = 0;
     int dropped_ = 0;
 };
