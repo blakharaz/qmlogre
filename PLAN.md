@@ -2408,6 +2408,12 @@ Review-round tightening (#92), each re-measured in the same container style:
   toolchain-refresh report steps now `mkdir -p` their own output dir instead of
   relying on an earlier step (measured: skipping the earlier step left the redirect
   with `No such file or directory`).
+- Dispatch mechanics, measured at landing time: `gh workflow run nightly.yml --ref
+  <branch>` returns HTTP 404 until the file exists on the default branch — a new
+  workflow cannot be dispatched pre-merge, so the container probe is the pre-merge
+  verification path for the initial version; `workflow_dispatch` becomes the
+  pre-merge path for later changes once `nightly.yml` is on `main`. First scheduled
+  evidence run: 04:37 UTC after merge.
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).

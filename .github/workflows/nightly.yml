@@ -17,8 +17,11 @@
 #                          which is what base-image rot would break next.
 #   3. report            - green/red summary per category + the tracking issue.
 #
-# Scheduled runs only fire on the default branch; `workflow_dispatch` on a PR
-# branch is how a change to this file itself is verified before merge.
+# Scheduled runs only fire on the default branch. Once this file has landed,
+# `workflow_dispatch` on a PR branch is how later changes to it are verified
+# before merge — but a brand-new workflow file cannot be dispatched before its
+# first merge (the API resolves the file on the default branch): the initial
+# landing is verified by the container probes recorded in PLAN.md §20 instead.
 # No concurrency block: a manual verification must never cancel the scheduled
 # evidence run (and vice versa) — they are independent measurements.
 
@@ -451,9 +454,12 @@ jobs:
           # in:title is substring matching, so filter for the exact title
           # before writing: a similarly named open issue must not absorb
           # nightly reports instead of the intended tracker being created.
+          # Standalone jq (not gh's --jq) so --arg can bind the title as data;
+          # gh has no --arg flag (measured: "unknown flag: --arg").
           existing=$(gh issue list -R "$GITHUB_REPOSITORY" \
-            --search "state:open in:title \"$title\"" --json number,title \
-            --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
+            --search "state:open in:title \"$title\"" --json number,title |
+            jq -r --arg t "$title" '.[] | select(.title == $t) | .number' |
+            head -n 1)
           {
             echo "Nightly run $run_url ended red."
             echo ""

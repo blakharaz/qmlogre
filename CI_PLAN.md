@@ -300,9 +300,11 @@ gcov-instrumented set for coverage. The harness arrived in this order:
    init/pbuffer/context program) whose log is uploaded next to the smoke log, so the external
    risk of that leg is readable without re-running it.
 3. **Nightly track — shipped as `.github/workflows/nightly.yml` (issue #8).** Three
-   non-gating categories, scheduled `04:37 UTC` + `workflow_dispatch` (dispatch on a PR
-   branch is how the workflow itself is verified pre-merge — schedules only fire on the
-   default branch):
+   non-gating categories, scheduled `04:37 UTC` + `workflow_dispatch` (once the file is
+   on `main`, dispatch on a PR branch is the pre-merge check for later changes; a new
+   workflow cannot be dispatched before its first merge — the initial version was
+   verified by the container probes, PLAN.md §20; schedules only fire on the default
+   branch):
    - `vulkan-lavapipe`: the real binary on the **Vulkan render system** under software
      Vulkan (`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`, from
      `mesa-vulkan-drivers`), **both** overlay paths — the readback default and the opt-in
