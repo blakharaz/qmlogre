@@ -233,8 +233,17 @@ jobs:
           out="$RUNNER_TEMP/vulkan-artifacts-readback"
           mkdir -p "$out"
           xvfb-run -a "$RUNNER_TEMP/capture.sh" "$out" ./run.sh --renderer=vulkan --no-media --frames=600 --exit
+          # `--renderer=vulkan` can land on the Qt-GL overlay path too; the
+          # step's claim is the readback path, so assert it from the log.
+          grep -q 'Overlay path: readback' "$out/app.log" \
+            || { echo "::error::the run did not take the readback overlay path"; exit 1; }
 
+      # `if: !cancelled()`: a failed readback run must not swallow the
+      # direct-path verdict - the two legs are independent measurements and
+      # each contributes its own artifact. A build failure still surfaces as a
+      # missing-binary exit 127 in both legs.
       - name: Vulkan direct run (verdict + frame)
+        if: ${{ !cancelled() }}
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
@@ -242,6 +251,11 @@ jobs:
           out="$RUNNER_TEMP/vulkan-artifacts-direct"
           mkdir -p "$out"
           xvfb-run -a "$RUNNER_TEMP/capture.sh" "$out" ./run.sh --renderer=vulkan --direct --no-media --frames=600 --exit
+          # A toolchain without the Vulkan direct backend makes `--direct`
+          # fall back to readback - which would still log `Smoke run PASSED`.
+          # The job's claim is the direct path, so require its readiness line.
+          grep -q 'Overlay path: direct' "$out/app.log" \
+            || { echo "::error::the run did not take the direct overlay path"; exit 1; }
 
       - name: Upload Vulkan artifacts
         if: always()
@@ -348,9 +362,15 @@ jobs:
       - name: Verify the dependency trees
         run: |
           rep="$RUNNER_TEMP/refresh-report"
+          mkdir -p "$rep"
           export PKG_CONFIG_PATH="$OGRE_PREFIX/lib/pkgconfig"
+          # Redirect, not `| tee`: GitHub's default shell (bash -eo pipefail)
+          # already turns a piped pkg-config failure red — measured — but the
+          # check should not depend on shell defaults. toolchain.yml gates
+          # publishing on exactly this pkg-config result.
           pkg-config --modversion OGRE OGRE-Bites OGRE-BitesQt \
-            OGRE-RTShaderSystem OGRE-Overlay | tee "$rep/pkgconfig-versions.txt"
+            OGRE-RTShaderSystem OGRE-Overlay > "$rep/pkgconfig-versions.txt"
+          cat "$rep/pkgconfig-versions.txt"
           test -f "$OGRE_PREFIX/include/OGRE/RenderSystems/Vulkan/OgreVulkanRenderSystem.h"
           test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/cmake/Qt6/Qt6Config.cmake"
           test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/libicui18n.so.73"
@@ -362,6 +382,7 @@ jobs:
       - name: Build this repo against the fresh toolchain
         run: |
           rep="$RUNNER_TEMP/refresh-report"
+          mkdir -p "$rep"
           cmake -S . -B build-refresh -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
             -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64" \
@@ -387,11 +408,17 @@ jobs:
   # The nightly report: green/red per category in the run summary, plus the
   # tracking issue that keeps a red actionable without ever gating a PR
   # (#8's acceptance rule). One rolling issue, deduplicated by its exact title:
-  # every red run appends a comment with its results and its run link.
+  # every red run appends a comment with its results and its run link. The
+  # job-level concurrency serializes tracker lookup+create (two red runs must
+  # not race into two issues); cancel-in-progress stays false so no run's
+  # report is dropped.
   report:
     runs-on: ubuntu-26.04
     needs: [vulkan-lavapipe, toolchain-refresh]
     if: always()
+    concurrency:
+      group: nightly-report-issue
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write
@@ -421,8 +448,12 @@ jobs:
         run: |
           title="Nightly CI failure tracking"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          # in:title is substring matching, so filter for the exact title
+          # before writing: a similarly named open issue must not absorb
+          # nightly reports instead of the intended tracker being created.
           existing=$(gh issue list -R "$GITHUB_REPOSITORY" \
-            --search "state:open in:title \"$title\"" --json number --jq '.[0].number // ""')
+            --search "state:open in:title \"$title\"" --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
           {
             echo "Nightly run $run_url ended red."
             echo ""

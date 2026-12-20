@@ -2386,6 +2386,29 @@ CI_PLAN §4 had only planned the readback path:
   red run — the dedup query itself was verified read-only against this repo (0 matches).
   They exercise on the first scheduled or dispatched run.
 
+Review-round tightening (#92), each re-measured in the same container style:
+
+- Per-path overlay assertions: the readback step now requires `Overlay path: readback`
+  and the direct step `Overlay path: direct` in its app.log — a toolchain missing the
+  direct backend would otherwise make `--direct` fall back to readback and still print
+  `Smoke run PASSED`, certifying "both paths" while testing readback twice. Positive
+  paths green; both negatives measured to trigger (readback run into the direct step,
+  direct run into the readback step: the assertion fires while the run itself exits 0).
+- Direct step gets `if: ${{ !cancelled() }}`: a failed readback run no longer swallows
+  the direct-path verdict and its artifacts.
+- Tracker dedup: `in:title` is substring matching, so the lookup now filters
+  `select(.title == $title)` before commenting — emulated against a JSON set with a
+  `…follow-up` decoy: only the exact title is selected. The `report` job got a
+  `concurrency` group (`cancel-in-progress: false`) so two overlapping red runs cannot
+  race `gh issue create` into two trackers.
+- `pkg-config --modversion` writes via redirect, not `| tee`. Measured note: GitHub's
+  default run shell is `bash --noprofile --norc -eo pipefail {0}`, so even the piped
+  form went red on a broken `PKG_CONFIG_PATH` (`Package 'OGRE-Overlay' not found`,
+  exit 1) — the redirect just removes the dependence on that default. The
+  toolchain-refresh report steps now `mkdir -p` their own output dir instead of
+  relying on an earlier step (measured: skipping the earlier step left the redirect
+  with `No such file or directory`).
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there
