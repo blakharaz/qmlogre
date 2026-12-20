@@ -392,8 +392,14 @@ void QmlRenderTarget::renderIfDirty()
     // Direct mode: the scene graph drew into the Ogre texture and render() already
     // handed the image over to the layout Ogre samples it in - no readback, no upload.
     const bool handedOver = isDirect() ? drew : updateOgreTexture();
-    if (drew && handedOver)
+    if (overlayFrameProduced(drew, handedOver))
         ++mOverlayFrames;
+    else
+        // A failed frame leaves the previous frame on screen and the backend keeps
+        // its handover state so the next frame retries. With mDirty already cleared
+        // an idle UI would never call renderIfDirty() again, so re-flag it and let
+        // the next pump tick retry.
+        mDirty = true;
 }
 
 bool QmlRenderTarget::render()

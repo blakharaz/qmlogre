@@ -5,7 +5,15 @@
 #include <vector>
 
 /// Failure-path rules of QmlRenderTarget's direct texture lifecycle, free of Ogre
-/// types so the decisions can be tested headless (issue #97 finding 4).
+/// types so the decisions can be tested headless (issue #97 findings 4/5).
+
+/// True when a frame both drew and was handed over. Anything less leaves the
+/// previous frame on screen and is not counted; the caller keeps the target dirty
+/// so the next pump tick retries from where the backend failed.
+inline bool overlayFrameProduced(bool drew, bool handedOver)
+{
+    return drew && handedOver;
+}
 
 /// Marks `name` as superseded by a resize. The old Ogre texture has to stay
 /// registered: the scene graph may still hold a render target built on its image

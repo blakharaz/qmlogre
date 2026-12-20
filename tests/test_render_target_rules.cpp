@@ -44,6 +44,14 @@ private slots:
         QVERIFY(pending.empty());
     }
 
+    void frameIsProducedOnlyWhenDrawnAndHandedOver() const
+    {
+        QVERIFY(overlayFrameProduced(true, true));
+        QVERIFY(!overlayFrameProduced(false, true));
+        QVERIFY(!overlayFrameProduced(true, false));
+        QVERIFY(!overlayFrameProduced(false, false));
+    }
+
     void teardownDrainsWhateverIsStillPending() const
     {
         std::vector<std::string> pending;
