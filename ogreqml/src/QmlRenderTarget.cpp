@@ -57,11 +57,20 @@ QmlRenderTarget::~QmlRenderTarget()
     if (mBackend)
     {
         mBackend->doneCurrent();
-        mBackend.reset(); // releases context, surface and render target
+        // Destroy the Ogre textures with Ogre's context current: GL texture
+        // release calls glDeleteTextures on whichever context is the caller's,
+        // and the QML context is not shared with Ogre's. The backend can still
+        // provide Ogre's context here, so drain in-flight direct frames and
+        // activate it before releasing the textures; the backend is freed after.
+        mBackend->waitForPendingFrames();
+        activateOgreContext();
     }
 
     destroyOgreTexture();
     releasePendingTextures();
+
+    if (mBackend)
+        mBackend.reset(); // releases context, surface and render target
 }
 
 void QmlRenderTarget::destroyOgreTexture()
