@@ -136,7 +136,11 @@ pinned Qt + Ogre toolchain, headless `ctest` in each leg, and a SonarQube Cloud
 analysis with gcov coverage as a merge gate. PRs touching the component
 (`ogreqml/**`, `CMakeLists.txt`, `cmake/**`) also run a compile-only Windows
 cross build with mingw-w64 + Qt6 to catch `#ifdef` rot and wrong API use (never
-port evidence). A single required check, `ci-gate`, aggregates them. Design and
+port evidence). A single required check, `ci-gate`, aggregates them. A separate
+nightly workflow runs non-gating checks: the Vulkan render system with both
+overlay paths under software Vulkan (lavapipe, screenshot artifacts), and a
+rebuild of the pinned toolchain recipe against the current runner image — a red
+there files/updates a tracking issue but never blocks a PR. Design and
 rationale: [CI_PLAN.md](CI_PLAN.md).
 
 ## License

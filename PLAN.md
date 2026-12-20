@@ -2319,6 +2319,120 @@ Measured results (not eyeballed):
 - Text crispness at DPR 2 is the user's visual check (see the PR checklist); the
   measured part is that the render target really is 2048x1536 for a 1024x768 window.
 
+### 20. CI: nightly track — lavapipe Vulkan runs, capture frames, toolchain refresh (issue #8, landed)
+
+Design: `.github/workflows/nightly.yml`, `04:37 UTC` cron + `workflow_dispatch`
+(dispatch on a PR branch is the pre-merge verification path — schedules only fire on the
+default branch). Three categories — `vulkan-lavapipe`, `toolchain-refresh`, `report` —
+none wired into `ci-gate` (#8's rule: a nightly red never blocks a PR; it surfaces as the
+run-summary table plus one rolling tracking issue, deduplicated by its exact title,
+labels `ci` + `infrastructure`). CI_PLAN.md §2/§4/§6/§8 carry the wiring.
+
+Measured in an `ubuntu:26.04` podman container on the dev box (the runner image's release,
+26.04.1) **before the workflow existed** — the workflow's answer to "does software Vulkan
+run the overlay at all" was already established, and `--direct` turned out to work where
+CI_PLAN §4 had only planned the readback path:
+
+- lavapipe: `/usr/share/vulkan/icd.d/lvp_icd.json` from `mesa-vulkan-drivers` (alongside
+  the hardware ICDs the package also ships — hence the explicit `VK_ICD_FILENAMES` pin).
+  `vulkaninfo --summary`: `apiVersion = 1.4.354`, `deviceName = llvmpipe (LLVM 22.1.2,
+  256 bits)`, `driverInfo = Mesa 26.2.4-1ubuntu1~26.04.1`.
+- Vulkan **readback** smoke, `./run.sh --renderer=vulkan --no-media --frames=60 --exit`
+  under `xvfb-run` with `run.sh`'s exports plus `LIBGL_ALWAYS_SOFTWARE=1` and the ICD pin:
+  exit **0** in 2 s wall, `Using render system Vulkan Rendering Subsystem`,
+  `Overlay path: readback (frame copied through memory)`, `Smoke run PASSED : 60
+  composited frames, 3 overlay frames`. The 600-frame run (same run also carries the
+  screenshot, see below): app exit 0, `PASSED : 600 composited, 11-12 overlay frames`,
+  captured 1280x1024 `mean=0.119379 stddev=0.133665` — byte-identical statistics to the
+  GL `smoke` job's recorded frame (§18): same scene, deterministic software raster, so the
+  two legs cross-check each other's capture plumbing.
+- Vulkan **`--direct`** smoke, same env plus `--direct`: exit **0** in 2 s wall,
+  `Overlay path: direct (Qt Quick draws into the Ogre texture)`, `Smoke run PASSED` at
+  both budgets; captured frame `mean=0.119384 stddev=0.133686`. The run logs
+  `Failed to find vkGetPhysicalDeviceXcbPresentationSupportKHR` — measured as a warning
+  line only: 600/600 frames composited, the readiness line and the verdict line are both
+  present, and the run exits 0.
+- Control: the GL smoke command (`--renderer=3+`) under the *same* Vulkan-env additions
+  still exits 0 `PASSED` — the pins do not disturb the GL path.
+- Capture plumbing (readiness poll → `sleep 3` → `xwd | convert`, `identify` statistics):
+  readiness at ~1 s, whole 600-frame run incl. grab at ~10 s wall. The probe-harness red
+  that caught the empty-capture case: with the app absent the grab yields
+  `mean=0 stddev=0`, which is exactly the `stddev=0` warning the job emits — measured
+  both ways.
+- Container-only reds, recorded so a future probe does not misread them as job failures:
+  bare `ubuntu:26.04` has no C++ compiler (`No CMAKE_CXX_COMPILER could be found`) and no
+  fontconfig (`libQt6Gui.so … undefined reference to FcPatternAddWeak` at link) — the
+  GitHub runner image ships both, which is why the job's package list mirrors the
+  proven `smoke`/`deps` lists rather than a minimal set; and `vulkaninfo` needs
+  `vulkan-tools` (the job installs it). One probe run died mid-Ogre-build because the
+  throwaway container's main process was `sleep 3600` and exited (code 0) — harness
+  artifact, not a recipe failure.
+- `toolchain-refresh` verified end-to-end in that container from **wiped** trees, with the
+  job's step bodies extracted verbatim from the YAML (scripted extraction, not a hand
+  copy): aqt Qt 6.12.1 + pinned ICU-73 vendoring + clone/build/install of Ogre v14.5.2
+  (the frozen recipe), then the layout checks, then this repo against the fresh trees —
+  configure logs `ogreqml: OGRE=cmake SDL2=cmake X11=cmake`, the build produces
+  `VulkanDirectBackend.cpp.o`, and `ctest -LE smoke` reports **23/23 passed**. That whole
+  phase ran comfortably inside the job's 45-minute ceiling on the dev box (the CI runner
+  is slower but free of cache pressure). Why the job matters: `toolchain.yml` restores the
+  same date-less cache keys on its monthly run, so both build steps *skip on a hit* — the
+  full recipe otherwise only re-executes after a cache eviction, and the nightly is the
+  regular fresh-environment proof. The 26.04 record the job keeps: gcc 15.2.0, cmake
+  4.2.3, ninja 1.13.2, libc6 2.43, glslang-dev 16.2.0; note `libfreetype6-dev` is a
+  virtual name on 26.04 (apt installs `libfreetype-dev`; the `dpkg-query` line in the
+  record shows an empty version for the virtual name — cosmetic).
+- Not machine-verified here: the Actions-only surfaces (`actions/cache` restore, artifact
+  upload, step summary rendering) and the `gh issue create/comment` call against a live
+  red run — the dedup query itself was verified read-only against this repo (0 matches).
+  They exercise on the first scheduled or dispatched run.
+
+Review-round tightening (#92), each re-measured in the same container style:
+
+- Per-path overlay assertions: the readback step now requires `Overlay path: readback`
+  and the direct step `Overlay path: direct` in its app.log — a toolchain missing the
+  direct backend would otherwise make `--direct` fall back to readback and still print
+  `Smoke run PASSED`, certifying "both paths" while testing readback twice. Positive
+  paths green; both negatives measured to trigger (readback run into the direct step,
+  direct run into the readback step: the assertion fires while the run itself exits 0).
+- Direct step gets `if: ${{ !cancelled() }}`: a failed readback run no longer swallows
+  the direct-path verdict and its artifacts.
+- Tracker dedup: `in:title` is substring matching, so the lookup now filters
+  `select(.title == $title)` before commenting — emulated against a JSON set with a
+  `…follow-up` decoy: only the exact title is selected. The `report` job got a
+  `concurrency` group (`cancel-in-progress: false`) so two overlapping red runs cannot
+  race `gh issue create` into two trackers.
+- `pkg-config --modversion` writes via redirect, not `| tee`. Measured note: GitHub's
+  default run shell is `bash --noprofile --norc -eo pipefail {0}`, so even the piped
+  form went red on a broken `PKG_CONFIG_PATH` (`Package 'OGRE-Overlay' not found`,
+  exit 1) — the redirect just removes the dependence on that default. The
+  toolchain-refresh report steps now `mkdir -p` their own output dir instead of
+  relying on an earlier step (measured: skipping the earlier step left the redirect
+  with `No such file or directory`).
+- Pin resolution drift (found in review): `ci.yml`/`nightly.yml` resolve the
+  toolchain tuple as `vars.* || literal`, but `toolchain.yml` — the scheduled
+  publisher — resolved only `inputs.* || literal`, and scheduled runs have empty
+  inputs: a repo-variable override would move the PR jobs, cache keys and nightly
+  to one tuple while the monthly publisher stayed on the literal defaults. Fixed
+  by making the publisher resolve `inputs > vars > literal`, identical to the
+  consumers — and its `workflow_dispatch` inputs were `required: true` with
+  non-empty defaults, so a manual run left untouched sent literals that outrank
+  `vars.*` (clobbering the literal tag's assets while PR jobs build the
+  overridden tuple). Second fix: dispatch inputs become blank-by-design
+  (`required: false`, no `default:`), so inputs → vars → literals holds on every
+  trigger and operators wanting a literal tuple type it in. The residual asymmetry
+  is deliberate: a hand-typed dispatch input outranks vars in the publisher run
+  only — no other workflow receives another workflow's dispatch inputs — so
+  consuming such a tuple in CI still means setting the matching repo variables
+  (CI_PLAN.md §2.3). Scope measured at
+  review time: no repo variables are set on this repo, so every pinned value was
+  already the literal — this drift was latent, not live.
+- Dispatch mechanics, measured at landing time: `gh workflow run nightly.yml --ref
+  <branch>` returns HTTP 404 until the file exists on the default branch — a new
+  workflow cannot be dispatched pre-merge, so the container probe is the pre-merge
+  verification path for the initial version; `workflow_dispatch` becomes the
+  pre-merge path for later changes once `nightly.yml` is on `main`. First scheduled
+  evidence run: 04:37 UTC after merge.
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there
