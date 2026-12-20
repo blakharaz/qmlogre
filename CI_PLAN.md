@@ -318,8 +318,9 @@ coverage (see 2b). The harness arrived in this order:
    software Vulkan is proven on runners only by the non-gating nightly (item 3), which
    builds nothing with gcov, so the coverage report has no data for those TUs. The
    smoke run *executes* `demo/` as the vehicle, but gcovr's filter and
-   `sonar.coverage.exclusions=demo/**` keep the demo out of the metric — its lines are
-   not part of the coverage denominator at all. Remaining known zeros in the report:
+   `sonar.coverage.exclusions=demo/**,tests/**` keep the demo and test sources out of
+   the metric — their lines are not part of the coverage denominator at all. Remaining
+   known zeros in the report:
    `Vulkan*.cpp` (the nightly runs those paths, but that build is not gcov-instrumented
    and stays non-gating by design), and `QmlPanelOverlayElement.cpp`, which the demo
    never links (the OverlayManager-based path has no caller in-tree, so no gcda is
@@ -399,7 +400,7 @@ sonar.projectKey=blakharaz_qmlogre
 sonar.organization=blakharaz
 sonar.sources=.
 sonar.exclusions=build/**,build-sonar/**,**/vulkan-shim/**,PLAN.md,CI_PLAN.md
-sonar.coverage.exclusions=demo/**
+sonar.coverage.exclusions=demo/**,tests/**
 sonar.sourceEncoding=UTF-8
 sonar.qualitygate.wait=true
 ```

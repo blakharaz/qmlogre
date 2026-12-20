@@ -979,7 +979,7 @@ jobs:
             -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'blakharaz' }}
             -Dsonar.cfamily.compile-commands=build-sonar/compile_commands.json
             -Dsonar.coverageReportPaths=coverage.xml
-            -Dsonar.coverage.exclusions=demo/**
+            -Dsonar.coverage.exclusions=demo/**,tests/**
             -Dsonar.qualitygate.wait=true
 
   # One stable required check for branch protection: matrix job names are
