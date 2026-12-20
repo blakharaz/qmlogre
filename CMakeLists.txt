@@ -351,11 +351,79 @@ if(OGREQML_BUILD_TESTS AND OGREQML_BUILD_DEMO)
         # renderer's EGL support needs (measured in CI: every render-system plugin
         # load logs "MESA-EGL: warning: DRI3 error: Could not get DRI3 device").
         set_tests_properties(smoke_overlay_gl PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1;LIBGL_ALWAYS_SOFTWARE=1"
+            # OGREQML_DIRECT=0: the demo takes the zero-copy request from that
+            # environment variable too, so pin the readback path the case is
+            # about (the verdict counts pumped frames, not the path).
+            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1;LIBGL_ALWAYS_SOFTWARE=1;OGREQML_DIRECT=0"
             # Software GL draws this run in seconds; the ceiling only catches a run
             # that hangs (a config dialog waiting for input, a dead windowing host).
             TIMEOUT 180
             LABELS "smoke")
+
+        # The same verdict on the two Vulkan paths (readback = VulkanBackend.cpp,
+        # --direct = VulkanDirectBackend.cpp). These runs are the only thing that
+        # ever executes those translation units (measured with a gcov-instrumented
+        # build on the dev machine; setup recorded in PLAN.md §18).
+        # Runtime gate: xvfb-run says nothing about Vulkan drivers, and the
+        # default local ctest run would turn a GL-only machine red at
+        # vkCreateInstance ("Found no drivers!", PLAN.md §18). Register only when
+        # an ICD manifest sits in a loader search location (Vulkan-Loader's
+        # DriverLoaderInterface: the sysconf dir, each XDG_DATA_DIRS entry and
+        # the per-user dir; the defaults cover what system packages like CI's
+        # mesa-vulkan-drivers install). A manifest still does not prove the ICD
+        # library loads, so the cases additionally SKIP (not fail) on the
+        # loader's "Found no drivers!" output - the environment missing, not
+        # the overlay failing; the smoke verdicts (exit 1 without a pumped
+        # frame, crash codes) stay untouched. The extra "vulkan" label keeps
+        # the cases out of the gating CI legs regardless: software Vulkan is
+        # proven on runners only by the non-gating nightly track (PLAN.md §20),
+        # and that build is not gcov-instrumented. OGREQML_DIRECT=0 on the
+        # readback case pins the path: the demo honours that variable, so an
+        # inherited OGREQML_DIRECT=1 would otherwise make this case run direct
+        # (the --direct sibling's CLI flag outranks the environment).
+        set(OGREQML_VULKAN_ICD_DIRS /etc/vulkan/icd.d /usr/local/share/vulkan/icd.d
+                                    /usr/share/vulkan/icd.d)
+        string(REPLACE ":" ";" _ogreqml_xdg_data_dirs "$ENV{XDG_DATA_DIRS}")
+        foreach(_ogreqml_xdg_dir IN LISTS _ogreqml_xdg_data_dirs)
+            if(_ogreqml_xdg_dir)
+                list(APPEND OGREQML_VULKAN_ICD_DIRS "${_ogreqml_xdg_dir}/vulkan/icd.d")
+            endif()
+        endforeach()
+        if(DEFINED ENV{HOME})
+            list(APPEND OGREQML_VULKAN_ICD_DIRS "$ENV{HOME}/.local/share/vulkan/icd.d")
+        endif()
+        set(OGREQML_VULKAN_ICD_MANIFESTS "")
+        foreach(_ogreqml_icd_dir IN LISTS OGREQML_VULKAN_ICD_DIRS)
+            file(GLOB _ogreqml_icd_manifests "${_ogreqml_icd_dir}/*.json")
+            list(APPEND OGREQML_VULKAN_ICD_MANIFESTS ${_ogreqml_icd_manifests})
+        endforeach()
+        if(OGREQML_VULKAN_ICD_MANIFESTS)
+            add_test(NAME smoke_overlay_vulkan
+                     COMMAND ${OGREQML_XVFB_RUN} -a
+                             $<TARGET_FILE:${PROJECT_NAME}>
+                             --renderer=Vulkan --no-media --frames=60 --exit)
+            set_tests_properties(smoke_overlay_vulkan PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1;OGREQML_DIRECT=0"
+                SKIP_REGULAR_EXPRESSION "Found no drivers"
+                TIMEOUT 180
+                LABELS "smoke;vulkan")
+            if(OGREQML_VULKAN_DIRECT_ENABLED)
+                add_test(NAME smoke_overlay_vulkan_direct
+                         COMMAND ${OGREQML_XVFB_RUN} -a
+                                 $<TARGET_FILE:${PROJECT_NAME}>
+                                 --renderer=Vulkan --direct --no-media --frames=60 --exit)
+                set_tests_properties(smoke_overlay_vulkan_direct PROPERTIES
+                    ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1"
+                    SKIP_REGULAR_EXPRESSION "Found no drivers"
+                    TIMEOUT 180
+                    LABELS "smoke;vulkan")
+            endif()
+        else()
+            message(STATUS "ogreqml: no Vulkan ICD manifest in the loader's search dirs "
+                           "(/etc, /usr/local/share, /usr/share and XDG_DATA_DIRS entries) - "
+                           "the Vulkan smoke cases are not registered "
+                           "(install a Vulkan driver, e.g. mesa-vulkan-drivers, to get them)")
+        endif()
     else()
         message(STATUS "ogreqml: no xvfb-run found - the headless smoke case is not registered "
                        "(run ./run.sh to check the overlay on a real display)")

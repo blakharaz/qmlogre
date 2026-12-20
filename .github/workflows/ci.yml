@@ -397,8 +397,9 @@ jobs:
       # scaling math, renderer-name matching, sync-ack parsing. No display, no
       # GPU - they run in every matrix leg (ctest is CMake's runner; the suites
       # are Qt Test executables registered via add_test).
-      # `-LE smoke` excludes the one case that is not a unit test: smoke_overlay_gl
-      # is registered here too (the runner image has xvfb-run), but these legs install
+      # `-LE smoke` excludes the smoke_overlay_* cases (gl + the two vulkan ones),
+      # which are not unit tests: they are registered here too (the runner image
+      # has xvfb-run), but these legs install
       # no display/GL runtime - the `smoke` job owns it, and running the case in four
       # legs would only repeat it and fail it for missing libraries (measured on the
       # first run of this PR: "no Qt platform plugin could be initialized" in every leg).
@@ -819,10 +820,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build pkg-config ccache \
             libglvnd-dev libgl1-mesa-dev \
-            libx11-dev libxext-dev libxcb1-dev \
+            libx11-dev libxext-dev libxcb1-dev libxrandr2 \
             libvulkan-dev \
             libfreetype6-dev \
-            libsdl2-dev
+            libsdl2-dev libpugixml1v5 \
+            xvfb \
+            libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xinput0 \
+            libxcb-xkb1 libx11-xcb1 libxkbcommon0 libxkbcommon-x11-0
+          # Beyond the build set: xvfb + the mesa EGL/GLX runtimes + Qt's xcb
+          # plugin runtime closure, so the smoke_overlay_gl CTest case is both
+          # REGISTERED (find_program(xvfb-run) at configure) and runnable here -
+          # its gcda is what covers the component's GPU glue (see the coverage
+          # step below; the runtime-set rationale is the smoke job's comment).
 
       # /opt/Qt and /usr/local/ogre must exist and be runner-owned BEFORE the
       # cache restore: tar extracts these trees as absolute paths and cannot
@@ -928,13 +940,19 @@ jobs:
 
       # Issue #3 coverage wiring: this is the one leg built with gcov
       # instrumentation, so its ctest run emits the .gcda data; gcovr turns it
-      # into Sonar's generic coverage format (the scanner only counts files it
-      # has data for - uninstrumented Ogre/Qt code and the unrun demo stay out
-      # of the metric).
+      # into Sonar's generic coverage format. This run includes the headless
+      # smoke case (only the `vulkan`-labelled cases stay out): the smoke run's
+      # gcda is what covers the component's GPU glue above the seam - the unit
+      # tests alone execute only the inline seam headers, the rest of the
+      # compiled component shows blank in the report (measurement setup and
+      # findings: PLAN.md §18). The smoke run EXECUTES demo/ code as the
+      # vehicle, but gcovr's filter and Sonar's coverage.exclusions keep the
+      # demo itself out of the metric; uninstrumented Ogre/Qt code stays out
+      # of the data altogether.
       - name: Unit tests + coverage XML
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         run: |
-          ctest --test-dir build-sonar --output-on-failure -LE smoke
+          ctest --test-dir build-sonar --output-on-failure -LE vulkan
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcovr
           gcovr --root . --object-dir build-sonar \

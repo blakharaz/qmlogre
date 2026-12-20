@@ -2228,6 +2228,43 @@ image filename") and `import -window ""` **hangs** waiting for an interactive wi
 which is why both CI grabbers are wrapped in `timeout 20s` and a missing screenshot is a
 warning, never a red job.
 
+**Coverage leg — the smoke run as the component's coverage producer:** setup:
+`cmake -DOGREQML_COVERAGE=ON` in this worktree (`build/`), `ctest` unit suites first, then
+one instrumented smoke run per render path through `./run.sh … --no-media --frames=60
+--exit` (this box has no `xvfb-run`, so the CTest smoke cases are not registered locally;
+each run ended exit 0 with its `Overlay path:` line: `readback` for `--renderer=3+` and
+`--renderer=Vulkan`, `direct` for `--renderer=Vulkan --direct`). Aggregation: `gcov
+--json-format` over every `.gcda`, merged per line, counting `ogreqml/**` only (no gcovr
+on the box; the gcov view counts *executable* lines, Sonar counts source lines - same
+ranking, different base).
+Measured facts (the line counts live in the PR text, not in the plan docs):
+- unit tests alone execute only the inline seam-header set; every other component TU
+  compiles instrumented but never runs and shows blank everywhere, which is what pins the
+  Sonar metric in the low double digits. The demo is NOT the cause: `gcovr --filter
+  'ogreqml/' --exclude 'demo/'` and `sonar.coverage.exclusions=demo/**` already keep it
+  out of the metric.
+- one `smoke_overlay_gl` run moves the GPU-glue TUs above the seam off zero
+  (`QmlOverlayPanel.cpp` and `Gl3PlusBackend.cpp` execute completely).
+- the Vulkan readback and `--direct` runs are the only thing that ever executes
+  `Vulkan*.cpp`; the GL path touches neither.
+Consequences now in `CMakeLists.txt`/`ci.yml`: the sonar leg installs the app runtime
+closure (xvfb + mesa + Qt xcb set) so `smoke_overlay_gl` registers AND runs there, and
+its ctest line changed `-LE smoke` → `-LE vulkan` (unit + GL smoke feed gcovr); the two
+Vulkan cases are registered as `smoke_overlay_vulkan{,_direct}` with label
+`smoke;vulkan`, gated at configure time on an ICD manifest in any loader search
+location (sysconf, `/usr/local/share`, `/usr/share`, each `XDG_DATA_DIRS` entry, the
+per-user dir), and they ctest-SKIP (not fail) on "Found no drivers!" output for the
+manifest-exists-but-nothing-loads case. Without those, a default local `ctest` would go
+red on a GL-only or broken-driver box. The gating CI legs keep them out: software
+Vulkan is proven on
+runners only by the non-gating nightly track (§20: both paths pass under
+`VK_ICD_FILENAMES` → `lvp_icd.json` once `mesa-vulkan-drivers` is installed), and that
+nightly build is not gcov-instrumented. Two facts about the remaining
+blanks: `QmlPanelOverlayElement.cpp` gets **no `.gcda` at all** — the static-library
+linker drops the TU because nothing in-tree instantiates the OverlayManager element
+path, so no smoke run can ever cover it (needs a headless OverlayManager test or a
+demo-side user); `GlLegacyBackend.cpp` stays 0 on the 3+ smoke run by construction.
+
 ### 19. HiDPI: correct rendering and input at `devicePixelRatio > 1` (issue #64, landed)
 
 Measured coordinate spaces (XWayland session, `QT_SCALE_FACTOR=1.5` to force the ratio,
