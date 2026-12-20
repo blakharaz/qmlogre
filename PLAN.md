@@ -430,8 +430,9 @@ view → `blitFromMemory` (a second full-buffer copy into the texture's staging)
    `--direct` WIP settles: same design point (overlay cost leaves the scene thread, no
    readback at all), and developing both blind to each other would waste the effort.
    Settled by §7d once `--direct` landed: the shared-context half cannot be built on this
-   Qt/X11 stack (Qt 6.12.1's xcb plugin cannot share with a foreign native context), the
-   off-the-scene-thread half can, with the readback kept, and is filed as #94.
+   Qt/X11 stack as it stands (Ogre and Qt sit on different EGLDisplays and nothing bridges
+   them - §7d item 5), the off-the-scene-thread half can, with the readback kept, and is
+   filed as #94.
 5. **PBO ring** - rejected as before (§7): one extra frame of latency and fence fragility for
    a stall the fused path already reduced to a single synchronous read.
 
@@ -465,7 +466,8 @@ time, and `QmlRenderTarget` has no upload timer - a temporary probe at the uploa
 needed to re-measure the millisecond figures. Quote the old numbers only as history.
 
 ### 7d. Spike #33: render control on a dedicated thread with a shared GL context (decided)
-Timeboxed design spike, no component code changed. Question from the issue: move
+Timeboxed design spike; no component runtime code changed (only the pure handover seam under
+`ogreqml/src/` landed - see the Decision). Question from the issue: move
 `QQuickRenderControl` + the GL backend onto one dedicated thread, share Ogre's context, and
 hand the FBO's texture object name to Ogre with no readback. Everything below was measured
 with a standalone Qt-only offscreen program (Qt6 `Gui`/`Quick`/`Qml`/`OpenGL` + `EGL`, no
@@ -511,33 +513,53 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
    publish, stalled at frame 59 of 60, and before that sampled frame 7 while asking for
    frame 5. Sequence counters must be monotonic and flow control must be
    `frame - consumedSlots < slotCount`, not a pair of "in flight" resets.
-5. **The blocker: nothing in Qt 6.12.1 can adopt Ogre's context.**
-   `QOpenGLContext` takes a share only as `setShareContext(QOpenGLContext*)`; there is no
-   native-adopt entry point on the public class. The adoption interfaces exist in
-   `QNativeInterface::Private` (`qplatformopenglcontext.h`: `QGLXIntegration`,
-   `QEGLIntegration`, both with `createOpenGLContext(nativeHandle, …, shareContext)`), and
-   both are compiled into this build (`QT_CONFIG(xcb_glx_plugin)` and `QT_CONFIG(egl)` are
-   on, otherwise the casts would not compile). Measured on this platform, with
-   `QT_XCB_GL_INTEGRATION=xcb_egl` **and** with it unset:
-   `dynamic_cast<QEGLIntegration*>` and `dynamic_cast<QGLXIntegration*>` on
-   `QGuiApplication::platformNativeInterface()` (a `QXcbNativeInterface`) both return null.
-   Header search agrees about who implements it: only `QEglFSIntegration`
-   (QtEglFSDeviceIntegration) and `QWaylandIntegration` declare `QEGLIntegration` as a base.
-   The typed accessor `nativeInterface<QEGLIntegration>()` cannot even be instantiated:
-   `QT_DECLARE_NATIVE_INTERFACE()` gives these interfaces `baseType = void`, so the
-   accessor's `is_base_of` SFINAE rejects them - the `dynamic_cast` is the only way to ask,
-   and the answer on xcb is "no".
-   Ogre's side is the easy half and needs no plugin-private layout: after
-   `activateOgreContext()` the native handle is `eglGetCurrentContext()`,
-   `getCustomAttribute("GLCONTEXT")` yields the `GLContext*`, and GL textures expose their
-   object name (`GLTextureCommon::getGLID()`, `getCustomAttribute("GLID")`). So the
-   zero-copy-on-GL design is blocked on the **Qt** side only.
-   The inversion is blocked too, for a reason independent of Qt: Ogre's GLSupport can adopt
-   an external `EGLContext` (`EGLWindow::createEGLContext(::EGLContext external)`), but a
-   context can be current on only one thread at a time (measured directly: the second
-   `makeCurrent` of one EGL context from another thread fails), so sharing with Ogre's
-   context is the *only* shape that lets the overlay thread and the scene thread draw
-   concurrently - and that is exactly what Qt's xcb plugin refuses to set up.
+5. **The blocker, corrected after the PR #95 review: Qt-side contexts cannot share with
+   Ogre's - because of EGLDisplays, not a missing interface.** The first pass of this
+   section claimed the xcb platform implements neither adoption interface; that was measured
+   on the wrong object and is corrected here rather than deleted, because the wrong cast is
+   itself a trap (there is no public accessor for the platform integration, so
+   `platformNativeInterface()` is the object one reaches for first).
+   - Who actually implements the adoption interfaces: `QGuiApplication::platformNativeInterface()`
+     is a `QXcbNativeInterface`, and casting *that* (as the first pass did) to
+     `QNativeInterface::Private::QEGLIntegration`/`QGLXIntegration` returns null - the null
+     says nothing about support. The interfaces live on the *platform integration*:
+     `dynamic_cast` on `QGuiApplicationPrivate::platformIntegration()` (a `QXcbIntegration`,
+     reachable through Qt's private headers) returns non-null for **both**, under
+     `QT_XCB_GL_INTEGRATION=xcb_egl` and with it unset. The typed accessor
+     `nativeInterface<QEGLIntegration>()` still cannot be instantiated (`baseType = void`),
+     so the cast stands, but it has to be made against the integration object.
+   - What `QEGLIntegration::createOpenGLContext(eglContext, eglDisplay, share)` does on xcb:
+     it **adopts (wraps)**, it does not share - measured with a context on Qt's own
+     `EGLDisplay` (from `eglGetCurrentDisplay()` under a Qt seed context): the returned
+     `QOpenGLContext` makes `eglGetCurrentContext()` equal the foreign handle (same context,
+     objects trivially visible in both directions). A wrapped context is still current on
+     only one thread at a time, so wrap-adopt alone does not give the issue's concurrent
+     two-thread shape.
+   - The wall is the EGLDisplay. A context created on a *second* `eglGetDisplay` connection
+     is refused: `QEGLPlatformContext: Cannot adopt context from different display`, nil
+     returned - even with that display current on the calling thread. And the EGL workaround
+     (create the Qt-side context on Qt's display with `share_context` from Ogre's display)
+     is refused by EGL itself: `eglCreateContext` returns `EGL_BAD_PARAMETER` (0x3006).
+     Qt compares against its own display, EGL refuses cross-display sharing: two independent
+     walls, both measured. The same-object case shares fine (item 3), so this is about
+     display identity, not about sharing plumbing.
+   - Consequence: the issue's zero-copy-on-GL shape stays out of reach on this stack - Ogre
+     opens its own EGLDisplay at `initialise()` - but the unblock path is now concrete, and
+     no longer "Qt lacks the API": make the two stacks live on **one** EGLDisplay. The
+     component could create the overlay's context on Qt's display (raw `eglCreateContext`,
+     then `createOpenGLContext` to let Qt adopt it - measured to work) and have the scene
+     side sample through a context on that same display; whether Ogre's `EGLWindow` can be
+     driven onto a borrowed display was not investigated (implementation work, not a spike
+     premise).
+   - Ogre's side remains the easy half and needs no plugin-private layout: after
+     `activateOgreContext()` the native handle is `eglGetCurrentContext()`,
+     `getCustomAttribute("GLCONTEXT")` yields the `GLContext*`, and GL textures expose their
+     object name (`GLTextureCommon::getGLID()`, `getCustomAttribute("GLID")`).
+   The inversion (Ogre adopting a Qt context) is blocked by the same two walls plus the
+     thread rule: Ogre's GLSupport can adopt an external `EGLContext`
+     (`EGLWindow::createEGLContext(::EGLContext external)`), but a context can be current on
+     only one thread at a time (measured: the second `makeCurrent` of one EGL context from
+     another thread fails), and the Qt context it would adopt lives on Qt's EGLDisplay.
 6. **The escape hatch exists on this driver but is Mesa-specific** (extension availability
    measured, importing an image was *not*): EGL advertises `EGL_EXT_image_dma_buf_import`
    (+`_modifiers`), `EGL_MESA_image_dma_buf_export`, `EGL_MESA_gl_interop`; the GL side
@@ -574,16 +596,22 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
    thread as a control - both read back blank (`contentItem` stayed 0x0, and the read
    raised `GL_INVALID_VALUE`), so the probe's target setup, not the threading, is what
    failed. The working reference for that pump is the component's own `QtGlBackend`; an
-   implementation ports it rather than this probe.
+   implementation ports it rather than this probe. Also unmeasured: the GLX twin of the
+   adoption call (`QGLXIntegration::createOpenGLContext(GLXContext, visual, share)`) - the
+   cast to it was non-null, its behaviour was not exercised; `run.sh` pins `xcb_egl`, so
+   the EGL path is the supported one. And "Ogre rendering through a borrowed EGLDisplay" -
+   the unblock path named in item 5 - is design guidance, not a measured fact.
 
 **Decision.**
 - *Zero-copy on GL (shared context, hand the FBO texture name to Ogre): rejected for the
-  supported stack.* It is not a matter of care with the fences - Qt 6.12.1's xcb platform
-  gives no way to create a context that shares with a foreign native context, and the only
-  Qt integrations that could are eglfs and Wayland, neither of which this project runs.
-  Revisit if `QXcbNativeInterface` ever implements `QNativeInterface::Private::QEGLIntegration`
-  (or `QGLXIntegration`): everything downstream of it - the sharing, the double-buffered
-  rotation, the fence ordering, the cross-thread discipline - measured fine.
+  supported stack, for the corrected reason of item 5.* Not a missing Qt interface: xcb's
+  `QXcbIntegration` implements the adoption interfaces and can adopt (wrap) any context
+  living on Qt's own EGLDisplay - but Ogre and Qt sit on different EGLDisplays, Qt refuses
+  to adopt across them, and EGL refuses to share across them (`EGL_BAD_PARAMETER`,
+  measured). Revisit when the display-object question is settled - one shared EGLDisplay
+  makes the whole shape workable (adoption of a self-made share context is measured good) -
+  because everything downstream of it: the sharing, the double-buffered rotation, the fence
+  ordering, the cross-thread discipline - measured fine.
 - *`--direct` (Vulkan, #31) stays the only zero-copy overlay path.*
 - *The valuable half is worth building, without sharing:* `QQuickRenderControl` + the Qt GL
   context + the readback on one dedicated thread, handing CPU buffers through
@@ -594,9 +622,11 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
   rediscovering it: `ogreqml/src/ThreadedHandover.h` (phases `Free/Producing/Published/
   Consuming`, monotonic sequences that survive a `setSlotCount` rebuild, in-flight = count
   of non-free slots, consumer claims the newest and releases the skipped ones) with the
-  headless suite `tests/test_threaded_handover.cpp` - 11 cases including the two measured
+  headless suite `tests/test_threaded_handover.cpp` - 12 cases including the measured
   failure classes (a stray re-publish moving no counter; a completion of a slot nobody
-  claimed). ctest: 24/24 (was 23/23).
+  claimed; a late completion for an earlier generation of the same slot - completion
+  identity is the (slot, sequence) pair, a PR #95 review finding) and a completion held
+  across a resize. ctest: 24/24 (was 23/23).
 - *EGLImage/dma-buf import as a GL zero-copy route:* recorded as available on this driver,
   explicitly not chosen (Mesa-specific, and it needs a buffer-allocation subsystem).
 

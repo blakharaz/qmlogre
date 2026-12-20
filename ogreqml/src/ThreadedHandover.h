@@ -91,7 +91,10 @@ public:
     {
         int busy = 0;
         for (const SlotRecord& s : slots_)
-            busy += s.phase != SlotPhase::Free;
+        {
+            if (s.phase != SlotPhase::Free)
+                ++busy;
+        }
         return busy;
     }
 
@@ -121,7 +124,13 @@ public:
     /// without publishing, so the sequence counter stays honest.
     bool abort(int index)
     {
-        return transition(index, SlotPhase::Producing, SlotPhase::Free);
+        if (index < 0 || std::size_t(index) >= slots_.size())
+            return false;
+        SlotRecord& s = slots_[std::size_t(index)];
+        if (s.phase != SlotPhase::Producing)
+            return false;
+        s.phase = SlotPhase::Free;
+        return true;
     }
 
     /// Hand the written slot to the consumer with the next sequence. Only a slot this
@@ -140,37 +149,47 @@ public:
     }
 
     /// Claim the newest published frame for the scene thread. Older published frames are
-    /// released back to the free pool (and counted) - nobody will read them.
+    /// released back to the free pool (and counted) - nobody will read them. The returned
+    /// frame is the identity the consumer must hand back to complete().
     std::optional<HandoverFrame> claimNewest()
     {
+        using enum SlotPhase;
         std::optional<SlotRecord*> newest;
         for (SlotRecord& s : slots_)
         {
-            if (s.phase != SlotPhase::Published)
+            if (s.phase != Published)
                 continue;
-            if (!newest || s.sequence > (*newest)->sequence)
+            if (!newest.has_value() || s.sequence > (*newest)->sequence)
                 newest = &s;
         }
-        if (!newest)
+        if (!newest.has_value())
             return std::nullopt;
         for (SlotRecord& s : slots_)
         {
-            if (s.phase == SlotPhase::Published && &s != *newest)
+            if (s.phase == Published && &s != *newest)
             {
-                s.phase = SlotPhase::Free;
+                s.phase = Free;
                 ++dropped_;
             }
         }
-        (*newest)->phase = SlotPhase::Consuming;
+        (*newest)->phase = Consuming;
         return HandoverFrame{(*newest)->index, (*newest)->sequence};
     }
 
-    /// The consumer's GPU work for this slot is done (fence signalled / upload returned):
-    /// the slot may be written again. Only a claimed slot can be completed, so a doubled
+    /// The consumer's GPU work for this frame is done (fence signalled / upload returned):
+    /// the slot may be written again. Identity is the (slot, sequence) pair a claim handed
+    /// out - a late completion from an earlier generation of the same slot, or one held
+    /// across a setSlotCount() rebuild, must not free the current holder; and a doubled
     /// notification is a no-op, not a state change.
-    bool complete(int index)
+    bool complete(const HandoverFrame& frame)
     {
-        return transition(index, SlotPhase::Consuming, SlotPhase::Free);
+        if (frame.slot < 0 || std::size_t(frame.slot) >= slots_.size())
+            return false;
+        SlotRecord& s = slots_[std::size_t(frame.slot)];
+        if (s.phase != SlotPhase::Consuming || s.sequence != frame.sequence)
+            return false;
+        s.phase = SlotPhase::Free;
+        return true;
     }
 
 private:
@@ -183,17 +202,6 @@ private:
     {
         for (std::size_t i = 0; i < slots_.size(); ++i)
             slots_[i].index = int(i);
-    }
-
-    bool transition(int index, SlotPhase from, SlotPhase to)
-    {
-        if (index < 0 || std::size_t(index) >= slots_.size())
-            return false;
-        SlotRecord& s = slots_[std::size_t(index)];
-        if (s.phase != from)
-            return false;
-        s.phase = to;
-        return true;
     }
 
     std::vector<SlotRecord> slots_;

@@ -18,7 +18,7 @@ class TestThreadedHandover : public QObject
     Q_OBJECT
 
 private slots:
-    void startsAllFree()
+    void startsAllFree() const
     {
         ThreadedHandover flow(2);
         QCOMPARE(flow.slotCount(), 2);
@@ -29,7 +29,7 @@ private slots:
         QVERIFY(!flow.claimNewest().has_value());
     }
 
-    void acquireSkipsBusySlots()
+    void acquireSkipsBusySlots() const
     {
         ThreadedHandover flow(2);
         const auto first = flow.acquireForWriting();
@@ -42,7 +42,7 @@ private slots:
         QVERIFY(!flow.acquireForWriting().has_value());
     }
 
-    void publishingIsMonotonic()
+    void publishingIsMonotonic() const
     {
         ThreadedHandover flow(2);
         const auto s = flow.acquireForWriting();
@@ -58,7 +58,7 @@ private slots:
         QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(2));
     }
 
-    void claimTakesTheNewest()
+    void claimTakesTheNewest() const
     {
         ThreadedHandover flow(3);
         const int a = *flow.acquireForWriting();
@@ -76,7 +76,7 @@ private slots:
         QCOMPARE(flow.droppedFrames(), 1);
     }
 
-    void inflightBlocksTheProducer()
+    void inflightBlocksTheProducer() const
     {
         ThreadedHandover flow(2);
         const int a = *flow.acquireForWriting();
@@ -88,29 +88,69 @@ private slots:
         QCOMPARE(flow.inFlight(), 2);
         const auto claimed = flow.claimNewest();
         QVERIFY(claimed.has_value());
-        flow.complete(claimed->slot);
+        flow.complete(*claimed);
         QCOMPARE(int(flow.slot(claimed->slot).phase), int(SlotPhase::Free));
         // The other slot was dropped by that claim, so both are available again.
         QVERIFY(flow.acquireForWriting().has_value());
     }
 
-    void completingNeedsAConsumingSlot()
+    void completingNeedsAConsumingSlot() const
     {
         ThreadedHandover flow(2);
         const int a = *flow.acquireForWriting();
         // Not published, not claimed: the consumer's completion must not touch it.
-        QVERIFY(!flow.complete(a));
+        QVERIFY(!flow.complete(HandoverFrame{a, 0}));
         flow.publish(a);
-        QVERIFY(!flow.complete(a));
+        // Published but never claimed, and a completion naming the wrong sequence: rejected.
+        QVERIFY(!flow.complete(HandoverFrame{a, 0}));
+        QVERIFY(!flow.complete(HandoverFrame{a, 99}));
         const auto claimed = flow.claimNewest();
         QVERIFY(claimed.has_value());
-        QVERIFY(flow.complete(a));
+        QVERIFY(flow.complete(*claimed));
         // A repeated completion (the fence callback firing twice) is not a state change.
-        QVERIFY(!flow.complete(a));
+        QVERIFY(!flow.complete(*claimed));
         QCOMPARE(int(flow.slot(a).phase), int(SlotPhase::Free));
     }
 
-    void abortReturnsTheSlotUnused()
+    void staleCompletionCannotFreeANewerClaim() const
+    {
+        // One slot, two generations: a late completion for the first claim must not free the
+        // slot the second claim still holds - identity is (slot, sequence), not the slot.
+        ThreadedHandover flow(1);
+        const int a = *flow.acquireForWriting();
+        flow.publish(a);
+        const auto first = flow.claimNewest();
+        QVERIFY(first.has_value());
+        QVERIFY(flow.complete(*first));
+        flow.acquireForWriting();
+        flow.publish(a);
+        const auto second = flow.claimNewest();
+        QVERIFY(second.has_value());
+        QVERIFY(second->sequence > first->sequence);
+        QVERIFY(!flow.complete(*first));
+        QCOMPARE(int(flow.slot(a).phase), int(SlotPhase::Consuming));
+        QVERIFY(flow.complete(*second));
+    }
+
+    void completionDoesNotSurviveResize() const
+    {
+        ThreadedHandover flow(2);
+        const int a = *flow.acquireForWriting();
+        flow.publish(a);
+        const auto claimed = flow.claimNewest();
+        QVERIFY(claimed.has_value());
+        flow.setSlotCount(3);
+        QVERIFY(!flow.complete(*claimed));
+        // And still inert once the rebuilt rotation hands out and publishes a slot again.
+        const int b = *flow.acquireForWriting();
+        flow.publish(b);
+        const auto next = flow.claimNewest();
+        QVERIFY(next.has_value());
+        QVERIFY(!flow.complete(*claimed));
+        QCOMPARE(int(flow.slot(b).phase), int(SlotPhase::Consuming));
+    }
+
+    void abortReturnsTheSlotUnused() const
     {
         ThreadedHandover flow(2);
         const int a = *flow.acquireForWriting();
@@ -121,7 +161,7 @@ private slots:
         QVERIFY((*flow.acquireForWriting()) == a);
     }
 
-    void resizeKeepsSequencesMonotonic()
+    void resizeKeepsSequencesMonotonic() const
     {
         ThreadedHandover flow(2);
         flow.publish(*flow.acquireForWriting());
@@ -137,17 +177,17 @@ private slots:
         QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(2));
     }
 
-    void unknownSlotsAreRejected()
+    void unknownSlotsAreRejected() const
     {
         ThreadedHandover flow(2);
         QVERIFY(!flow.publish(-1));
         QVERIFY(!flow.publish(2));
-        QVERIFY(!flow.complete(7));
+        QVERIFY(!flow.complete(HandoverFrame{7, 1}));
         QVERIFY(!flow.abort(999));
         QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(0));
     }
 
-    void oneSlotStillWorks()
+    void oneSlotStillWorks() const
     {
         // Degenerate rotation (latency-first configurations): publish and consume the same
         // single slot, one frame at a time.
@@ -158,7 +198,7 @@ private slots:
         QVERIFY(!flow.acquireForWriting().has_value());
         const auto claimed = flow.claimNewest();
         QVERIFY(claimed.has_value());
-        QVERIFY(flow.complete(a));
+        QVERIFY(flow.complete(*claimed));
         QVERIFY((*flow.acquireForWriting()) == a);
     }
 };
