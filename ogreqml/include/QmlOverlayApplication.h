@@ -45,6 +45,14 @@ QObject* installQtPrimaryWindowWatch(QWindow* primary, std::function<void()> onG
                                      std::function<void(const QPointF&)> onPointerPosition);
 void uninstallQtPrimaryWindowWatch(QObject* watch);
 
+/// Fills an omitted per-window VSync parameter from the application's default;
+/// an explicit "vsync" miscParam from the caller keeps priority.
+inline void applyDefaultVSyncParameter(Ogre::NameValuePairList& miscParams, bool vsyncOn)
+{
+    if (!miscParams.contains("vsync"))
+        miscParams["vsync"] = vsyncOn ? "true" : "false";
+}
+
 /// Bites application context with a QML overlay on top - the "new Bite" of
 /// PLAN.md §13.
 ///
@@ -317,7 +325,7 @@ public:
             w = uint32_t(mHost.designWidth());
             h = uint32_t(mHost.designHeight());
         }
-        applyVSyncDefault(miscParams);
+        applyDefaultVSyncParameter(miscParams, mVSyncOn);
         return Base::createWindow(name, w, h, std::move(miscParams));
     }
 
@@ -331,7 +339,7 @@ public:
     OgreBites::NativeWindowPair createWindow(QWindow* window, // NOSONAR
                                              Ogre::NameValuePairList miscParams = Ogre::NameValuePairList())
     {
-        applyVSyncDefault(miscParams);
+        applyDefaultVSyncParameter(miscParams, mVSyncOn);
         return Base::createWindow(window, std::move(miscParams));
     }
 
@@ -535,12 +543,15 @@ private:
         return nullptr;
     }
 
-    /// The context's VSync setting is a default: an explicit per-window "vsync"
-    /// miscParam from the caller keeps priority.
-    void applyVSyncDefault(Ogre::NameValuePairList& miscParams) const
+    /// Bites destroys render windows through this hook (shutdown()'s loop and
+    /// destroyWindow()). Tear the overlay down while the primary window is still
+    /// alive: the backend activates Ogre's context through that window pointer,
+    /// and unregistering the input listener needs the native handle too.
+    void _destroyWindow(const OgreBites::NativeWindowPair& win) override
     {
-        if (!miscParams.contains("vsync"))
-            miscParams["vsync"] = mVSyncOn ? "true" : "false";
+        if (!this->mWindows.empty() && win.render == this->mWindows[0].render)
+            shutdownOverlay();
+        Base::_destroyWindow(win);
     }
 
     QmlOverlayHost mHost;

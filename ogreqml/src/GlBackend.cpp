@@ -1,9 +1,28 @@
 #include "GlBackend.h"
 
 #include <OgreException.h>
+#include <OgreRenderSystem.h>
 #include <OgreRenderWindow.h>
+#include <OgreRoot.h>
 
 #include <QDebug>
+
+namespace
+{
+    /// True when `win` is still the render target registered under `name`. A
+    /// saved pointer alone cannot tell a destroyed window from a live one: Bites'
+    /// shutdown frees the RenderWindow while a late overlay teardown can still
+    /// reach this save path, and getCustomAttribute() on the freed object is a
+    /// use-after-free. Name lookup needs no dereference of the saved pointer.
+    bool isLiveRenderWindow(const Ogre::RenderWindow* win, const Ogre::String& name)
+    {
+        Ogre::Root* root = Ogre::Root::getSingletonPtr();
+        if (!root || !root->isInitialised() || !win || name.empty())
+            return false;
+        Ogre::RenderSystem* rs = root->getRenderSystem();
+        return rs && rs->getRenderTarget(name) == win;
+    }
+} // namespace
 
 bool GlBackend::setWindowContextCurrent(Ogre::RenderWindow* win)
 {
@@ -25,7 +44,7 @@ bool GlBackend::setWindowContextCurrent(Ogre::RenderWindow* win)
 
 bool GlBackend::activateOgreContext()
 {
-    if (!ogreWindow())
+    if (!isLiveRenderWindow(ogreWindow(), ogreWindowName()))
         return false;
 
     void* ogreCtx = nullptr;

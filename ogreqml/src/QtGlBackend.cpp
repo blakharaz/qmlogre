@@ -6,6 +6,7 @@
 #include <QOpenGLFunctions>
 
 #include <OgreHardwarePixelBuffer.h>
+#include <OgreRenderWindow.h>
 
 #include <utility>
 
@@ -49,6 +50,7 @@ QtGlBackend::~QtGlBackend()
 bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
 {
     mWin = win;
+    mWinName = win ? win->getName() : Ogre::String();
 
     QSurfaceFormat format;
     format.setDepthBufferSize(24);

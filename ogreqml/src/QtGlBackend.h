@@ -2,6 +2,8 @@
 
 #include "OverlayBackend.h"
 
+#include <OgreString.h>
+
 #include <QByteArray>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
@@ -67,6 +69,12 @@ protected:
     {
         return mWin;
     }
+    /// Name captured with mWin while it was alive, used to check that the saved
+    /// pointer is still registered before dereferencing it.
+    const Ogre::String& ogreWindowName() const
+    {
+        return mWinName;
+    }
 
 private:
     /// (Re)allocates the FBO; must be called with the GL context current.
@@ -96,6 +104,7 @@ private:
 
     /// The Ogre window the overlay is drawn into, kept for activateOgreContext().
     Ogre::RenderWindow* mWin = nullptr;
+    Ogre::String mWinName;
 
     // Declared context -> surface -> fbo: the implicit member teardown then
     // destroys them in the required reverse order (FBO while the context is
