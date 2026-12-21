@@ -16,6 +16,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <Ogre.h>
@@ -228,6 +229,12 @@ public:
     bool keyPressed(const OgreBites::KeyboardEvent& evt) const;
     bool keyReleased(const OgreBites::KeyboardEvent& evt) const;
 
+signals:
+    /// Emitted after a live geometry request was applied (including a direct
+    /// resize replayed once a pending texture retirement cleared), so the host
+    /// can keep its cached ratio and panel mapping in step.
+    void geometryApplied();
+
 private:
     /// The two Ogre-texture allocation halves of initialize(): direct mode wants
     /// exactly the window's physical extent before the scene graph is pointed at
@@ -279,6 +286,9 @@ private:
     /// freed once the scene graph is done with it. `dpr` is the already-normalized
     /// ratio to install, committed only once the resize succeeds.
     void resizeDirect(int w, int h, qreal dpr);
+    /// Replays the latest direct resize that was refused while a texture
+    /// retirement was pending, once that retirement has cleared.
+    void replayPendingResize();
     void destroyOgreTexture();
     /// Frees direct-mode textures whose image the scene graph may still reference
     /// until a frame through the replacement was handed over (RenderTargetRules.h).
@@ -308,6 +318,15 @@ private:
     /// True after a direct resize was refused because a retirement was still
     /// pending, so the refusal is logged once per blocked resize spell.
     bool mDirectResizeBlocked = false;
+    /// Geometry of the latest direct resize refused while a retirement was
+    /// pending, replayed once the retirement clears (RenderTargetRules.h).
+    struct PendingResize
+    {
+        int width = 0;
+        int height = 0;
+        qreal dpr = 1.0;
+    };
+    std::optional<PendingResize> mPendingResize;
     int mTexCounter = 0;
     /// Allocated texture dimensions; >= mWidth/mHeight and only ever grow.
     int mTexW = 0;

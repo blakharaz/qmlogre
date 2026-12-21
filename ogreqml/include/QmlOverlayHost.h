@@ -239,6 +239,9 @@ private:
     /// Starts or stops mPumpTimer to match setOverlayPumpInterval() and whether
     /// the frame loop is running (the pump only ever runs with the loop).
     void applyPumpTimer();
+    /// Mirrors the target's committed geometry (cached ratio plus panel texture
+    /// and UVs) after any applied resize, including a deferred direct resize.
+    void syncGeometryFromTarget();
     std::vector<SceneManagerLink> mSceneManagers;
 
     QString mQmlSource;

@@ -2,6 +2,7 @@
 // direct-mode texture retirement, headless (no Ogre, no GPU).
 #include <QtTest>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -87,6 +88,44 @@ private slots:
         QVERIFY(retryRetiredTextureDrain(true, true));
         QVERIFY(!retryRetiredTextureDrain(true, false));
         QVERIFY(!retryRetiredTextureDrain(false, true));
+    }
+
+    void blockedResizeKeepsTheLatestRequestedGeometryForReplay() const
+    {
+        struct TestGeometry
+        {
+            int width = 0;
+            int height = 0;
+            double dpr = 1.0;
+        };
+
+        std::optional<TestGeometry> pending;
+        QVERIFY(!pendingResizeReadyToReplay(pending.has_value(), true, false));
+        QVERIFY(!takeReplayableResize(pending, true, false));
+
+        // A second blocked resize supersedes the first: only the latest requested
+        // dimensions and ratio are replayed.
+        rememberBlockedResize(pending, TestGeometry{800, 600, 1.0});
+        rememberBlockedResize(pending, TestGeometry{900, 640, 1.5});
+        QCOMPARE(pending->width, 900);
+        QCOMPARE(pending->height, 640);
+        QCOMPARE(pending->dpr, 1.5);
+
+        // Still blocked while the previous texture awaits retirement.
+        QVERIFY(!pendingResizeReadyToReplay(pending.has_value(), true, true));
+        QVERIFY(!pendingResizeReadyToReplay(pending.has_value(), false, false));
+        QVERIFY(!takeReplayableResize(pending, true, true));
+        QVERIFY(pending.has_value());
+
+        // Once the retirement clears, the latest request is replayed exactly once.
+        QVERIFY(pendingResizeReadyToReplay(pending.has_value(), true, false));
+        const std::optional<TestGeometry> replay = takeReplayableResize(pending, true, false);
+        QVERIFY(replay.has_value());
+        QCOMPARE(replay->width, 900);
+        QCOMPARE(replay->height, 640);
+        QCOMPARE(replay->dpr, 1.5);
+        QVERIFY(!pending.has_value());
+        QVERIFY(!pendingResizeReadyToReplay(pending.has_value(), true, false));
     }
 
     void frameIsProducedOnlyWhenDrawnAndHandedOver() const

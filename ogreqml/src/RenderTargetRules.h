@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -62,6 +63,33 @@ inline bool retryRetiredTextureDrain(bool drainAttempted, bool stillPending)
 inline bool directResizeMayAllocate(bool direct, bool hasRetired)
 {
     return !direct || !hasRetired;
+}
+
+/// Records a direct resize refused by the allocation guard, keeping only the
+/// latest request so a burst of blocked resizes replays the final geometry.
+template <typename Geometry> inline void rememberBlockedResize(std::optional<Geometry>& pending, Geometry geometry)
+{
+    pending = std::move(geometry);
+}
+
+/// True when a blocked direct resize can be replayed now: there is a pending
+/// request, the target is direct, and no retirement is still pending (the same
+/// condition as directResizeMayAllocate() restricted to direct targets).
+inline bool pendingResizeReadyToReplay(bool hasPending, bool direct, bool hasRetired)
+{
+    return hasPending && direct && !hasRetired;
+}
+
+/// Consumes the pending geometry once it is replayable; nullopt while the
+/// guard still blocks or nothing is pending.
+template <typename Geometry>
+inline std::optional<Geometry> takeReplayableResize(std::optional<Geometry>& pending, bool direct, bool hasRetired)
+{
+    if (!pending || !pendingResizeReadyToReplay(true, direct, hasRetired))
+        return std::nullopt;
+    std::optional<Geometry> replay;
+    replay.swap(pending);
+    return replay;
 }
 
 /// Everything still pending, for teardown when no further frame will run.

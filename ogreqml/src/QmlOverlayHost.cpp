@@ -109,15 +109,9 @@ void QmlOverlayHost::setDevicePixelRatio(qreal dpr)
     mTarget->setDevicePixelRatio(dpr);
     const bool live = mTarget->isInitialized();
     // The target owns the applied ratio once it is live: a failed resize or a
-    // normalized request means the host must mirror what the target kept.
+    // normalized request means the host must mirror what the target kept. A
+    // committed geometry change also reaches the panel through geometryApplied().
     mDpr = hostDprAfterRatioRequest(live, dpr, mTarget->devicePixelRatio());
-    if (live)
-        // The target resizes to the new physical extent, so the panel's UV
-        // sub-region has to follow it exactly as resize() maps it - a host that
-        // only drives this live setter (without the application adapter's resize()
-        // call) must not keep sampling the old size.
-        mPanel.resize(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(),
-                      mTarget->textureIsBottomUp());
 }
 
 void QmlOverlayHost::setPointerPositionProvider(std::function<QPointF()> position)
@@ -170,6 +164,12 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
     // at DPR > 1 that is larger than the window Bites reports, and it matches
     // the frame the render target produced.
     mPanel.show(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(), mTarget->textureIsBottomUp());
+
+    // Any applied geometry change (including a deferred direct resize replayed
+    // once a texture retirement clears) has to reach the panel's sampler/UVs
+    // and the cached ratio, even when the pump initiated it.
+    QObject::connect(mTarget.get(), &QmlRenderTarget::geometryApplied, mTarget.get(),
+                     [this] { syncGeometryFromTarget(); });
 
     qInfo().noquote() << "Overlay path:"
                       << (mTarget->isDirect() ? "direct (Qt Quick draws into the Ogre texture)"
@@ -231,15 +231,12 @@ void QmlOverlayHost::resize(int w, int h, qreal dpr)
     // first allocate the old logical size at the new ratio and then resize.
     if (w > 0 && h > 0)
         mTarget->resize(w, h, dpr);
+    // Mirror the dimensions/ratio the target actually kept: a failed or deferred
+    // resize leaves the old FBO/texture in place and pixelWidth()/pixelHeight()
+    // report that state. Committed changes map the panel through geometryApplied().
     mDpr = hostDprAfterResize(true, w, h, dpr, mTarget->devicePixelRatio(), mDpr);
     if (w <= 0 || h <= 0)
         return;
-
-    // Map the dimensions the target actually kept, not the requested ones: a
-    // failed resize leaves the old FBO/texture in place and pixelWidth()/
-    // pixelHeight() report that state (physical pixels, see above).
-    mPanel.resize(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(),
-                  mTarget->textureIsBottomUp());
 }
 
 void QmlOverlayHost::renderFrame(Ogre::Root* root)
@@ -357,6 +354,15 @@ void QmlOverlayHost::applyPumpTimer()
                                            });
     }
     mPumpTimer.start(mOverlayPumpInterval);
+}
+
+void QmlOverlayHost::syncGeometryFromTarget()
+{
+    if (!mTarget || !mTarget->isInitialized())
+        return;
+    mDpr = normalizeDpr(mTarget->devicePixelRatio());
+    mPanel.resize(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(),
+                  mTarget->textureIsBottomUp());
 }
 
 bool QmlOverlayHost::wantsMouse(float x, float y) const
