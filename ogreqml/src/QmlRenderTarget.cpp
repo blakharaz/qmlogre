@@ -54,6 +54,7 @@ QmlRenderTarget::~QmlRenderTarget()
     mQuickWindow.reset(); // releases its references to the render target
     mRenderControl.reset();
 
+    bool drained = true;
     if (mBackend)
     {
         mBackend->doneCurrent();
@@ -62,12 +63,21 @@ QmlRenderTarget::~QmlRenderTarget()
         // and the QML context is not shared with Ogre's. The backend can still
         // provide Ogre's context here, so drain in-flight direct frames and
         // activate it before releasing the textures; the backend is freed after.
-        mBackend->waitForPendingFrames();
+        drained = mBackend->waitForPendingFrames();
         activateOgreContext();
     }
 
-    destroyOgreTexture();
-    releasePendingTextures();
+    if (drained)
+    {
+        destroyOgreTexture();
+        releasePendingTextures();
+    }
+    else
+        // The queue state is unknown: freeing the images now could race in-flight
+        // work. Keep them registered in Ogre's TextureManager instead of releasing
+        // them here; Ogre owns their eventual release.
+        qWarning() << "QmlRenderTarget: teardown could not drain in-flight direct frames;"
+                      " leaving the overlay textures registered";
 
     if (mBackend)
         mBackend.reset(); // releases context, surface and render target
