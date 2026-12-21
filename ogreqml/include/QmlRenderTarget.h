@@ -283,8 +283,9 @@ private:
     /// Frees direct-mode textures whose image the scene graph may still reference
     /// until a frame through the replacement was handed over (RenderTargetRules.h).
     void releasePendingTextures();
-    /// Frees every retired texture after a handed-over direct frame drained the queue.
-    void releaseRetiredTexturesAfterHandover();
+    /// Frees retired textures once a handed-over frame and a successful queue drain
+    /// make them releasable (RenderTargetRules.h); otherwise keeps them pending.
+    void releaseRetiredTextures(bool handedOver, bool queueDrained);
     /// Shared implementation of resize()/setDevicePixelRatio(): applies a logical
     /// size and ratio together and only allocates once at the final geometry.
     void applyGeometry(int w, int h, qreal dpr);
@@ -302,8 +303,11 @@ private:
     Ogre::String mTexName;
     /// Direct-mode textures superseded by a resize but not yet safe to free: the
     /// scene graph may still reference their image until a frame rendered through
-    /// the replacement was handed over.
+    /// the replacement was handed over and the queue drained.
     std::vector<Ogre::String> mRetiredTextures;
+    /// True after a direct resize was refused because a retirement was still
+    /// pending, so the refusal is logged once per blocked resize spell.
+    bool mDirectResizeBlocked = false;
     int mTexCounter = 0;
     /// Allocated texture dimensions; >= mWidth/mHeight and only ever grow.
     int mTexW = 0;

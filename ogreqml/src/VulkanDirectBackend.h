@@ -89,7 +89,7 @@ public:
     QQuickRenderTarget renderTargetForOgreTexture(Ogre::Texture* tex, int w, int h) override;
     bool prepareDirectFrame() override;
     bool finalizeDirectFrame() override;
-    void waitForPendingFrames() override;
+    bool waitForPendingFrames() override;
 
 private:
     /// Finds Ogre's Vulkan render system and its device/queue handles.

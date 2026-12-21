@@ -88,9 +88,10 @@ void QmlRenderTarget::releasePendingTextures()
             textures->remove(name);
 }
 
-void QmlRenderTarget::releaseRetiredTexturesAfterHandover()
+void QmlRenderTarget::releaseRetiredTextures(bool handedOver, bool queueDrained)
 {
-    const std::vector<Ogre::String> releasable = releasableTexturesAfterFrame(mRetiredTextures, true);
+    const std::vector<Ogre::String> releasable =
+        releasableTexturesAfterFrame(mRetiredTextures, handedOver, queueDrained);
     if (Ogre::TextureManager* textures = Ogre::TextureManager::getSingletonPtr())
         for (const Ogre::String& name : releasable)
             textures->remove(name);
@@ -414,11 +415,15 @@ void QmlRenderTarget::renderIfDirty()
         ++mOverlayFrames;
         // A pump retry that handed over the frame also finishes the retirement a
         // failed direct resize started; drain the queue before freeing the old
-        // image (same ordering as resizeDirect()).
+        // image (same ordering as resizeDirect()). A failed drain keeps them
+        // pending for a later successful frame.
         if (pumpRetryReleasesRetiredTextures(isDirect(), true, !mRetiredTextures.empty()))
         {
-            mBackend->waitForPendingFrames();
-            releaseRetiredTexturesAfterHandover();
+            releaseRetiredTextures(true, mBackend->waitForPendingFrames());
+            // A failed drain leaves the retirement pending; keep the target dirty
+            // so the next pump tick renders and retries the drain.
+            if (retryRetiredTextureDrain(true, !mRetiredTextures.empty()))
+                mDirty = true;
         }
     }
     else
@@ -637,6 +642,22 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
 /// it. The caller rebinds the panel's sampler through `mapQmlPanelTexture()`.
 void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
 {
+    // A pending retirement means the previous replacement never handed over a
+    // frame (or its queue drain failed). Allocating another replacement now would
+    // keep accumulating images on Ogre's shared device while the failure lasts;
+    // the pump retry releases the pending set first, a later resize can retry.
+    if (!directResizeMayAllocate(isDirect(), !mRetiredTextures.empty()))
+    {
+        if (!mDirectResizeBlocked)
+        {
+            qWarning() << "QmlRenderTarget: direct resize to" << w << "x" << h
+                       << "skipped while the previous overlay texture is still awaiting handover";
+            mDirectResizeBlocked = true;
+        }
+        return;
+    }
+    mDirectResizeBlocked = false;
+
     const Ogre::String oldName = mTexName;
     const Ogre::TexturePtr oldTex = mTexture;
     const int oldTexW = mTexW;
@@ -644,7 +665,11 @@ void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
 
     const OverlayGeometry geom = overlayGeometry(w, h, dpr);
 
-    mBackend->waitForPendingFrames();
+    if (!mBackend->waitForPendingFrames())
+    {
+        qWarning() << "QmlRenderTarget: direct resize skipped, pending frames could not be drained";
+        return;
+    }
 
     if (!activateOgreContext())
     {
@@ -706,17 +731,18 @@ void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
     // this frame's contents - not corrupt the layout. The next frame (~one pump tick later,
     // after a scene frame) redraws them.
     //
-    // A failed render means the scene graph never got the chance to let go: the old
-    // texture stays registered as pending (retired below) and is only freed by a
-    // later successful frame or at destruction.
+    // A failed render means the scene graph never got the chance to let go, and a
+    // failed drain leaves the queue state unknown: the old texture stays registered
+    // as pending (retired below) and is only freed by a later successful frame and
+    // drain, or at destruction. While it is pending resizeDirect() refuses further
+    // allocations so repeated failed resizes cannot accumulate GPU memory.
     const bool handedOver = render();
     if (!handedOver)
         qWarning() << "QmlRenderTarget: the first frame on the resized overlay texture was not handed over";
-    mBackend->waitForPendingFrames();
+    const bool drained = mBackend->waitForPendingFrames();
 
     retireSupersededTexture(mRetiredTextures, oldName);
-    if (handedOver)
-        releaseRetiredTexturesAfterHandover();
+    releaseRetiredTextures(handedOver, drained);
 }
 
 bool QmlRenderTarget::activateOgreContext()

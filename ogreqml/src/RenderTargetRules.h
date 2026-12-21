@@ -33,16 +33,35 @@ inline bool pumpRetryReleasesRetiredTextures(bool direct, bool frameProduced, bo
     return direct && frameProduced && hasRetired;
 }
 
-/// The pending names that may now be freed. Only a handed-over frame lets the
-/// scene graph release its reference to the old target; on a failed frame the
-/// whole pending set stays for the next attempt.
-inline std::vector<std::string> releasableTexturesAfterFrame(std::vector<std::string>& pending, bool handedOver)
+/// The pending names that may now be freed. Only a handed-over frame whose queue
+/// drain succeeded lets the scene graph release its reference to the old target;
+/// a failed frame or drain keeps the whole pending set for the next attempt.
+inline std::vector<std::string> releasableTexturesAfterFrame(std::vector<std::string>& pending, bool handedOver,
+                                                             bool queueDrained)
 {
-    if (!handedOver)
+    if (!handedOver || !queueDrained)
         return {};
     std::vector<std::string> releasable;
     releasable.swap(pending);
     return releasable;
+}
+
+/// True when a drain attempt left retired textures pending: the caller keeps
+/// the target dirty so the next pump tick retries instead of waiting for an
+/// unrelated UI change to produce another frame.
+inline bool retryRetiredTextureDrain(bool drainAttempted, bool stillPending)
+{
+    return drainAttempted && stillPending;
+}
+
+/// True when a direct-mode resize may allocate its replacement texture. A
+/// still-pending retirement means the previous replacement never handed over a
+/// frame (or its queue drain failed), so accepting another extent would only
+/// accumulate allocations on Ogre's shared device; the resize is refused until a
+/// later frame drains and releases the pending set. Readback has no retirement.
+inline bool directResizeMayAllocate(bool direct, bool hasRetired)
+{
+    return !direct || !hasRetired;
 }
 
 /// Everything still pending, for teardown when no further frame will run.
