@@ -284,10 +284,11 @@ private:
     bool ensureOgreTexture(int w, int h);
     /// Direct mode's resize: new texture, new render target, and the old texture only
     /// freed once the scene graph is done with it. `dpr` is the already-normalized
-    /// ratio to install, committed only once the resize succeeds.
-    void resizeDirect(int w, int h, qreal dpr);
-    /// Replays the latest direct resize that was refused while a texture
-    /// retirement was pending, once that retirement has cleared.
+    /// ratio to install, committed only once the resize succeeds. A replay keeps
+    /// the pending request until that commit so a recoverable failure can retry.
+    void resizeDirect(int w, int h, qreal dpr, bool deferredReplay = false);
+    /// Replays the latest pending direct resize once its geometry can be applied
+    /// (no retirement pending and the retry budget is not exhausted).
     void replayPendingResize();
     void destroyOgreTexture();
     /// Frees direct-mode textures whose image the scene graph may still reference
@@ -298,7 +299,10 @@ private:
     void releaseRetiredTextures(bool handedOver, bool queueDrained);
     /// Shared implementation of resize()/setDevicePixelRatio(): applies a logical
     /// size and ratio together and only allocates once at the final geometry.
-    void applyGeometry(int w, int h, qreal dpr);
+    void applyGeometry(int w, int h, qreal dpr, bool deferredReplay = false);
+    /// Drops a pending direct resize and its retry budget after it was applied,
+    /// superseded, or committed.
+    void clearPendingResize();
 
     /// Validates mUiScaleMode, warning and falling back to "none" if unknown.
     QString normalizedScaleMode() const;
@@ -318,8 +322,10 @@ private:
     /// True after a direct resize was refused because a retirement was still
     /// pending, so the refusal is logged once per blocked resize spell.
     bool mDirectResizeBlocked = false;
-    /// Geometry of the latest direct resize refused while a retirement was
-    /// pending, replayed once the retirement clears (RenderTargetRules.h).
+    /// Geometry of the latest direct resize waiting to be applied: refused while
+    /// a retirement was pending, or left over from a recoverable failure. Kept
+    /// until resizeDirect() commits it, so a replay failure can retry
+    /// (RenderTargetRules.h).
     struct PendingResize
     {
         int width = 0;
@@ -327,6 +333,9 @@ private:
         qreal dpr = 1.0;
     };
     std::optional<PendingResize> mPendingResize;
+    /// Failed automatic attempts to apply mPendingResize, bounded by
+    /// deferredResizeReplayAttempts (RenderTargetRules.h).
+    int mPendingResizeFailures = 0;
     int mTexCounter = 0;
     /// Allocated texture dimensions; >= mWidth/mHeight and only ever grow.
     int mTexW = 0;

@@ -101,7 +101,6 @@ private slots:
 
         std::optional<TestGeometry> pending;
         QVERIFY(!pendingResizeReadyToReplay(pending.has_value(), true, false));
-        QVERIFY(!takeReplayableResize(pending, true, false));
 
         // A second blocked resize supersedes the first: only the latest requested
         // dimensions and ratio are replayed.
@@ -114,18 +113,33 @@ private slots:
         // Still blocked while the previous texture awaits retirement.
         QVERIFY(!pendingResizeReadyToReplay(pending.has_value(), true, true));
         QVERIFY(!pendingResizeReadyToReplay(pending.has_value(), false, false));
-        QVERIFY(!takeReplayableResize(pending, true, true));
-        QVERIFY(pending.has_value());
 
-        // Once the retirement clears, the latest request is replayed exactly once.
+        // Once the retirement clears, the latest request is replayed.
         QVERIFY(pendingResizeReadyToReplay(pending.has_value(), true, false));
-        const std::optional<TestGeometry> replay = takeReplayableResize(pending, true, false);
-        QVERIFY(replay.has_value());
-        QCOMPARE(replay->width, 900);
-        QCOMPARE(replay->height, 640);
-        QCOMPARE(replay->dpr, 1.5);
-        QVERIFY(!pending.has_value());
-        QVERIFY(!pendingResizeReadyToReplay(pending.has_value(), true, false));
+        QCOMPARE(pending->width, 900);
+        QCOMPARE(pending->height, 640);
+        QCOMPARE(pending->dpr, 1.5);
+    }
+
+    void deferredResizeReplayAttemptsAreBounded() const
+    {
+        // A recoverable failure (queue drain, context, allocation) is retried on
+        // the next pump tick a few times; after that the request stays pending but
+        // stops retrying until the host sends another geometry request.
+        QVERIFY(deferredResizeMayRetry(0));
+        QVERIFY(deferredResizeMayRetry(1));
+        QVERIFY(deferredResizeMayRetry(2));
+        QVERIFY(!deferredResizeMayRetry(3));
+        QVERIFY(!deferredResizeMayRetry(4));
+
+        // The frame loop must also stop treating an exhausted request as a replay
+        // in progress, otherwise it would keep skipping normal frames forever.
+        QVERIFY(pendingResizeMayReplay(true, true, false, 0));
+        QVERIFY(pendingResizeMayReplay(true, true, false, 2));
+        QVERIFY(!pendingResizeMayReplay(true, true, false, 3));
+        QVERIFY(!pendingResizeMayReplay(true, true, true, 0));
+        QVERIFY(!pendingResizeMayReplay(true, false, false, 0));
+        QVERIFY(!pendingResizeMayReplay(false, true, false, 0));
     }
 
     void frameIsProducedOnlyWhenDrawnAndHandedOver() const

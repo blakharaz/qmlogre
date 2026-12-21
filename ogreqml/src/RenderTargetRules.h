@@ -80,16 +80,24 @@ inline bool pendingResizeReadyToReplay(bool hasPending, bool direct, bool hasRet
     return hasPending && direct && !hasRetired;
 }
 
-/// Consumes the pending geometry once it is replayable; nullopt while the
-/// guard still blocks or nothing is pending.
-template <typename Geometry>
-inline std::optional<Geometry> takeReplayableResize(std::optional<Geometry>& pending, bool direct, bool hasRetired)
+/// Automatic replay attempts for a deferred direct resize. A recoverable failure
+/// is retried on the next pump tick, but a persistently failing request stops
+/// retrying after this many attempts (and waits for a new geometry request)
+/// instead of repeating the GPU allocation and its log every tick.
+constexpr int deferredResizeReplayAttempts = 3;
+
+inline bool deferredResizeMayRetry(int failedAttempts)
 {
-    if (!pending || !pendingResizeReadyToReplay(true, direct, hasRetired))
-        return std::nullopt;
-    std::optional<Geometry> replay;
-    replay.swap(pending);
-    return replay;
+    return failedAttempts < deferredResizeReplayAttempts;
+}
+
+/// True when a pending direct resize should be replayed automatically on this
+/// pump tick: the geometry is replayable and the bounded retry budget is not
+/// exhausted. Separate from pendingResizeReadyToReplay() so the frame loop can
+/// resume drawing the old target once retries stop.
+inline bool pendingResizeMayReplay(bool hasPending, bool direct, bool hasRetired, int failedAttempts)
+{
+    return pendingResizeReadyToReplay(hasPending, direct, hasRetired) && deferredResizeMayRetry(failedAttempts);
 }
 
 /// Everything still pending, for teardown when no further frame will run.

@@ -411,7 +411,8 @@ void QmlRenderTarget::renderIfDirty()
     // A blocked direct resize is replayed as soon as the retirement cleared;
     // resizeDirect() renders the first frame on the replacement itself and
     // leaves mDirty set for the next tick (see its comment).
-    if (pendingResizeReadyToReplay(mPendingResize.has_value(), isDirect(), !mRetiredTextures.empty()))
+    if (pendingResizeMayReplay(mPendingResize.has_value(), isDirect(), !mRetiredTextures.empty(),
+                               mPendingResizeFailures))
     {
         replayPendingResize();
         return;
@@ -449,7 +450,8 @@ void QmlRenderTarget::renderIfDirty()
             // may unblock a deferred direct resize: keep the target dirty so the
             // next pump tick retries/replays instead of waiting for an idle UI.
             if (retryRetiredTextureDrain(true, !mRetiredTextures.empty()) ||
-                pendingResizeReadyToReplay(mPendingResize.has_value(), isDirect(), !mRetiredTextures.empty()))
+                pendingResizeMayReplay(mPendingResize.has_value(), isDirect(), !mRetiredTextures.empty(),
+                                       mPendingResizeFailures))
                 mDirty = true;
         }
     }
@@ -541,7 +543,7 @@ void QmlRenderTarget::resize(int w, int h, qreal dpr)
     applyGeometry(w, h, dpr);
 }
 
-void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
+void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr, bool deferredReplay)
 {
     const qreal normalized = normalizeDpr(dpr);
     if (w <= 0 || h <= 0)
@@ -581,7 +583,7 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
         mDpr = normalized;
         // The latest request matches the applied state and supersedes any older
         // blocked geometry still waiting to replay.
-        mPendingResize.reset();
+        clearPendingResize();
         return;
     }
 
@@ -592,7 +594,7 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
         // ratio and a redraw.
         mDpr = normalized;
         mDirty = true;
-        mPendingResize.reset();
+        clearPendingResize();
         QQuickRenderTarget target = installed;
         target.setDevicePixelRatio(normalized);
         mQuickWindow->setRenderTarget(target);
@@ -609,10 +611,10 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
 
     if (isDirect())
     {
-        resizeDirect(w, h, normalized);
+        resizeDirect(w, h, normalized, deferredReplay);
         return;
     }
-    mPendingResize.reset();
+    clearPendingResize();
 
     // Before changing the Qt target, make sure the Ogre side can grow the
     // texture too: otherwise the new dimensions would be committed while the
@@ -674,7 +676,7 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
 /// on it. Hence: allocate the new one next to the old one, retarget, run one frame so
 /// the scene graph lets go of the old target, wait for the queue, and only then free
 /// it. The caller rebinds the panel's sampler through `mapQmlPanelTexture()`.
-void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
+void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr, bool deferredReplay)
 {
     // A pending retirement means the previous replacement never handed over a
     // frame (or its queue drain failed). Allocating another replacement now would
@@ -684,6 +686,8 @@ void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
     if (!directResizeMayAllocate(isDirect(), !mRetiredTextures.empty()))
     {
         rememberBlockedResize(mPendingResize, PendingResize{w, h, dpr});
+        if (!deferredReplay)
+            mPendingResizeFailures = 0;
         if (!mDirectResizeBlocked)
         {
             qWarning() << "QmlRenderTarget: direct resize to" << w << "x" << h
@@ -693,7 +697,13 @@ void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
         return;
     }
     mDirectResizeBlocked = false;
-    mPendingResize.reset();
+    // Keep the request until the new geometry is committed: a recoverable failure
+    // (queue drain, context activation, texture allocation) leaves it pending so
+    // the pump retries it. An explicit request supersedes an older pending one
+    // and starts a fresh retry budget; a replay keeps counting its attempts.
+    rememberBlockedResize(mPendingResize, PendingResize{w, h, dpr});
+    if (!deferredReplay)
+        mPendingResizeFailures = 0;
 
     const Ogre::String oldName = mTexName;
     const Ogre::TexturePtr oldTex = mTexture;
@@ -753,6 +763,7 @@ void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
     mPixelW = geom.pixelW;
     mPixelH = geom.pixelH;
     mDpr = dpr;
+    clearPendingResize();
     emit geometryApplied();
 
     // One frame through the new target so the scene graph releases its reference to
@@ -785,11 +796,28 @@ void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr)
 
 void QmlRenderTarget::replayPendingResize()
 {
-    const std::optional<PendingResize> replay =
-        takeReplayableResize(mPendingResize, isDirect(), !mRetiredTextures.empty());
-    if (!replay)
+    if (!pendingResizeMayReplay(mPendingResize.has_value(), isDirect(), !mRetiredTextures.empty(),
+                                mPendingResizeFailures))
         return;
-    applyGeometry(replay->width, replay->height, replay->dpr);
+
+    const PendingResize replay = *mPendingResize;
+    applyGeometry(replay.width, replay.height, replay.dpr, /*deferredReplay=*/true);
+    // A recoverable failure leaves the request pending (resizeDirect() only clears
+    // it on commit); count the attempt so a persistent failure stops retrying.
+    if (mPendingResize)
+    {
+        ++mPendingResizeFailures;
+        if (!deferredResizeMayRetry(mPendingResizeFailures))
+            qWarning() << "QmlRenderTarget: pending direct resize to" << mPendingResize->width << "x"
+                       << mPendingResize->height << "could not be applied after" << mPendingResizeFailures
+                       << "attempts; waiting for the next geometry request";
+    }
+}
+
+void QmlRenderTarget::clearPendingResize()
+{
+    mPendingResize.reset();
+    mPendingResizeFailures = 0;
 }
 
 bool QmlRenderTarget::activateOgreContext()
