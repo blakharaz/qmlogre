@@ -110,8 +110,11 @@ void QmlOverlayHost::setDevicePixelRatio(qreal dpr)
     const bool live = mTarget->isInitialized();
     // The target owns the applied ratio once it is live: a failed resize or a
     // normalized request means the host must mirror what the target kept. A
-    // committed geometry change also reaches the panel through geometryApplied().
+    // partial readback resize can also leave a new Ogre texture installed without
+    // a geometry commit, so map the target's current texture even when the
+    // geometryApplied() signal did not fire.
     mDpr = hostDprAfterRatioRequest(live, dpr, mTarget->devicePixelRatio());
+    syncGeometryFromTarget();
 }
 
 void QmlOverlayHost::setPointerPositionProvider(std::function<QPointF()> position)
@@ -233,10 +236,13 @@ void QmlOverlayHost::resize(int w, int h, qreal dpr)
         mTarget->resize(w, h, dpr);
     // Mirror the dimensions/ratio the target actually kept: a failed or deferred
     // resize leaves the old FBO/texture in place and pixelWidth()/pixelHeight()
-    // report that state. Committed changes map the panel through geometryApplied().
+    // report that state. A partial readback resize can have installed a new Ogre
+    // texture without a geometry commit, so map the current texture even when
+    // geometryApplied() did not fire.
     mDpr = hostDprAfterResize(true, w, h, dpr, mTarget->devicePixelRatio(), mDpr);
     if (w <= 0 || h <= 0)
         return;
+    syncGeometryFromTarget();
 }
 
 void QmlOverlayHost::renderFrame(Ogre::Root* root)
