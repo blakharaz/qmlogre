@@ -192,19 +192,18 @@ cmake --install build --prefix /your/prefix        # library, headers, OgreQmlCo
 archive (SONAME + SOVERSION set, no visibility macros, so both forms export the same symbols);
 the package config and the consumer code are unchanged.
 
-SOVERSION is 2: the installed ABI changed after 1 (HiDPI: public header data layouts
-changed and `QmlOverlayHost::initialize()`/`QmlRenderTarget::initialize()` gained logical
-size parameters; 1 changed public virtual signatures and header data layouts after 0).
-The versioned file name is what a consumer resolves at load
-time, so an application linked against the old library is never silently substituted
-with the new one - but the bump detects nothing else: an object compiled against an old
-header can still link through unchanged symbols and corrupt memory with the changed
-layouts, so every consumer must be recompiled against the new headers, not just
-relinked. Nor does it isolate majors inside one process: when different modules
-request different ones, both libraries load side by side, so mixed-major staging is an
-integration concern the loader cannot police. Some breaks are visible at link time
-anyway - an entry point that gains a defaulted argument (e.g. `flipV` on
-`QmlOverlayPanel::show()`/`resize()`) is a different mangled symbol.
+The package version is 0.9.1 (pre-1.0); SOVERSION is 0, so the shared library is
+`libogreqml.so.0.9.1` with SONAME `libogreqml.so.0`. Pre-1.0 versioning policy: every
+breaking change increases the patch number (0.9.1 -> 0.9.2 -> ...), so the SONAME stays
+`libogreqml.so.0` and the loader does not isolate an application linked against an older
+0.9.x - rebuild every consumer when the headers change. A version check is not ABI
+protection: an object compiled against an old header can still link through unchanged
+symbols and corrupt memory with changed layouts, so every consumer must be compiled
+against the exact headers it runs with. Nor does the SONAME isolate majors inside one
+process: when different modules request different ones, both libraries load side by side,
+so mixed-major staging is an integration concern the loader cannot police. Some breaks
+are visible at link time anyway - an entry point that gains a defaulted argument (e.g.
+`flipV` on `QmlOverlayPanel::show()`/`resize()`) is a different mangled symbol.
 
 ```cmake
 find_package(OgreQml REQUIRED)
