@@ -116,5 +116,5 @@ inline std::vector<std::string> takePendingTextures(std::vector<std::string>& pe
 inline std::string nextOverlayTextureName()
 {
     static std::atomic<unsigned long> serial{0};
-    return std::format("QmlOverlay_{}", serial.fetch_add(1, std::memory_order_relaxed) + 1);
+    return std::format("QmlOverlay_{}", serial.fetch_add(1) + 1);
 }
