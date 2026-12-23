@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <format>
 #include <optional>
 #include <string>
 #include <utility>
@@ -106,4 +108,13 @@ inline std::vector<std::string> takePendingTextures(std::vector<std::string>& pe
     std::vector<std::string> all;
     all.swap(pending);
     return all;
+}
+
+/// Process-wide sequence for overlay texture names. A teardown whose drain fails
+/// leaves textures registered in Ogre's TextureManager; a later target instance
+/// in the same process must not request one of those occupied names again.
+inline std::string nextOverlayTextureName()
+{
+    static std::atomic<unsigned long> serial{0};
+    return std::format("QmlOverlay_{}", serial.fetch_add(1, std::memory_order_relaxed) + 1);
 }

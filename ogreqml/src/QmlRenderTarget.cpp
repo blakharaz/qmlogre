@@ -23,7 +23,6 @@
 #include <QScreen>
 #include <QUrl>
 #include <algorithm>
-#include <format>
 
 QmlRenderTarget::QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback, OverlayRenderPath path)
     : mWindow(win), mPressedEvents(std::make_unique<HeldPressEvents>())
@@ -191,7 +190,7 @@ bool QmlRenderTarget::createOgreTexture(int w, int h)
     // Transactional: build the replacement under a fresh name and only publish it
     // (and drop the previous reference) once creation succeeded, so a failed
     // allocation never leaves mTexture empty with stale dimensions.
-    const auto name = Ogre::String(std::format("QmlOverlay_{}", ++mTexCounter));
+    const auto name = Ogre::String(nextOverlayTextureName());
 
     // Direct mode shares this texture's storage with the scene graph, so the image has
     // to be drawable: TU_RENDERTARGET is what gives a Vulkan image COLOR_ATTACHMENT

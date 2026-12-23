@@ -336,7 +336,6 @@ private:
     /// Failed automatic attempts to apply mPendingResize, bounded by
     /// deferredResizeReplayAttempts (RenderTargetRules.h).
     int mPendingResizeFailures = 0;
-    int mTexCounter = 0;
     /// Allocated texture dimensions; >= mWidth/mHeight and only ever grow.
     int mTexW = 0;
     int mTexH = 0;

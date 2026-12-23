@@ -150,6 +150,17 @@ private slots:
         QVERIFY(!overlayFrameProduced(false, false));
     }
 
+    void overlayTextureNamesAreUniqueAcrossTargets() const
+    {
+        // Textures left registered after a failed teardown drain keep their names;
+        // a later target in the same process must not ask for the same name.
+        const std::string first = nextOverlayTextureName();
+        const std::string second = nextOverlayTextureName();
+        QVERIFY(first.starts_with("QmlOverlay_"));
+        QVERIFY(second.starts_with("QmlOverlay_"));
+        QVERIFY(first != second);
+    }
+
     void teardownDrainsWhateverIsStillPending() const
     {
         std::vector<std::string> pending;
