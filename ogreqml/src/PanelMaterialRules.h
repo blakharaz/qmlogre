@@ -26,6 +26,19 @@ struct PanelTechniqueInfo
     bool shaderGenerated = false;
 };
 
+/// True when the first technique/pass/texture-unit chain the panel rebind walks
+/// exists. Ogre's Technique::getPass(0) and Pass::getTextureUnitState(0) are
+/// at() lookups that throw std::out_of_range on an empty list, so every
+/// consumer checks the counts of the level above before indexing. An
+/// application material may carry a technique without a pass (createTechnique()
+/// without createPass(), or an empty script technique) - that is the case this
+/// guard turns into a clean "keep the current sampler" instead of an exception
+/// out of the frame loop.
+inline bool panelMaterialHasSampler(std::size_t techniqueCount, std::size_t passCount, std::size_t textureUnitCount)
+{
+    return techniqueCount > 0 && passCount > 0 && textureUnitCount > 0;
+}
+
 /// Indices to remove from the technique list, highest first so removing one does
 /// not move the ones still to visit. Empty when no authored technique survives: a
 /// material whose recipe is entirely generated would otherwise leave an empty

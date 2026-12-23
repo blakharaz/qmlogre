@@ -16,6 +16,8 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
+#include <vector>
 
 #include <Ogre.h>
 #include <OgreInput.h>
@@ -227,6 +229,12 @@ public:
     bool keyPressed(const OgreBites::KeyboardEvent& evt) const;
     bool keyReleased(const OgreBites::KeyboardEvent& evt) const;
 
+signals:
+    /// Emitted after a live geometry request was applied (including a direct
+    /// resize replayed once a pending texture retirement cleared), so the host
+    /// can keep its cached ratio and panel mapping in step.
+    void geometryApplied();
+
 private:
     /// The two Ogre-texture allocation halves of initialize(): direct mode wants
     /// exactly the window's physical extent before the scene graph is pointed at
@@ -275,12 +283,26 @@ private:
     /// Readback path only: direct mode has no UV sub-region, its texture is the window.
     bool ensureOgreTexture(int w, int h);
     /// Direct mode's resize: new texture, new render target, and the old texture only
-    /// freed once the scene graph is done with it.
-    void resizeDirect(int w, int h);
+    /// freed once the scene graph is done with it. `dpr` is the already-normalized
+    /// ratio to install, committed only once the resize succeeds. A replay keeps
+    /// the pending request until that commit so a recoverable failure can retry.
+    void resizeDirect(int w, int h, qreal dpr, bool deferredReplay = false);
+    /// Replays the latest pending direct resize once its geometry can be applied
+    /// (no retirement pending and the retry budget is not exhausted).
+    void replayPendingResize();
     void destroyOgreTexture();
+    /// Frees direct-mode textures whose image the scene graph may still reference
+    /// until a frame through the replacement was handed over (RenderTargetRules.h).
+    void releasePendingTextures();
+    /// Frees retired textures once a handed-over frame and a successful queue drain
+    /// make them releasable (RenderTargetRules.h); otherwise keeps them pending.
+    void releaseRetiredTextures(bool handedOver, bool queueDrained);
     /// Shared implementation of resize()/setDevicePixelRatio(): applies a logical
     /// size and ratio together and only allocates once at the final geometry.
-    void applyGeometry(int w, int h, qreal dpr);
+    void applyGeometry(int w, int h, qreal dpr, bool deferredReplay = false);
+    /// Drops a pending direct resize and its retry budget after it was applied,
+    /// superseded, or committed.
+    void clearPendingResize();
 
     /// Validates mUiScaleMode, warning and falling back to "none" if unknown.
     QString normalizedScaleMode() const;
@@ -293,7 +315,27 @@ private:
 
     Ogre::TexturePtr mTexture;
     Ogre::String mTexName;
-    int mTexCounter = 0;
+    /// Direct-mode textures superseded by a resize but not yet safe to free: the
+    /// scene graph may still reference their image until a frame rendered through
+    /// the replacement was handed over and the queue drained.
+    std::vector<Ogre::String> mRetiredTextures;
+    /// True after a direct resize was refused because a retirement was still
+    /// pending, so the refusal is logged once per blocked resize spell.
+    bool mDirectResizeBlocked = false;
+    /// Geometry of the latest direct resize waiting to be applied: refused while
+    /// a retirement was pending, or left over from a recoverable failure. Kept
+    /// until resizeDirect() commits it, so a replay failure can retry
+    /// (RenderTargetRules.h).
+    struct PendingResize
+    {
+        int width = 0;
+        int height = 0;
+        qreal dpr = 1.0;
+    };
+    std::optional<PendingResize> mPendingResize;
+    /// Failed automatic attempts to apply mPendingResize, bounded by
+    /// deferredResizeReplayAttempts (RenderTargetRules.h).
+    int mPendingResizeFailures = 0;
     /// Allocated texture dimensions; >= mWidth/mHeight and only ever grow.
     int mTexW = 0;
     int mTexH = 0;

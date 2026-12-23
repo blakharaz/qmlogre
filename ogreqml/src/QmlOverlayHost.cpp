@@ -1,4 +1,5 @@
 #include "QmlOverlayHost.h"
+#include "HiDpiScaling.h"
 #include "HostPumpRules.h"
 
 #include <OgreOverlaySystem.h>
@@ -6,6 +7,27 @@
 
 #include <QDebug>
 #include <QQuickWindow>
+
+#include <algorithm>
+#include <utility>
+
+namespace
+{
+    /// True when Ogre's Root still owns `smgr`. A standalone host user (or
+    /// Root::shutdown()) can destroy a scene manager before the host's shutdown();
+    /// a pointer Ogre no longer owns is dangling and must not be dereferenced.
+    bool isLiveSceneManager(const Ogre::SceneManager* smgr)
+    {
+        const Ogre::Root* root = Ogre::Root::getSingletonPtr();
+        // isInitialised() is the lifetime signal that does not touch the registry:
+        // Root::shutdown() (Ogre 14.5.2) resets mSceneManagerEnum before clearing
+        // mIsInitialised, and getSceneManagers() dereferences that reset pointer.
+        if (!root || !root->isInitialised())
+            return false;
+        const Ogre::SceneManagerInstanceMap& managers = root->getSceneManagers();
+        return std::ranges::any_of(managers, [smgr](const auto& entry) { return entry.second == smgr; });
+    }
+} // namespace
 
 /// Feeds the window's mouse and key events to the QML scene graph.
 ///
@@ -79,17 +101,20 @@ void QmlOverlayHost::setUiKeysEnabled(bool on)
 
 void QmlOverlayHost::setDevicePixelRatio(qreal dpr)
 {
-    mDpr = dpr;
     if (!mTarget)
+    {
+        mDpr = hostDprAfterRatioRequest(false, dpr, dpr);
         return;
+    }
     mTarget->setDevicePixelRatio(dpr);
-    // The target resizes to the new physical extent, so the panel's UV
-    // sub-region has to follow it exactly as resize() maps it - a host that
-    // only drives this live setter (without the application adapter's resize()
-    // call) must not keep sampling the old size.
-    if (mTarget->isInitialized())
-        mPanel.resize(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(),
-                      mTarget->textureIsBottomUp());
+    const bool live = mTarget->isInitialized();
+    // The target owns the applied ratio once it is live: a failed resize or a
+    // normalized request means the host must mirror what the target kept. A
+    // partial readback resize can also leave a new Ogre texture installed without
+    // a geometry commit, so map the target's current texture even when the
+    // geometryApplied() signal did not fire.
+    mDpr = hostDprAfterRatioRequest(live, dpr, mTarget->devicePixelRatio());
+    syncGeometryFromTarget();
 }
 
 void QmlOverlayHost::setPointerPositionProvider(std::function<QPointF()> position)
@@ -143,6 +168,12 @@ bool QmlOverlayHost::initialize(Ogre::RenderWindow* win, const AddInputListener&
     // the frame the render target produced.
     mPanel.show(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(), mTarget->textureIsBottomUp());
 
+    // Any applied geometry change (including a deferred direct resize replayed
+    // once a texture retirement clears) has to reach the panel's sampler/UVs
+    // and the cached ratio, even when the pump initiated it.
+    QObject::connect(mTarget.get(), &QmlRenderTarget::geometryApplied, mTarget.get(),
+                     [this] { syncGeometryFromTarget(); });
+
     qInfo().noquote() << "Overlay path:"
                       << (mTarget->isDirect() ? "direct (Qt Quick draws into the Ogre texture)"
                                               : "readback (frame copied through memory)");
@@ -171,6 +202,19 @@ void QmlOverlayHost::attachSceneManager(Ogre::SceneManager* smgr, Ogre::OverlayS
     mSceneManagers.push_back({smgr, overlaySystem});
 }
 
+void QmlOverlayHost::detachSceneManager(Ogre::SceneManager* smgr)
+{
+    if (!smgr)
+        return;
+    const auto it =
+        std::ranges::find_if(mSceneManagers, [smgr](const SceneManagerLink& link) { return link.smgr == smgr; });
+    if (it == mSceneManagers.end())
+        return;
+    if (isLiveSceneManager(smgr))
+        smgr->removeRenderQueueListener(it->system);
+    mSceneManagers.erase(it);
+}
+
 void QmlOverlayHost::resize(int w, int h)
 {
     resize(w, h, mDpr);
@@ -178,18 +222,27 @@ void QmlOverlayHost::resize(int w, int h)
 
 void QmlOverlayHost::resize(int w, int h, qreal dpr)
 {
-    mDpr = dpr;
-    if (!mTarget || !mTarget->isInitialized() || w <= 0 || h <= 0)
+    if (const bool live = mTarget && mTarget->isInitialized(); !live)
+    {
+        // No live target yet: only the requested ratio can be cached, and an
+        // invalid size does not commit it. initialize() applies the cached one.
+        mDpr = hostDprAfterResize(false, w, h, dpr, mDpr, mDpr);
         return;
+    }
 
     // One geometry update for both: a simultaneous size + ratio change must not
     // first allocate the old logical size at the new ratio and then resize.
-    mTarget->resize(w, h, dpr);
-    // Map the dimensions the target actually kept, not the requested ones: a
-    // failed resize leaves the old FBO/texture in place and pixelWidth()/
-    // pixelHeight() report that state (physical pixels, see above).
-    mPanel.resize(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(),
-                  mTarget->textureIsBottomUp());
+    if (w > 0 && h > 0)
+        mTarget->resize(w, h, dpr);
+    // Mirror the dimensions/ratio the target actually kept: a failed or deferred
+    // resize leaves the old FBO/texture in place and pixelWidth()/pixelHeight()
+    // report that state. A partial readback resize can have installed a new Ogre
+    // texture without a geometry commit, so map the current texture even when
+    // geometryApplied() did not fire.
+    mDpr = hostDprAfterResize(true, w, h, dpr, mTarget->devicePixelRatio(), mDpr);
+    if (w <= 0 || h <= 0)
+        return;
+    syncGeometryFromTarget();
 }
 
 void QmlOverlayHost::renderFrame(Ogre::Root* root)
@@ -309,6 +362,15 @@ void QmlOverlayHost::applyPumpTimer()
     mPumpTimer.start(mOverlayPumpInterval);
 }
 
+void QmlOverlayHost::syncGeometryFromTarget()
+{
+    if (!mTarget || !mTarget->isInitialized())
+        return;
+    mDpr = normalizeDpr(mTarget->devicePixelRatio());
+    mPanel.resize(mTarget->getOgreTexture(), mTarget->pixelWidth(), mTarget->pixelHeight(),
+                  mTarget->textureIsBottomUp());
+}
+
 bool QmlOverlayHost::wantsMouse(float x, float y) const
 {
     return mUiMouseEnabled && mTarget && mTarget->wantsMouse(x, y);
@@ -319,7 +381,8 @@ void QmlOverlayHost::shutdown()
     stopRenderLoop();
 
     for (const SceneManagerLink& link : mSceneManagers)
-        link.smgr->removeRenderQueueListener(link.system);
+        if (isLiveSceneManager(link.smgr))
+            link.smgr->removeRenderQueueListener(link.system);
     mSceneManagers.clear();
 
     // The panel's material holds the texture, and OverlayManager names are global:

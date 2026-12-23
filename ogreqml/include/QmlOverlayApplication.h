@@ -28,6 +28,10 @@ void installSdlCloseWatch();
 void installXcbSyncAck(const QWindow* window);
 void installSwapchainLogFilter();
 Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested, QStringList& matches);
+/// @internal Reports a --renderer= request findRenderSystem() could not resolve:
+/// the partial matches it collected, or - when nothing matched at all - every
+/// available system, so the log answers "what could I have typed?".
+void reportUnknownRenderer(const QString& renderer, QStringList& matches, Ogre::Root* root);
 /// Re-describes the render window to the render system at the framebuffer's
 /// physical size (Qt host; see `windowResized` and PLAN.md §19).
 void resizeOgreWindowToPixels(Ogre::RenderWindow* win, const QWindow* qtWindow, qreal dpr);
@@ -40,6 +44,14 @@ void resizeOgreWindowToPixels(Ogre::RenderWindow* win, const QWindow* qtWindow, 
 QObject* installQtPrimaryWindowWatch(QWindow* primary, std::function<void()> onGeometryChanged,
                                      std::function<void(const QPointF&)> onPointerPosition);
 void uninstallQtPrimaryWindowWatch(QObject* watch);
+
+/// Fills an omitted per-window VSync parameter from the application's default;
+/// an explicit "vsync" miscParam from the caller keeps priority.
+inline void applyDefaultVSyncParameter(Ogre::NameValuePairList& miscParams, bool vsyncOn)
+{
+    if (!miscParams.contains("vsync"))
+        miscParams["vsync"] = vsyncOn ? "true" : "false";
+}
 
 /// Bites application context with a QML overlay on top - the "new Bite" of
 /// PLAN.md §13.
@@ -193,11 +205,14 @@ public:
     }
 
     /// The window's device pixel ratio as the component last saw it (the Qt
-    /// host reads it from the QWindow, the SDL host is always 1). Applications
-    /// whose own listeners convert event coordinates need it (issue #64).
+    /// host reads it from the QWindow, the SDL host is always 1). Independent
+    /// of the overlay's applied ratio: a rejected overlay resize leaves it at
+    /// the window's ratio, which is the space scene input coordinates live in.
+    /// Applications whose own listeners convert event coordinates need it
+    /// (issue #64).
     qreal devicePixelRatio() const
     {
-        return mHost.devicePixelRatio();
+        return mWindowDpr;
     }
 
     /// The primary window's last mouse position as Qt delivered it, in
@@ -222,6 +237,14 @@ public:
     void attachSceneManager(Ogre::SceneManager* smgr)
     {
         mHost.attachSceneManager(smgr, this->getOverlaySystem());
+    }
+
+    /// Stops drawing in `smgr` and drops the host's link to it (see
+    /// QmlOverlayHost::detachSceneManager); call before destroying a scene manager
+    /// the host outlives.
+    void detachSceneManager(Ogre::SceneManager* smgr)
+    {
+        mHost.detachSceneManager(smgr);
     }
 
     /// Renders QML (when dirty) + Ogre every `intervalMs`, pumping the host's
@@ -302,7 +325,7 @@ public:
             w = uint32_t(mHost.designWidth());
             h = uint32_t(mHost.designHeight());
         }
-        applyVSyncDefault(miscParams);
+        applyDefaultVSyncParameter(miscParams, mVSyncOn);
         return Base::createWindow(name, w, h, std::move(miscParams));
     }
 
@@ -316,7 +339,7 @@ public:
     OgreBites::NativeWindowPair createWindow(QWindow* window, // NOSONAR
                                              Ogre::NameValuePairList miscParams = Ogre::NameValuePairList())
     {
-        applyVSyncDefault(miscParams);
+        applyDefaultVSyncParameter(miscParams, mVSyncOn);
         return Base::createWindow(window, std::move(miscParams));
     }
 
@@ -340,6 +363,11 @@ public:
             // not move the overlay or change its ratio.
             if (win != this->getRenderWindow())
                 return;
+
+            // Scene input converts from the window's coordinate space, so this
+            // ratio tracks the QWindow even when the overlay resize below fails
+            // and the target keeps its old applied ratio.
+            mWindowDpr = dpr;
 
             // HiDPI (issue #64): the Qt host's framebuffer is physical while
             // Bites describes the window and its events in the QWindow's logical
@@ -387,7 +415,7 @@ protected:
             Ogre::RenderSystem* rs = findRenderSystem(this->getRoot(), mRenderer, mMatches);
             if (!rs)
             {
-                reportUnknownRenderer();
+                ::reportUnknownRenderer(mRenderer, mMatches, this->getRoot());
                 mConfigFailed = true;
                 return false;
             }
@@ -439,6 +467,7 @@ protected:
                         if (!window || !win)
                             return;
                         const qreal dpr = window->devicePixelRatio();
+                        mWindowDpr = dpr;
                         resizeOgreWindowToPixels(win, window, dpr);
                         mHost.resize(window->width(), window->height(), dpr);
                     },
@@ -450,7 +479,10 @@ protected:
             // itself is only re-described afterwards: the overlay reads its
             // logical size from the window during initialize().
             if (const QWindow* qt = nativeWindow())
-                mHost.setDevicePixelRatio(qt->devicePixelRatio());
+            {
+                mWindowDpr = qt->devicePixelRatio();
+                mHost.setDevicePixelRatio(mWindowDpr);
+            }
         }
 
         createScene();
@@ -477,7 +509,7 @@ protected:
         {
             if (const QWindow* win = nativeWindow())
             {
-                resizeOgreWindowToPixels(this->getRenderWindow(), win, mHost.devicePixelRatio());
+                resizeOgreWindowToPixels(this->getRenderWindow(), win, mWindowDpr);
                 // Answer KWin's _NET_WM_SYNC_REQUEST ourselves: Qt only drives the
                 // window's XSync counter from the QWidget paint path, which a bare
                 // QWindow does not have, so the first drag-resize would stall for
@@ -511,28 +543,15 @@ private:
         return nullptr;
     }
 
-    /// The context's VSync setting is a default: an explicit per-window "vsync"
-    /// miscParam from the caller keeps priority.
-    void applyVSyncDefault(Ogre::NameValuePairList& miscParams) const
+    /// Bites destroys render windows through this hook (shutdown()'s loop and
+    /// destroyWindow()). Tear the overlay down while the primary window is still
+    /// alive: the backend activates Ogre's context through that window pointer,
+    /// and unregistering the input listener needs the native handle too.
+    void _destroyWindow(const OgreBites::NativeWindowPair& win) override
     {
-        if (!miscParams.contains("vsync"))
-            miscParams["vsync"] = mVSyncOn ? "true" : "false";
-    }
-
-    /// Reports a --renderer= request that findRenderSystem() could not resolve:
-    /// the partial matches it collected, or - when nothing matched at all - every
-    /// available system, so the log answers "what could I have typed?".
-    void reportUnknownRenderer()
-    {
-        if (mMatches.isEmpty())
-            for (const Ogre::RenderSystem* avail : this->getRoot()->getAvailableRenderers())
-                mMatches << QString::fromStdString(avail->getName());
-
-        qCritical().noquote() << "Unknown renderer" << mRenderer
-                              << (mMatches.isEmpty() ? QStringLiteral(".")
-                                                     : QStringLiteral(": no render system matched."));
-        for (const QString& candidate : mMatches)
-            qCritical().noquote() << "   " << candidate;
+        if (!this->mWindows.empty() && win.render == this->mWindows[0].render)
+            shutdownOverlay();
+        Base::_destroyWindow(win);
     }
 
     QmlOverlayHost mHost;
@@ -540,6 +559,9 @@ private:
     /// Qt host: the raw pointer position from the primary window's event watch,
     /// in fractional window-logical pixels (see pointerPosition()).
     QPointF mPointerPosition;
+    /// Qt host: the primary window's last observed device pixel ratio, kept
+    /// separate from the overlay's applied ratio (see devicePixelRatio()).
+    qreal mWindowDpr = 1.0;
     QObject* mQtWatch = nullptr;
 
     QString mRenderer;

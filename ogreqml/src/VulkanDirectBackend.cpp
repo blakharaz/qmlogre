@@ -399,8 +399,8 @@ bool VulkanDirectBackend::submitLayoutBarrier(VkImageLayout from, VkImageLayout 
     // starts unsignaled, the submit below signals it, and every path that drains the
     // queue (here, waitForPendingFrames) resets it again. vkQueueSubmit with a signaled
     // fence is undefined, which is what the reset here - and in waitForPendingFrames -
-    // guarantees. Clearing the flag right after the reset also keeps a later failure from
-    // leaving a fence behind that the next frame would wait on forever.
+    // guarantees. Clearing the flag only after the reset succeeds keeps the fence tracked
+    // for a retry instead of submitting on a fence that may still be signaled.
     if (mFenceInFlight)
     {
         if (mFns->vkWaitForFences(mDevice, 1, &mFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
@@ -408,7 +408,11 @@ bool VulkanDirectBackend::submitLayoutBarrier(VkImageLayout from, VkImageLayout 
             qWarning() << "VulkanDirectBackend: waiting for the layout barrier failed";
             return false;
         }
-        mFns->vkResetFences(mDevice, 1, &mFence);
+        if (mFns->vkResetFences(mDevice, 1, &mFence) != VK_SUCCESS)
+        {
+            qWarning() << "VulkanDirectBackend: resetting the layout barrier fence failed";
+            return false;
+        }
         mFenceInFlight = false;
     }
 
@@ -467,18 +471,40 @@ bool VulkanDirectBackend::submitLayoutBarrier(VkImageLayout from, VkImageLayout 
     return true;
 }
 
-void VulkanDirectBackend::waitForPendingFrames()
+bool VulkanDirectBackend::waitForPendingFrames()
 {
+    VkResult result = VK_SUCCESS;
     if (mFns && mQueue)
+        result = mFns->vkQueueWaitIdle(mQueue);
+
+    // Device loss means no in-flight work can touch the image any more, so the
+    // release is as safe as after a successful drain. Any other failure leaves
+    // the queue state unknown and the caller must keep retired textures pending.
+    if (result == VK_ERROR_DEVICE_LOST)
     {
-        mFns->vkQueueWaitIdle(mQueue);
-        // QueueWaitIdle drains the queue but leaves the fence signaled, and the submit in
-        // finalizeDirectFrame() requires an unsignaled one - resetting an already
-        // unsignaled fence is a no-op.
-        if (mFence)
-            mFns->vkResetFences(mDevice, 1, &mFence);
+        mFenceInFlight = false;
+        return true;
+    }
+    if (result != VK_SUCCESS)
+    {
+        qWarning() << "VulkanDirectBackend: vkQueueWaitIdle failed:" << vkResultName(result);
+        return false;
+    }
+
+    // QueueWaitIdle drains the queue but leaves the fence signaled, and the submit
+    // in finalizeDirectFrame() requires an unsignaled one. If the reset fails, the
+    // fence stays signaled: keep mFenceInFlight true so the next submit waits and
+    // retries the reset rather than submitting on a signaled fence.
+    if (mFns && mFence)
+    {
+        if (const VkResult reset = mFns->vkResetFences(mDevice, 1, &mFence); reset != VK_SUCCESS)
+        {
+            qWarning() << "VulkanDirectBackend: vkResetFences failed:" << vkResultName(reset);
+            return true; // the queue itself is drained, so texture release is safe
+        }
     }
     mFenceInFlight = false;
+    return true;
 }
 
 QImage VulkanDirectBackend::readback()

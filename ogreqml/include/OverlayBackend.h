@@ -189,10 +189,14 @@ public:
 
     /// Blocks until nothing is in flight on the shared device. Needed before
     /// destroying a texture the scene graph was still drawing into.
-    virtual void waitForPendingFrames()
+    /// True when the queue is drained (including device loss, after which no
+    /// in-flight work can touch the image); false leaves caller-retired textures
+    /// pending for a later attempt.
+    virtual bool waitForPendingFrames()
     {
         // Readback path: the scene graph never touches an Ogre resource, so
         // nothing can be in flight that the texture destructor would race with.
+        return true;
     }
 };
 

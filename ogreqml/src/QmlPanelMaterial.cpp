@@ -80,16 +80,20 @@ namespace
                 continue; // someone else's material owns this name - never take it over
 
             Ogre::MaterialPtr clone = current->clone(name);
-            if (clone)
-                dropShaderGeneratedTechniques(*clone);
+            if (!clone)
+                continue;
+            dropShaderGeneratedTechniques(*clone);
             // Chained rather than through Pass*/Technique* locals: Sonar's S5350 wants
             // any named pointer local const, but rebinding the texture unit needs the
-            // non-const chain all the way down.
-            if (!clone || clone->getNumTechniques() == 0 || clone->getTechnique(0)->getNumPasses() == 0 ||
-                clone->getTechnique(0)->getPass(0)->getNumTextureUnitStates() == 0)
+            // non-const chain all the way down. Counts are checked through the pure
+            // rule first so an empty technique/pass never reaches getPass(0)'s at().
+            const std::size_t techniques = clone->getNumTechniques();
+            const std::size_t passes = techniques > 0 ? clone->getTechnique(0)->getNumPasses() : 0;
+            if (const std::size_t units =
+                    passes > 0 ? clone->getTechnique(0)->getPass(0)->getNumTextureUnitStates() : 0;
+                !panelMaterialHasSampler(techniques, passes, units))
             {
-                if (clone)
-                    mm.remove(name);
+                mm.remove(name);
                 continue;
             }
 
@@ -104,15 +108,14 @@ namespace
     /// True when the material's first technique/pass/unit samples exactly `tex`.
     bool materialSamplesTexture(const Ogre::MaterialPtr& mat, const Ogre::TexturePtr& tex)
     {
-        if (!mat || mat->getNumTechniques() == 0)
+        if (!mat)
             return false;
-        const Ogre::Technique* tech = mat->getTechnique(0);
-        if (!tech || tech->getNumPasses() == 0)
+        const std::size_t techniques = mat->getNumTechniques();
+        const std::size_t passes = techniques > 0 ? mat->getTechnique(0)->getNumPasses() : 0;
+        if (const std::size_t units = passes > 0 ? mat->getTechnique(0)->getPass(0)->getNumTextureUnitStates() : 0;
+            !panelMaterialHasSampler(techniques, passes, units))
             return false;
-        const Ogre::Pass* pass = tech->getPass(0);
-        if (!pass || pass->getNumTextureUnitStates() == 0)
-            return false;
-        const Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
+        const Ogre::TextureUnitState* tu = mat->getTechnique(0)->getPass(0)->getTextureUnitState(0);
         return tu && tu->_getTexturePtr().get() == tex.get();
     }
 
@@ -133,13 +136,13 @@ namespace
     Ogre::String swapPanelMaterial(const Ogre::MaterialPtr& mat, Ogre::PanelOverlayElement* panel,
                                    const Ogre::TexturePtr& tex, const Ogre::String& ownedName)
     {
-        if (mat->getNumTechniques() == 0)
+        const std::size_t techniques = mat->getNumTechniques();
+        const std::size_t passes = techniques > 0 ? mat->getTechnique(0)->getNumPasses() : 0;
+        if (const std::size_t units = passes > 0 ? mat->getTechnique(0)->getPass(0)->getNumTextureUnitStates() : 0;
+            !panelMaterialHasSampler(techniques, passes, units))
             return ownedName;
 
         const Ogre::Pass* pass = mat->getTechnique(0)->getPass(0);
-        if (!pass || pass->getNumTextureUnitStates() == 0)
-            return ownedName;
-
         const bool owned = (mat->getName() == ownedName);
         if (const Ogre::TextureUnitState* tu = pass->getTextureUnitState(0);
             owned && tu && tu->_getTexturePtr().get() == tex.get())

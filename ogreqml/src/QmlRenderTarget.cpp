@@ -8,6 +8,7 @@
 #include "ItemTreeLookup.h"
 #include "OverlayScaling.h"
 #include "QmlSourceResolution.h"
+#include "RenderTargetRules.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -22,7 +23,6 @@
 #include <QScreen>
 #include <QUrl>
 #include <algorithm>
-#include <format>
 
 QmlRenderTarget::QmlRenderTarget(Ogre::RenderWindow* win, BackendFallback fallback, OverlayRenderPath path)
     : mWindow(win), mPressedEvents(std::make_unique<HeldPressEvents>())
@@ -53,13 +53,33 @@ QmlRenderTarget::~QmlRenderTarget()
     mQuickWindow.reset(); // releases its references to the render target
     mRenderControl.reset();
 
+    bool drained = true;
     if (mBackend)
     {
         mBackend->doneCurrent();
-        mBackend.reset(); // releases context, surface and render target
+        // Destroy the Ogre textures with Ogre's context current: GL texture
+        // release calls glDeleteTextures on whichever context is the caller's,
+        // and the QML context is not shared with Ogre's. The backend can still
+        // provide Ogre's context here, so drain in-flight direct frames and
+        // activate it before releasing the textures; the backend is freed after.
+        drained = mBackend->waitForPendingFrames();
+        activateOgreContext();
     }
 
-    destroyOgreTexture();
+    if (drained)
+    {
+        destroyOgreTexture();
+        releasePendingTextures();
+    }
+    else
+        // The queue state is unknown: freeing the images now could race in-flight
+        // work. Keep them registered in Ogre's TextureManager instead of releasing
+        // them here; Ogre owns their eventual release.
+        qWarning() << "QmlRenderTarget: teardown could not drain in-flight direct frames;"
+                      " leaving the overlay textures registered";
+
+    if (mBackend)
+        mBackend.reset(); // releases context, surface and render target
 }
 
 void QmlRenderTarget::destroyOgreTexture()
@@ -68,6 +88,22 @@ void QmlRenderTarget::destroyOgreTexture()
         Ogre::TextureManager::getSingleton().remove(mTexName);
     mTexName.clear();
     mTexture.reset();
+}
+
+void QmlRenderTarget::releasePendingTextures()
+{
+    if (Ogre::TextureManager* textures = Ogre::TextureManager::getSingletonPtr())
+        for (const Ogre::String& name : takePendingTextures(mRetiredTextures))
+            textures->remove(name);
+}
+
+void QmlRenderTarget::releaseRetiredTextures(bool handedOver, bool queueDrained)
+{
+    const std::vector<Ogre::String> releasable =
+        releasableTexturesAfterFrame(mRetiredTextures, handedOver, queueDrained);
+    if (Ogre::TextureManager* textures = Ogre::TextureManager::getSingletonPtr())
+        for (const Ogre::String& name : releasable)
+            textures->remove(name);
 }
 
 bool QmlRenderTarget::createQuickResources()
@@ -154,7 +190,7 @@ bool QmlRenderTarget::createOgreTexture(int w, int h)
     // Transactional: build the replacement under a fresh name and only publish it
     // (and drop the previous reference) once creation succeeded, so a failed
     // allocation never leaves mTexture empty with stale dimensions.
-    const auto name = Ogre::String(std::format("QmlOverlay_{}", ++mTexCounter));
+    const auto name = Ogre::String(nextOverlayTextureName());
 
     // Direct mode shares this texture's storage with the scene graph, so the image has
     // to be drawable: TU_RENDERTARGET is what gives a Vulkan image COLOR_ATTACHMENT
@@ -228,10 +264,13 @@ QString QmlRenderTarget::normalizedScaleMode() const
 
 void QmlRenderTarget::setDevicePixelRatio(qreal dpr)
 {
-    // Ratio change at the current logical size: applyGeometry() decides whether
-    // the extent moves, only the installed target ratio changes, or nothing is
-    // needed - and retries a failed resize or a missing texture at the same call.
-    applyGeometry(mWidth, mHeight, dpr);
+    // Ratio change at the current logical size; a blocked direct resize may be
+    // waiting for a different size, so keep that latest requested size and only
+    // replace its ratio.
+    if (mPendingResize)
+        applyGeometry(mPendingResize->width, mPendingResize->height, dpr);
+    else
+        applyGeometry(mWidth, mHeight, dpr);
 }
 
 bool QmlRenderTarget::allocateDirectTexture()
@@ -365,7 +404,20 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
 
 void QmlRenderTarget::renderIfDirty()
 {
-    if (!mInitialized || !mDirty)
+    if (!mInitialized)
+        return;
+
+    // A blocked direct resize is replayed as soon as the retirement cleared;
+    // resizeDirect() renders the first frame on the replacement itself and
+    // leaves mDirty set for the next tick (see its comment).
+    if (pendingResizeMayReplay(mPendingResize.has_value(), isDirect(), !mRetiredTextures.empty(),
+                               mPendingResizeFailures))
+    {
+        replayPendingResize();
+        return;
+    }
+
+    if (!mDirty)
         return;
 
     // Clear before drawing: an event or animation that marks the scene dirty
@@ -383,8 +435,31 @@ void QmlRenderTarget::renderIfDirty()
     // Direct mode: the scene graph drew into the Ogre texture and render() already
     // handed the image over to the layout Ogre samples it in - no readback, no upload.
     const bool handedOver = isDirect() ? drew : updateOgreTexture();
-    if (drew && handedOver)
+    if (overlayFrameProduced(drew, handedOver))
+    {
         ++mOverlayFrames;
+        // A pump retry that handed over the frame also finishes the retirement a
+        // failed direct resize started; drain the queue before freeing the old
+        // image (same ordering as resizeDirect()). A failed drain keeps them
+        // pending for a later successful frame.
+        if (pumpRetryReleasesRetiredTextures(isDirect(), true, !mRetiredTextures.empty()))
+        {
+            releaseRetiredTextures(true, mBackend->waitForPendingFrames());
+            // A failed drain leaves the retirement pending, and a successful one
+            // may unblock a deferred direct resize: keep the target dirty so the
+            // next pump tick retries/replays instead of waiting for an idle UI.
+            if (retryRetiredTextureDrain(true, !mRetiredTextures.empty()) ||
+                pendingResizeMayReplay(mPendingResize.has_value(), isDirect(), !mRetiredTextures.empty(),
+                                       mPendingResizeFailures))
+                mDirty = true;
+        }
+    }
+    else
+        // A failed frame leaves the previous frame on screen and the backend keeps
+        // its handover state so the next frame retries. With mDirty already cleared
+        // an idle UI would never call renderIfDirty() again, so re-flag it and let
+        // the next pump tick retry.
+        mDirty = true;
 }
 
 bool QmlRenderTarget::render()
@@ -467,7 +542,7 @@ void QmlRenderTarget::resize(int w, int h, qreal dpr)
     applyGeometry(w, h, dpr);
 }
 
-void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
+void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr, bool deferredReplay)
 {
     const qreal normalized = normalizeDpr(dpr);
     if (w <= 0 || h <= 0)
@@ -505,6 +580,9 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
     if (action == OverlayResizeAction::None)
     {
         mDpr = normalized;
+        // The latest request matches the applied state and supersedes any older
+        // blocked geometry still waiting to replay.
+        clearPendingResize();
         return;
     }
 
@@ -515,22 +593,27 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
         // ratio and a redraw.
         mDpr = normalized;
         mDirty = true;
+        clearPendingResize();
         QQuickRenderTarget target = installed;
         target.setDevicePixelRatio(normalized);
         mQuickWindow->setRenderTarget(target);
+        emit geometryApplied();
         return;
     }
 
     // The render target is about to be recreated (and the QML layout re-laid out),
     // so the next frame must be drawn no matter what the scene graph requested.
+    // The ratio is committed only by whichever successful path below installs the
+    // new target: every early return leaves devicePixelRatio() reporting the state
+    // that is still in effect.
     mDirty = true;
-    mDpr = normalized;
 
     if (isDirect())
     {
-        resizeDirect(w, h);
+        resizeDirect(w, h, normalized, deferredReplay);
         return;
     }
+    clearPendingResize();
 
     // Before changing the Qt target, make sure the Ogre side can grow the
     // texture too: otherwise the new dimensions would be committed while the
@@ -566,7 +649,7 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
     }
 
     // The window still points at the resources the backend just released.
-    target.setDevicePixelRatio(mDpr); // see createQuickResources(): the ratio rides on the target
+    target.setDevicePixelRatio(normalized); // see createQuickResources(): the ratio rides on the target
     mQuickWindow->setRenderTarget(target);
     mQuickWindow->setWidth(w);
     mQuickWindow->setHeight(h);
@@ -576,11 +659,13 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
 
     mBackend->doneCurrent();
 
-    // Only now, after both resources are in place, report the new size.
+    // Only now, after both resources are in place, report the new size and ratio.
     mWidth = w;
     mHeight = h;
     mPixelW = geom.pixelW;
     mPixelH = geom.pixelH;
+    mDpr = normalized;
+    emit geometryApplied();
 }
 
 /// The direct mode counterpart of resize().
@@ -590,16 +675,47 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr)
 /// on it. Hence: allocate the new one next to the old one, retarget, run one frame so
 /// the scene graph lets go of the old target, wait for the queue, and only then free
 /// it. The caller rebinds the panel's sampler through `mapQmlPanelTexture()`.
-void QmlRenderTarget::resizeDirect(int w, int h)
+void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr, bool deferredReplay)
 {
+    // A pending retirement means the previous replacement never handed over a
+    // frame (or its queue drain failed). Allocating another replacement now would
+    // keep accumulating images on Ogre's shared device while the failure lasts;
+    // the latest requested geometry is kept and replayed once the pump retry
+    // releases the pending set.
+    if (!directResizeMayAllocate(isDirect(), !mRetiredTextures.empty()))
+    {
+        rememberBlockedResize(mPendingResize, PendingResize{w, h, dpr});
+        if (!deferredReplay)
+            mPendingResizeFailures = 0;
+        if (!mDirectResizeBlocked)
+        {
+            qWarning() << "QmlRenderTarget: direct resize to" << w << "x" << h
+                       << "deferred while the previous overlay texture is still awaiting handover";
+            mDirectResizeBlocked = true;
+        }
+        return;
+    }
+    mDirectResizeBlocked = false;
+    // Keep the request until the new geometry is committed: a recoverable failure
+    // (queue drain, context activation, texture allocation) leaves it pending so
+    // the pump retries it. An explicit request supersedes an older pending one
+    // and starts a fresh retry budget; a replay keeps counting its attempts.
+    rememberBlockedResize(mPendingResize, PendingResize{w, h, dpr});
+    if (!deferredReplay)
+        mPendingResizeFailures = 0;
+
     const Ogre::String oldName = mTexName;
     const Ogre::TexturePtr oldTex = mTexture;
     const int oldTexW = mTexW;
     const int oldTexH = mTexH;
 
-    const OverlayGeometry geom = overlayGeometry(w, h, mDpr);
+    const OverlayGeometry geom = overlayGeometry(w, h, dpr);
 
-    mBackend->waitForPendingFrames();
+    if (!mBackend->waitForPendingFrames())
+    {
+        qWarning() << "QmlRenderTarget: direct resize skipped, pending frames could not be drained";
+        return;
+    }
 
     if (!activateOgreContext())
     {
@@ -632,7 +748,7 @@ void QmlRenderTarget::resizeDirect(int w, int h)
         return;
     }
 
-    target.setDevicePixelRatio(mDpr); // see createQuickResources(): the ratio rides on the target
+    target.setDevicePixelRatio(dpr); // see createQuickResources(): the ratio rides on the target
     mQuickWindow->setRenderTarget(target);
     mQuickWindow->setWidth(w);
     mQuickWindow->setHeight(h);
@@ -640,11 +756,14 @@ void QmlRenderTarget::resizeDirect(int w, int h)
     if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject.get()))
         item->setSize(QSizeF(w, h));
 
-    // Only now, after both sides hold the new texture, report the new size.
+    // Only now, after both sides hold the new texture, report the new size and ratio.
     mWidth = w;
     mHeight = h;
     mPixelW = geom.pixelW;
     mPixelH = geom.pixelH;
+    mDpr = dpr;
+    clearPendingResize();
+    emit geometryApplied();
 
     // One frame through the new target so the scene graph releases its reference to
     // the old one, then drain the queue: the old image may not be freed while the
@@ -659,12 +778,45 @@ void QmlRenderTarget::resizeDirect(int w, int h)
     // whatever Ogre has recorded, and a later initialization transition can only discard
     // this frame's contents - not corrupt the layout. The next frame (~one pump tick later,
     // after a scene frame) redraws them.
-    if (!render())
+    //
+    // A failed render means the scene graph never got the chance to let go, and a
+    // failed drain leaves the queue state unknown: the old texture stays registered
+    // as pending (retired below) and is only freed by a later successful frame and
+    // drain, or at destruction. While it is pending resizeDirect() refuses further
+    // allocations so repeated failed resizes cannot accumulate GPU memory.
+    const bool handedOver = render();
+    if (!handedOver)
         qWarning() << "QmlRenderTarget: the first frame on the resized overlay texture was not handed over";
-    mBackend->waitForPendingFrames();
+    const bool drained = mBackend->waitForPendingFrames();
 
-    if (Ogre::TextureManager::getSingletonPtr() && !oldName.empty())
-        Ogre::TextureManager::getSingleton().remove(oldName);
+    retireSupersededTexture(mRetiredTextures, oldName);
+    releaseRetiredTextures(handedOver, drained);
+}
+
+void QmlRenderTarget::replayPendingResize()
+{
+    if (!pendingResizeMayReplay(mPendingResize.has_value(), isDirect(), !mRetiredTextures.empty(),
+                                mPendingResizeFailures))
+        return;
+
+    const PendingResize replay = *mPendingResize;
+    applyGeometry(replay.width, replay.height, replay.dpr, /*deferredReplay=*/true);
+    // A recoverable failure leaves the request pending (resizeDirect() only clears
+    // it on commit); count the attempt so a persistent failure stops retrying.
+    if (mPendingResize)
+    {
+        ++mPendingResizeFailures;
+        if (!deferredResizeMayRetry(mPendingResizeFailures))
+            qWarning() << "QmlRenderTarget: pending direct resize to" << mPendingResize->width << "x"
+                       << mPendingResize->height << "could not be applied after" << mPendingResizeFailures
+                       << "attempts; waiting for the next geometry request";
+    }
+}
+
+void QmlRenderTarget::clearPendingResize()
+{
+    mPendingResize.reset();
+    mPendingResizeFailures = 0;
 }
 
 bool QmlRenderTarget::activateOgreContext()

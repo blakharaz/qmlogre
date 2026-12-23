@@ -45,6 +45,18 @@ Ogre::RenderSystem* findRenderSystem(Ogre::Root* root, const QString& requested,
     return nullptr;
 }
 
+void reportUnknownRenderer(const QString& renderer, QStringList& matches, Ogre::Root* root)
+{
+    if (matches.isEmpty() && root)
+        for (const Ogre::RenderSystem* avail : root->getAvailableRenderers())
+            matches << QString::fromStdString(avail->getName());
+
+    qCritical().noquote() << "Unknown renderer" << renderer
+                          << (matches.isEmpty() ? QStringLiteral(".") : QStringLiteral(": no render system matched."));
+    for (const QString& candidate : matches)
+        qCritical().noquote() << "   " << candidate;
+}
+
 // ---------------------------------------------------------------------------
 // Vulkan log noise
 // ---------------------------------------------------------------------------

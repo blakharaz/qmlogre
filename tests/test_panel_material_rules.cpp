@@ -47,6 +47,19 @@ private slots:
         QVERIFY(shaderGeneratedTechniqueRemovals({{false}, {false}}).empty());
     }
 
+    void firstTechniquePassAndUnitMustAllBePresent() const
+    {
+        // Ogre's getPass(0) and getTextureUnitState(0) are at() lookups: a
+        // technique without a pass (createTechnique() without createPass(), or
+        // an empty script technique) throws std::out_of_range instead of
+        // returning null. Every level has to be checked before indexing.
+        QVERIFY(!panelMaterialHasSampler(0, 0, 0));
+        QVERIFY(!panelMaterialHasSampler(1, 0, 0));
+        QVERIFY(!panelMaterialHasSampler(1, 1, 0));
+        QVERIFY(panelMaterialHasSampler(1, 1, 1));
+        QVERIFY(panelMaterialHasSampler(2, 3, 1));
+    }
+
     void cloneNameCandidatesStartAtTheBaseName() const
     {
         QCOMPARE(cloneMaterialCandidate("Mat_tex", 0), std::string("Mat_tex"));

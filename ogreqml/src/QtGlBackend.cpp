@@ -6,6 +6,7 @@
 #include <QOpenGLFunctions>
 
 #include <OgreHardwarePixelBuffer.h>
+#include <OgreRenderWindow.h>
 
 #include <utility>
 
@@ -49,6 +50,7 @@ QtGlBackend::~QtGlBackend()
 bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
 {
     mWin = win;
+    mWinName = win ? win->getName() : Ogre::String();
 
     QSurfaceFormat format;
     format.setDepthBufferSize(24);
@@ -196,29 +198,29 @@ bool QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
 {
     QOpenGLFunctions* gl = mCtx->functions();
     mFbo->bind(); // binds GL_FRAMEBUFFER (read too)
-    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     // The desktop/ES split decides the FORM first: GL_BGRA with
     // GL_UNSIGNED_INT_8_8_8_8_REV is a desktop-GL pair, so every desktop shape
-    // of the read (tight or pitched) uses it, and ES never sees it. (The
-    // init-statement stays in scope across the whole if/else chain.)
+    // of the read (tight or pitched) uses it, and ES never sees it.
     bool ok = true;
-    if (const bool desktopGl = mCtx->format().renderableType() == QSurfaceFormat::OpenGL;
-        desktopGl && dstRowBytes == size_t(w) * 4)
+    if (mCtx->format().renderableType() == QSurfaceFormat::OpenGL)
     {
-        // The common case (destination rows are exactly the frame): the whole
-        // rectangle in one call, bottom-up order kept.
-        gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst);
-    }
-    else if (desktopGl)
-    {
-        // Wider destination rows (the grow-only texture is screen-sized while
-        // the window is smaller). glReadPixels is governed by the PACK pixel
-        // store (an earlier experiment that set GL_UNPACK_ROW_LENGTH measured
-        // the wrong half of the state): desktop GL has GL_PACK_ROW_LENGTH since
-        // 1.1, and a local probe measured it honoured on this Mesa 4.6 - one
-        // pitched read equals per-row reads byte for byte.
-        gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        gl->glPixelStorei(GL_PACK_ROW_LENGTH, int(dstRowBytes / 4)); // in pixels
+        // glReadPixels writes PACK state, never UNPACK. Tight destination rows
+        // are already 4-byte aligned (w * 4) and read in one call at the default
+        // alignment/row length; wider destination rows (the grow-only texture is
+        // screen-sized while the window is smaller) use GL_PACK_ROW_LENGTH, which
+        // desktop GL has since 1.1 and ES forbids (the ES tier reads rows). A
+        // local probe measured it honoured on this Mesa 4.6 - one pitched read
+        // equals per-row reads byte for byte.
+        if (dstRowBytes == size_t(w) * 4)
+        {
+            gl->glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+            gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        }
+        else
+        {
+            gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            gl->glPixelStorei(GL_PACK_ROW_LENGTH, int(dstRowBytes / 4)); // in pixels
+        }
         gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst);
         // Back to GL defaults (no query in QOpenGLFunctions; nothing else in
         // this context sets PACK state - QRhi only uses it for debug captures).
@@ -226,12 +228,14 @@ bool QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
         gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
     }
     else
+    {
         ok = readFboRectEs(gl, dst, w, h, dstRowBytes);
+    }
 
     mFbo->release();
     // Restore the default: this is the same context QRhi renders with
     // (graphicsDevice()), so the pixel-store state must not leak into its transfers.
-    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
     return ok;
 }
 
@@ -298,7 +302,7 @@ bool QtGlBackend::readFormatUsable()
     QOpenGLFunctions* gl = mCtx->functions();
     const GLenum format = mCtx->hasExtension("GL_EXT_read_format_bgra") ? GL_BGRA : GL_RGBA;
     mFbo->bind();
-    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
     if (const int leftover = drainGlErrors(gl); leftover > 0)
         qWarning() << "QtGlBackend: ignored" << leftover
                    << "GL error(s) left on the context before probing the overlay read format";
@@ -306,7 +310,7 @@ bool QtGlBackend::readFormatUsable()
     gl->glReadPixels(0, 0, 1, 1, format, GL_UNSIGNED_BYTE, &probe);
     mReadFormatOk = gl->glGetError() == GL_NO_ERROR;
     mFbo->release();
-    gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    gl->glPixelStorei(GL_PACK_ALIGNMENT, 4);
 
     if (!mReadFormatOk)
         qWarning() << "QtGlBackend: this ES context rejects the overlay's pixel read format -"
