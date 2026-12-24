@@ -76,9 +76,15 @@ method automatically gets the portable two-step form.
 The frame loop is timer-driven, not `Root::startRendering()`. By default one
 QTimer pumps "QML if dirty, then Ogre". `QmlOverlayHost::setOverlayPumpInterval(ms)`
 splits the two rates — the QML pump (render + texture handover) runs on a second
-QTimer — while **both timers stay on the host thread**: the two render systems
-are never driven concurrently, only their rates are decoupled. The demo exposes
-this (`Tick 120` / `UI 30` toggles) so the cost of each side is measurable.
+QTimer — while **both timers stay on the host thread**. For the Vulkan backends
+that means the two render systems are never driven concurrently and only their
+rates are decoupled. OpenGL readback on Qt 6.8+ uses the dedicated render thread
+(`ThreadedGlBackend`: Qt's `QQuickRenderControl::prepareThread()` split — the GL
+context, QRhi, `sync`/`render`/readback run on one worker, while QML object
+lifetime, `polishItems()` and input stay on the GUI thread); the host only
+drains flow-controlled CPU slots at the frame boundary and uploads them to
+Ogre's texture. The demo exposes the rate split (`Tick 120` / `UI 30` toggles)
+so the cost of each side is measurable.
 
 ## Layering
 

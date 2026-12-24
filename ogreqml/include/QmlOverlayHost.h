@@ -180,9 +180,10 @@ public:
     /// texture upload) from the scene loop's. 0 (the default) pumps inside every
     /// renderFrame() - the single shared loop. > 0 pumps on a second timer at
     /// `ms`, so the UI can run at 30 Hz while the scene runs at 120, or the
-    /// reverse. This does NOT remove the same-thread serialization: both timers
-    /// fire on this object's thread, so the two render systems are never driven
-    /// concurrently - only their rates are decoupled. Callable at any time:
+    /// reverse. Both timers still fire on this object's thread. For a dedicated
+    /// GL backend, scene-graph rendering is serialized on its worker and the
+    /// host only uploads published CPU slots; Vulkan direct/readback keeps the
+    /// existing synchronous serialization. Callable at any time:
     /// before startRenderLoop() it only stores the rate, during the loop it
     /// starts/stops the pump timer immediately.
     void setOverlayPumpInterval(int ms);

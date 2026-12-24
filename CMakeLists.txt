@@ -28,7 +28,7 @@ if(_ogreqml_ogre_pc)
     get_filename_component(OGRE_PKGCONFIG_DIR "${_ogreqml_ogre_pc}" DIRECTORY)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Gui Core Quick QuickControls2 Qml OpenGL)
+find_package(Qt6 REQUIRED COMPONENTS Gui GuiPrivate Core Quick QuickControls2 Qml OpenGL)
 qt_standard_project_setup(REQUIRES 6.8)
 
 # Dependencies resolve through CMake config packages first and fall back to
@@ -114,6 +114,9 @@ add_library(ogreqml ${OGREQML_LINKAGE}
     ogreqml/src/OverlayBackend.cpp
     ogreqml/src/QtGlBackend.h
     ogreqml/src/QtGlBackend.cpp
+    ogreqml/src/ThreadedFrameSlots.h
+    ogreqml/src/ThreadedGlBackend.h
+    ogreqml/src/ThreadedGlBackend.cpp
     ogreqml/src/GlBackend.h
     ogreqml/src/GlBackend.cpp
     ogreqml/src/Gl3PlusBackend.cpp
@@ -159,6 +162,10 @@ target_link_libraries(ogreqml PUBLIC
     Qt6::Qml
     Qt6::OpenGL
 )
+# QRhi's GL init params (rhi/qrhi.h) live in Qt's private Gui include dir.
+# Build-only: the installed library does not expose QRhi in its headers and
+# consumers do not need the private module.
+target_link_libraries(ogreqml PRIVATE $<BUILD_INTERFACE:Qt6::GuiPrivate>)
 
 # C++20 is also a *usage* requirement: the public headers use C++20 library features
 # (std::map::contains in QmlOverlayApplication.h - every alternative there trips

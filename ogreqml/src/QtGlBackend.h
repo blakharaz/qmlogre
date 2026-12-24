@@ -32,6 +32,11 @@ public:
     QtGlBackend() = default;
     ~QtGlBackend() override;
 
+    /// Destroys the FBO, surface and context in that order, with the context
+    /// current on the thread that owns them. Also used by the threaded backend
+    /// before its worker stops.
+    void releaseResources() override;
+
     QSGRendererInterface::GraphicsApi graphicsApi() const override
     {
         return QSGRendererInterface::OpenGL;
@@ -62,39 +67,26 @@ public:
 
 protected:
     /// The Ogre window handed to create(); GlBackend's activateOgreContext()
-    /// reaches its GLCONTEXT through this. Members stay private.
+    /// reaches its GLCONTEXT through this.
     Ogre::RenderWindow* ogreWindow() const
     {
         return mWin;
     }
 
-private:
+    /// Creates the Qt side context and offscreen surface on the calling thread
+    /// (the GUI thread in the threaded backend: QOffscreenSurface must live
+    /// there). Leaves the context unbound so the worker can make it current.
+    bool createContextAndSurface();
+
     /// (Re)allocates the FBO; must be called with the GL context current.
     bool createFbo(int w, int h);
 
-    /// Reads the current FBO rect (bottom-up, readbackIsBottomUp()) into `dst`.
-    /// Desktop GL: one glReadPixels, pitched destinations via GL_PACK_ROW_LENGTH
-    /// (probe-measured honoured on this Mesa). ES contexts delegate to
-    /// readFboRectEs(). Restores the pixel-store state for QRhi, which renders
-    /// through this same context. False means the destination may be only
-    /// partially written (only the ES tier can detect that - see readFboRectEs).
-    bool readFboRect(uchar* dst, int w, int h, size_t dstRowBytes);
+    /// Releases the host-side context/surface pair. Only valid on the thread
+    /// that created them (and after the worker has stopped).
+    void destroyContextAndSurface();
 
-    /// ES branch of readFboRect(): per-row reads in a format the ES spec
-    /// guarantees (GL_EXT_read_format_bgra when reported, else GL_RGBA with an
-    /// in-place R/B swap), then one glGetError() - the only tier where checking
-    /// is affordable, and the reason readFboRect() can report a failed read.
-    bool readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes) const;
-
-    /// Does this context accept the pixel read form readFboRect() would use?
-    /// Desktop GL: yes, the pair is core. ES: one 1x1 probe, cached for the
-    /// lifetime of the backend - a rejected form leaves the destination
-    /// untouched, so the fused upload must not start at all (readbackInto()
-    /// then keeps the texture's last good frame instead of publishing a mixture
-    /// of new and stale rows).
-    bool readFormatUsable();
-
-    /// The Ogre window the overlay is drawn into, kept for activateOgreContext().
+    /// Ogre window and Qt GL resources. Protected so the threaded backend can
+    /// move the context to its worker and release resources in the right order.
     Ogre::RenderWindow* mWin = nullptr;
 
     // Declared context -> surface -> fbo: the implicit member teardown then
@@ -116,4 +108,27 @@ private:
     /// Reused readback target (issue #17): one allocation covering the current
     /// FBO, resized only when the FBO size changes - never per frame.
     QByteArray mPixelBuf;
+
+private:
+    /// Reads the current FBO rect (bottom-up, readbackIsBottomUp()) into `dst`.
+    /// Desktop GL: one glReadPixels, pitched destinations via GL_PACK_ROW_LENGTH
+    /// (probe-measured honoured on this Mesa). ES contexts delegate to
+    /// readFboRectEs(). Restores the pixel-store state for QRhi, which renders
+    /// through this same context. False means the destination may be only
+    /// partially written (only the ES tier can detect that - see readFboRectEs).
+    bool readFboRect(uchar* dst, int w, int h, size_t dstRowBytes);
+
+    /// ES branch of readFboRect(): per-row reads in a format the ES spec
+    /// guarantees (GL_EXT_read_format_bgra when reported, else GL_RGBA with an
+    /// in-place R/B swap), then one glGetError() - the only tier where checking
+    /// is affordable, and the reason readFboRect() can report a failed read.
+    bool readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes) const;
+
+    /// Does this context accept the pixel read form readFboRect() would use?
+    /// Desktop GL: yes, the pair is core. ES: one 1x1 probe, cached for the
+    /// lifetime of the backend - a rejected form leaves the destination
+    /// untouched, so the fused upload must not start at all (readbackInto()
+    /// then keeps the texture's last good frame instead of publishing a mixture
+    /// of new and stale rows).
+    bool readFormatUsable();
 };

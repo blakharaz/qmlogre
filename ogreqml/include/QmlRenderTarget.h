@@ -14,6 +14,7 @@
 #include <QQuickWindow>
 #include <QSize>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -60,6 +61,18 @@ public:
     /// it into the Ogre texture, but only when the scene graph actually asked
     /// for a new frame (see mDirty). Cheap to call every timer tick.
     void renderIfDirty();
+
+    /// Uploads the newest frame published by a dedicated-thread backend without
+    /// requesting another QML render. The host calls this on every scene frame;
+    /// it is a no-op for the synchronous and direct paths.
+    void uploadPendingFrame();
+
+    /// True when Qt Quick's GL context, QRhi, sync/render and readback run on a
+    /// dedicated render thread; the window and QML item tree stay on this thread.
+    bool isThreaded() const
+    {
+        return mBackend && mBackend->usesDedicatedThread();
+    }
 
     /// Overlay frames actually produced (scene-graph render plus upload or
     /// direct handover). Never resets; callers derive rates from deltas. Counted
@@ -255,6 +268,13 @@ private:
     bool render();
     bool updateOgreTexture();
 
+    /// Executes fn on the backend's owning thread, waiting when a result is
+    /// needed. The default backend runs it inline; the GL backend queues it to
+    /// its worker. Keeping this behind OverlayBackend keeps QmlRenderTarget free
+    /// of QOpenGL and driver includes.
+    bool runOnRenderThread(const std::function<void()>& fn) const;
+    bool postToRenderThread(const std::function<void()>& fn) const;
+
     /// Set by QQuickRenderControl::renderRequested/sceneChanged.
     void markDirty()
     {
@@ -263,6 +283,15 @@ private:
 
     /// Backend create + QQuickRenderControl/QQuickWindow setup around it.
     bool createQuickResources();
+    /// Threaded setup: creates the backend's FBO/QRhi and initializes the
+    /// render control on the render thread, with its context current.
+    bool initializeSceneGraphOnThread();
+    /// Starts one hand-driven frame: polish on this thread, beginFrame+sync
+    /// blocking on the render thread, then render/endFrame/readback queued
+    /// there. Sets and clears mFrameInFlight around the asynchronous half.
+    /// False when the frame could not be started (the caller restores mDirty
+    /// so the next pump tick retries).
+    bool renderThreadedFrame();
     /// Allocates the Ogre texture at exactly w x h. The caller has to release any
     /// texture it still holds (destroyOgreTexture()); in direct mode it deliberately
     /// keeps the old one alive until the scene graph let go of it.
@@ -332,6 +361,10 @@ private:
 
     /// Extra QML context properties (name -> object), see setContextObject().
     QHash<QString, QObject*> mContextObjects;
+    /// True between dispatching the async render/readback half of a threaded
+    /// frame and its completion on the render thread. Keeps one frame in flight
+    /// so the GUI sync is never blocked behind an earlier readback.
+    std::atomic<bool> mFrameInFlight{false};
 
     /// Buttons currently held down, needed so that mouse-move events carry
     /// Qt's `buttons` field (Qt Quick uses it to tell drag from hover).

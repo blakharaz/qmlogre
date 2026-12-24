@@ -415,8 +415,9 @@ view → `blitFromMemory` (a second full-buffer copy into the texture's staging)
    (0 = the old shared pump) puts the QML pump (`renderIfDirty()` + the Ogre-context texture
    handover) on a second QTimer at its own rate, while `renderFrame()` draws the latest
    texture. The demo drives it with `u` (shared → 33 ms → 16 ms). Deliberately **not** a thread
-   split: both timers fire on the host thread, so the two render systems are never driven
-   concurrently - only their rates are decoupled. Verified live with a temporary probe
+   split at the time: both timers fire on the host thread. Issue #94 later added a dedicated GL
+   render thread (§7d item 9) - the timers still fire on the host thread, but the GL context,
+   QRhi, scene-graph render and readback move to the worker. Verified live with a temporary probe
    (33 → 0 → 33 applied mid-loop, Qt and SDL hosts, 0 error lines).
      VSync cap (issue #21): `Tick 120` on Vulkan still sits at 60 - the Vulkan RS honors
      VSync only at window creation (`RenderWindow::setVSyncEnabled` is the OgreMain no-op).
@@ -634,6 +635,75 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
   plain counter, clean with the atomic one). ctest: 24/24 (was 23/23).
 - *EGLImage/dma-buf import as a GL zero-copy route:* recorded as available on this driver,
   explicitly not chosen (Mesa-specific, and it needs a buffer-allocation subsystem).
+
+9. **Implementation of #94 (dedicated GL render thread, readback kept).** Landed as the
+   `prepareThread()` split rather than a worker-side QML engine, and this replaces the
+   item-level prose above where it said "render control + context + readback on one dedicated
+   thread": the Qt 6.12.1 supported design (`rendercontrol_opengl/window_multithreaded.cpp`)
+   keeps `QQmlEngine`, `QQmlComponent`, `QQuickWindow`, `QQuickItem`, `QQuickRenderControl`
+   and the `QOffscreenSurface` on the GUI thread; `QQuickRenderControl::prepareThread(thread)`
+   moves only the render context and animation controller, the `QOpenGLContext` moves to the
+   worker, and the worker runs `beginFrame` / `sync` / `render` / `endFrame` / readback while
+   the GUI thread calls `polishItems()` and stays blocked for `sync()`. Why not a worker-side
+   QML engine: on this stack `QQmlEngine`/`QQuickWindow` creation touches host-affined
+   `QStyleHints`/`QAccessibilityHints` (both `Qt.styleHints` and Breeze's
+   `Application.styleHints`), which logs `QQmlEngine: Illegal attempt to connect to
+   QStyleHints(...) from a different thread` and `QAccessibilityHints` warnings; a transparent
+   runtime metaobject proxy was rejected (`QMetaObjectBuilder` is private Qt API, and its
+   probe showed recursive signal/metacall re-entry); and shadowing `Application` as a QML
+   context property did not override the singleton. The `prepareThread()` split is therefore
+   the supported architecture, and it reconciles the issue's "one dedicated thread owns the
+   GL context" wording: the worker owns the GL context, QRhi, scene-graph render and readback;
+   QML object lifetime and input stay on the GUI thread where Qt requires them.
+   - **Seam and ownership:** `OverlayBackend` gained only the dedicated-thread hooks
+     (`usesDedicatedThread`, `dedicatedThread`, `start/run/post/stop/releaseResources`);
+     `GlBackend` now inherits `ThreadedGlBackend` (GL3+ and legacy GL leaves keep only the
+     Ogre context binding), while `VulkanBackend` / `VulkanDirectBackend` stay on the existing
+     synchronous path untouched. `QmlRenderTarget.cpp` remains free of `QOpenGL`/driver
+     includes. `QRhi` is created explicitly on the worker with
+     `QRhiGles2InitParams{format = context format, fallbackSurface = GUI-thread
+     QOffscreenSurface}` and `QRhiGles2NativeHandles{context = mCtx}` (imported context), then
+     handed to Qt with `QQuickGraphicsDevice::fromRhi()`; `Qt6::GuiPrivate` is a build-only
+     dependency (`$<BUILD_INTERFACE:...>`, verified absent from the installed consumer).
+   - **Handover:** `ThreadedFrameSlots` wraps `ThreadedHandover` with locked `write(token,
+     QImage)` copies into owned `QByteArray` slots and owning `copy(frame)`; a borrowed
+     buffer pointer never escapes. `ThreadedFramePump` orders one frame: GUI `polishItems` →
+     blocking `beginFrame+sync` on the worker (GUI blocked for sync) → queued
+     `render/endFrame/readback` on the worker; if queueing the finish fails after begin, an
+     abort callback closes the frame on the worker. `ThreadedGlBackend::readback()` runs the
+     existing measured GL readback on the worker and publishes a slot (a full pool skips the
+     frame silently as flow control; a failed GL read warns once);
+     `readbackInto()` claims the newest slot on the scene thread and uploads it through Ogre
+     without touching Qt's context. `QmlOverlayHost::renderFrame()` drains published slots at
+     the scene-frame boundary, so a separate 33 ms pump only affects when frames are started.
+   - **Lifecycle/resize:** `QOffscreenSurface` and `QOpenGLContext` are created on the host
+     thread before the worker starts, then the context moves to the worker (thread start
+     failure destroys them on the host); `resize()` recreates the FBO and slots via a blocking
+     worker invocation ordered behind any queued frame finish, and ratio-only updates wait for
+     the worker before mutating the window target; teardown runs `invalidate()` on the worker,
+     destroys QML/window/render-control on the host, releases QRhi/FBO on the worker and moves
+     the context back to the host before stopping the thread. `ThreadedFramePump`
+     post-failure cleanup and the abort callback are covered by `tests/test_threaded_frame_pump.cpp`
+     (6 cases).
+   - **Measured (this tree, Qt 6.12.1, Mesa 26.3.1, Intel Iris Xe, X11/XWayland; all through
+     `run.sh`):** `ctest --test-dir build --output-on-failure` → 26/26 (new suites:
+     `test_threaded_frame_slots` 7 cases, `test_threaded_frame_pump` 6 cases).
+     `./run.sh --renderer='3+' --no-media --frames=60 --exit` → exit 0,
+     `Overlay path: readback`, `Smoke run PASSED : 60 composited frames, 4 overlay frames
+     (budget 60)`, no cross-thread QML/`QStyleHints` warnings and no
+     `failed to initialize the QML overlay`. Legacy GL (`--renderer='OpenGL Rendering
+     Subsystem'`, 20 frames), Vulkan readback (20 frames) and Vulkan `--direct` (20 frames,
+     `Overlay path: direct`) all exit 0 with the expected paths; GL3+ `--direct` falls back to
+     readback (expected). `scripts/verify-installed-package.sh` exits 0. A temporary in-app
+     probe on the first threaded slot upload measured **142,016 non-transparent pixels
+     (of 786,432) at 1024x768**, confirming the worker-side QML render reaches the CPU slot
+     (probe removed after the run). A temporary live-resize probe (host `resize(800x600, 1.0)`,
+     33 ms pump, `resize(800x600, 1.25)`, `resize(1024x768, 1.0)`, `resize(640x480, 1.0)`
+     mid-run, 300 frames) exited 0 with 10 overlay frames and no warnings (probe removed).
+   - **Not measured:** visual appearance (always the user's checklist), SDL-host live run in
+     this environment (baseline `--windowing=sdl` on `main` also stalls at EGL init before the
+     overlay), and real drag-resize under a compositor (the resize path was exercised by the
+     in-app probe).
 
 ### 8. Portability seam: `OverlayBackend`  (done; no behaviour change)
 - [x] `OverlayBackend.h` — the driver-specific contract: `graphicsApi()`,
