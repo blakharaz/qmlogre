@@ -7,10 +7,12 @@
 #include <QString>
 #include <QtGlobal>
 
+#include <functional>
 #include <memory>
 
 QT_BEGIN_NAMESPACE
 class QVulkanInstance;
+class QThread;
 QT_END_NAMESPACE
 
 namespace Ogre
@@ -69,6 +71,66 @@ public:
     /// Bracket the scene-graph frame (beginFrame()..endFrame()) and readback().
     virtual bool makeCurrent() = 0;
     virtual void doneCurrent() = 0;
+
+    // --- optional dedicated-thread path (issue #94) -----------------------
+    //
+    // A threaded backend runs its Qt GL context, QRhi, scene-graph rendering
+    // and readback on one dedicated thread. QQuickRenderControl/QQuickWindow
+    // and the QML item tree stay on the GUI thread (Qt's supported split via
+    // QQuickRenderControl::prepareThread): polish/input/item-tree access happen
+    // there, while sync/render/readback run on the worker. The host uses the
+    // invocation entry points below for that worker-side work; the default
+    // implementation is the existing synchronous path and is what Vulkan
+    // readback/direct continues to use.
+    virtual bool usesDedicatedThread() const
+    {
+        return false;
+    }
+
+    /// The worker thread the caller must hand to
+    /// QQuickRenderControl::prepareThread() before initialize(). Nullptr means
+    /// there is no dedicated render thread.
+    virtual QThread* dedicatedThread() const
+    {
+        return nullptr;
+    }
+
+    /// Starts the worker (creating host-side surface/context where required)
+    /// before the first create()/render-control setup call. Idempotent. False
+    /// means the caller must not initialize a threaded backend.
+    virtual bool startDedicatedThread()
+    {
+        return true;
+    }
+
+    /// Runs fn on the backend's owning thread and waits for it. This is used for
+    /// initialization, resize and teardown, where the caller needs the result
+    /// before continuing. The default runs inline.
+    virtual bool runOnDedicatedThread(const std::function<void()>& fn)
+    {
+        fn();
+        return true;
+    }
+
+    /// Queues fn on the owning thread without waiting. Rendering uses this so a
+    /// slow GL readback does not block the scene thread. False means the frame
+    /// was not accepted; the default runs inline.
+    virtual bool postToDedicatedThread(const std::function<void()>& fn)
+    {
+        fn();
+        return true;
+    }
+
+    /// Stops the worker after the owner has torn down its Qt objects. Idempotent.
+    virtual void stopDedicatedThread()
+    {
+    }
+
+    /// Releases backend-owned graphics resources on the owning thread. The
+    /// default is for backends without resources of their own.
+    virtual void releaseResources()
+    {
+    }
 
     /// Copies the rendered frame out of the render target, always
     /// ARGB32_Premultiplied (the upload convention the panel material's

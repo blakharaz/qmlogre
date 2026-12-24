@@ -4,6 +4,7 @@
 
 #include <QDebug>
 #include <QOpenGLFunctions>
+#include <QThread>
 
 #include <OgreHardwarePixelBuffer.h>
 #include <OgreRenderWindow.h>
@@ -35,22 +36,27 @@ namespace
 
 QtGlBackend::~QtGlBackend()
 {
+    releaseResources();
+}
+
+void QtGlBackend::releaseResources()
+{
     // The FBO holds GL handles of our context, so destroy it while that context
-    // is still around and current.
+    // is still around and current. The threaded backend overrides this to run
+    // the worker-owned half and moves the context back for host teardown.
     if (mCtx && mSurface)
         mCtx->makeCurrent(mSurface.get());
 
     mFbo.reset();
     if (mCtx)
         mCtx->doneCurrent();
-    mSurface.reset();
-    mCtx.reset();
+    destroyContextAndSurface();
 }
 
-bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
+bool QtGlBackend::createContextAndSurface()
 {
-    mWin = win;
-    mWinName = win ? win->getName() : Ogre::String();
+    if (mCtx && mSurface)
+        return true;
 
     QSurfaceFormat format;
     format.setDepthBufferSize(24);
@@ -61,6 +67,7 @@ bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
     if (!mCtx->create())
     {
         qCritical() << "QtGlBackend: failed to create QOpenGLContext for QML";
+        mCtx.reset();
         return false;
     }
 
@@ -71,6 +78,36 @@ bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
     if (!mSurface->isValid())
     {
         qCritical() << "QtGlBackend: failed to create offscreen surface for QML";
+        mSurface.reset();
+        mCtx.reset();
+        return false;
+    }
+    return true;
+}
+
+void QtGlBackend::destroyContextAndSurface()
+{
+    mFbo.reset();
+    mSurface.reset();
+    mCtx.reset();
+    mPixelBuf.clear();
+    mReadFormatChecked = false;
+    mReadFormatOk = false;
+    mWin = nullptr;
+    mWinName.clear();
+}
+
+bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
+{
+    mWin = win;
+    mWinName = win ? win->getName() : Ogre::String();
+
+    if (!createContextAndSurface())
+        return false;
+
+    if (mCtx->thread() != QThread::currentThread())
+    {
+        qCritical() << "QtGlBackend: QOpenGLContext belongs to a different thread";
         return false;
     }
 
