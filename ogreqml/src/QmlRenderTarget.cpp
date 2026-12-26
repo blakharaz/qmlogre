@@ -534,7 +534,10 @@ bool QmlRenderTarget::updateOgreTexture()
 
 void QmlRenderTarget::resize(int w, int h)
 {
-    applyGeometry(w, h, mDpr);
+    // Keep the latest requested ratio when a deferred direct resize still has
+    // one pending; the applied ratio is stale until that replay commits.
+    const qreal pendingDpr = mPendingResize ? mPendingResize->dpr : mDpr;
+    applyGeometry(w, h, sizeOnlyResizeDpr(mPendingResize.has_value(), pendingDpr, mDpr));
 }
 
 void QmlRenderTarget::resize(int w, int h, qreal dpr)

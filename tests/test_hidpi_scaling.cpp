@@ -152,6 +152,17 @@ private slots:
         QCOMPARE(hostDprAfterRatioRequest(true, 0.0, 1.0), 1.0);
     }
 
+    void sizeOnlyResizeKeepsPendingRatio() const
+    {
+        // The host caches the applied ratio, but an explicit ratio request still
+        // pending as a deferred direct resize has to win over the stale applied
+        // one when a size-only resize arrives before it replays.
+        QCOMPARE(sizeOnlyResizeDpr(false, 2.0, 1.0), 1.0);
+        QCOMPARE(sizeOnlyResizeDpr(true, 2.0, 1.0), 2.0);
+        QCOMPARE(sizeOnlyResizeDpr(true, 2.0, 0.0), 2.0);
+        QCOMPARE(sizeOnlyResizeDpr(false, 2.0, 0.0), 1.0);
+    }
+
     void hostResizeNeverCommitsAnInvalidSizeRatio() const
     {
         // A non-positive size must not change the cached ratio, live or not.
