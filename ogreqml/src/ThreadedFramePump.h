@@ -27,8 +27,8 @@ public:
     /// to close the begun frame before returning false.
     template <typename Polish, typename BeginAndSync, typename Finish, typename Abort, typename InvokeFn,
               typename PostFn>
-    bool run(Polish&& polish, BeginAndSync&& beginAndSync, Finish&& finish, Abort&& abort, InvokeFn&& invoke,
-             PostFn&& post) const
+    bool run(const Polish& polish, const BeginAndSync& beginAndSync, const Finish& finish, const Abort& abort,
+             const InvokeFn& invoke, const PostFn& post) const
     {
         polish();
 
