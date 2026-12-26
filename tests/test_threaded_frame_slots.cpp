@@ -4,6 +4,7 @@
 // monotonic identities inherited from ThreadedHandover.
 #include <QtTest>
 
+#include <array>
 #include <cstring>
 
 #include "ThreadedFrameSlots.h"
@@ -19,9 +20,9 @@ private slots:
         frameSlots.resize(2, 1);
         const auto token = frameSlots.acquireForWriting();
         QVERIFY(token.has_value());
-        const uchar pixels[] = {1, 2, 3, 4, 5, 6, 7, 8};
+        const std::array<uchar, 8> pixels{1, 2, 3, 4, 5, 6, 7, 8};
         QImage source(2, 1, QImage::Format_ARGB32_Premultiplied);
-        std::memcpy(source.bits(), pixels, sizeof(pixels));
+        std::memcpy(source.bits(), pixels.data(), pixels.size());
         QVERIFY(frameSlots.write(*token, source));
         QVERIFY(frameSlots.publish(*token));
 
@@ -31,7 +32,7 @@ private slots:
         QCOMPARE(image.size(), QSize(2, 1));
         QCOMPARE(image.format(), QImage::Format_ARGB32_Premultiplied);
         QVERIFY(image.constBits());
-        QCOMPARE(std::memcmp(image.constBits(), pixels, sizeof(pixels)), 0);
+        QCOMPARE(std::memcmp(image.constBits(), pixels.data(), pixels.size()), 0);
         QVERIFY(frameSlots.complete(*frame));
         QVERIFY(!frameSlots.copy(*frame).constBits());
     }

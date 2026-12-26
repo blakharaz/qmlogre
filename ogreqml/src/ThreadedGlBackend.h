@@ -6,9 +6,10 @@
 #include <QObject>
 #include <QThread>
 
-class QRhi;
-
 #include <functional>
+#include <memory>
+
+class QRhi;
 
 /// OpenGL backend with all Qt Quick/GL work pinned to one dedicated thread.
 ///
@@ -21,16 +22,16 @@ class QRhi;
 class ThreadedGlBackend : public QtGlBackend
 {
 public:
-    ThreadedGlBackend() = default;
+    ThreadedGlBackend();
     ~ThreadedGlBackend() override;
 
     bool usesDedicatedThread() const override
     {
         return true;
     }
-    QThread* dedicatedThread() const override
+    QThread* dedicatedThread() override
     {
-        return const_cast<QThread*>(&mThread);
+        return &mThread;
     }
     bool startDedicatedThread() override;
     bool runOnDedicatedThread(const std::function<void()>& fn) override;
@@ -62,11 +63,15 @@ private:
     /// QRhi created on the worker against the GUI-thread surface; handed to
     /// the render control through QQuickGraphicsDevice::fromRhi() and destroyed
     /// on the worker before the context moves back.
-    QRhi* mRhi = nullptr;
+    std::unique_ptr<QRhi> mRhi;
     /// Set once releaseResources() has released the worker-owned GL objects and
     /// moved the context back to the host thread; makes the second call (from
     /// stopDedicatedThread) a no-op instead of touching a foreign-thread context.
     bool mWorkerResourcesReleased = false;
     bool mUploadWarningReported = false;
     bool mReadbackFailedWarningReported = false;
+
+    /// Releases the worker-owned FBO/QRhi with the GL context current and moves
+    /// the context back to the host thread. Only called on the worker.
+    void releaseWorkerResources();
 };

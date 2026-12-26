@@ -7,6 +7,7 @@
 #include <rhi/qrhi.h>
 
 #include <cstring>
+#include <utility>
 
 namespace
 {
@@ -15,14 +16,26 @@ namespace
     /// flow-controlled.
     struct ClaimCompletion
     {
-        ThreadedFrameSlots& frameSlots;
-        HandoverFrame frame;
+        ClaimCompletion(const ClaimCompletion&) = delete;
+        ClaimCompletion& operator=(const ClaimCompletion&) = delete;
+        ClaimCompletion(ClaimCompletion&&) = delete;
+        ClaimCompletion& operator=(ClaimCompletion&&) = delete;
+
+        ClaimCompletion(ThreadedFrameSlots& storage, HandoverFrame claimed)
+            : frameSlots(&storage), frame(std::move(claimed))
+        {
+        }
         ~ClaimCompletion()
         {
-            frameSlots.complete(frame);
+            frameSlots->complete(frame);
         }
+
+        ThreadedFrameSlots* frameSlots;
+        HandoverFrame frame;
     };
 } // namespace
+
+ThreadedGlBackend::ThreadedGlBackend() = default;
 
 ThreadedGlBackend::~ThreadedGlBackend()
 {
@@ -30,9 +43,8 @@ ThreadedGlBackend::~ThreadedGlBackend()
     // still runs releaseResources() there (which deletes mRhi with the context
     // current). The delete below is only a fallback for a worker that never
     // ran; a successful teardown leaves mRhi null.
-    stopDedicatedThread();
-    delete mRhi;
-    mRhi = nullptr;
+    ThreadedGlBackend::stopDedicatedThread(); // NOSONAR - non-virtual teardown call in destructor
+    mRhi.reset();
 
     // The context was moved back to the host by releaseResources(). Destroy
     // the FBO/context/surface here, on the thread that created the surface.
@@ -77,9 +89,11 @@ bool ThreadedGlBackend::startDedicatedThread()
     // event loop finishes, never by the host thread behind its back. It is
     // created only once the thread is running, so a start failure cannot leave
     // an undeleted worker behind.
-    mWorker = new QObject;
+    auto worker = std::make_unique<QObject>();
+    mWorker = worker.get();
     mWorker->moveToThread(&mThread);
     QObject::connect(&mThread, &QThread::finished, mWorker, &QObject::deleteLater);
+    (void)worker.release(); // the finished/deleteLater connection now owns the worker
     return true;
 }
 
@@ -148,24 +162,7 @@ void ThreadedGlBackend::releaseResources()
     if (QThread::currentThread() == &mThread)
     {
         if (!mWorkerResourcesReleased)
-        {
-            if (mCtx && mSurface)
-            {
-                mCtx->makeCurrent(mSurface.get());
-                mFbo.reset();
-                delete mRhi;
-                mRhi = nullptr;
-                mCtx->doneCurrent();
-
-                if (mHostThread && mHostThread != QThread::currentThread())
-                    mCtx->moveToThread(mHostThread);
-            }
-            mPixelBuf.clear();
-            mReadFormatChecked = false;
-            mReadFormatOk = false;
-            mWin = nullptr;
-            mWorkerResourcesReleased = true;
-        }
+            releaseWorkerResources();
         mSlots.resize(0, 0);
         return;
     }
@@ -174,6 +171,25 @@ void ThreadedGlBackend::releaseResources()
     // the calling thread, which is also where the surface was created.
     QtGlBackend::releaseResources();
     mSlots.resize(0, 0);
+}
+
+void ThreadedGlBackend::releaseWorkerResources()
+{
+    if (mCtx && mSurface)
+    {
+        mCtx->makeCurrent(mSurface.get());
+        mFbo.reset();
+        mRhi.reset();
+        mCtx->doneCurrent();
+
+        if (mHostThread && mHostThread != QThread::currentThread())
+            mCtx->moveToThread(mHostThread);
+    }
+    mPixelBuf.clear();
+    mReadFormatChecked = false;
+    mReadFormatOk = false;
+    mWin = nullptr;
+    mWorkerResourcesReleased = true;
 }
 
 bool ThreadedGlBackend::create(Ogre::RenderWindow* win, int w, int h)
@@ -192,7 +208,7 @@ bool ThreadedGlBackend::create(Ogre::RenderWindow* win, int w, int h)
     params.fallbackSurface = mSurface.get();
     QRhiGles2NativeHandles importDev;
     importDev.context = mCtx.get();
-    mRhi = QRhi::create(QRhi::OpenGLES2, &params, {}, &importDev);
+    mRhi.reset(QRhi::create(QRhi::OpenGLES2, &params, {}, &importDev));
     if (!mRhi)
     {
         qCritical() << "ThreadedGlBackend: failed to create QRhi for the QML context";
@@ -207,7 +223,7 @@ bool ThreadedGlBackend::create(Ogre::RenderWindow* win, int w, int h)
 QQuickGraphicsDevice ThreadedGlBackend::graphicsDevice() const
 {
     if (mRhi)
-        return QQuickGraphicsDevice::fromRhi(mRhi);
+        return QQuickGraphicsDevice::fromRhi(mRhi.get());
     return QtGlBackend::graphicsDevice();
 }
 
@@ -267,7 +283,7 @@ bool ThreadedGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     const auto claimed = mSlots.claimNewest();
     if (!claimed.has_value())
         return false; // no newly published frame: the previous texture stays valid
-    ClaimCompletion completion{mSlots, *claimed};
+    ClaimCompletion completion(mSlots, *claimed);
 
     const QImage image = mSlots.copy(*claimed);
     if (image.isNull())
@@ -304,7 +320,7 @@ bool ThreadedGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
 
     // PixelBox::rowPitch counts pixels in Ogre 14. Copy only the frame rows;
     // a grow-only Ogre allocation may be wider/taller than the QML target.
-    uchar* destination = static_cast<uchar*>(dst.data);
+    auto* destination = static_cast<uchar*>(dst.data);
     const size_t dstRowBytes = dst.rowPitch * Ogre::PixelUtil::getNumElemBytes(dst.format);
     for (int row = 0; row < h; ++row)
         std::memcpy(destination + size_t(row) * dstRowBytes, image.constScanLine(row), size_t(w) * 4);

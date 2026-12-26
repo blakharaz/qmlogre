@@ -16,7 +16,6 @@ class ThreadedFramePump
 {
 public:
     using Fn = std::function<void()>;
-    using BoolFn = std::function<bool()>;
     using Invoke = std::function<bool(const Fn&)>;
     using Post = std::function<bool(const Fn&)>;
 
@@ -26,13 +25,14 @@ public:
     /// frame, so finish (at least endFrame) is posted for it. If queueing finish
     /// fails after that point, `abort` runs through `invoke` on the render thread
     /// to close the begun frame before returning false.
-    bool run(const Fn& polish, const BoolFn& beginAndSync, const Fn& finish, const Fn& abort, const Invoke& invoke,
-             const Post& post) const
+    template <typename Polish, typename BeginAndSync, typename Finish, typename Abort, typename InvokeFn,
+              typename PostFn>
+    bool run(Polish&& polish, BeginAndSync&& beginAndSync, Finish&& finish, Abort&& abort, InvokeFn&& invoke,
+             PostFn&& post) const
     {
         polish();
 
-        bool begun = false;
-        if (!invoke([&begun, &beginAndSync] { begun = beginAndSync(); }) || !begun)
+        if (bool begun = false; !invoke([&begun, &beginAndSync] { begun = beginAndSync(); }) || !begun)
             return false;
 
         if (post(finish))

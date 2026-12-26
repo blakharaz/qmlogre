@@ -36,7 +36,7 @@ namespace
 
 QtGlBackend::~QtGlBackend()
 {
-    releaseResources();
+    QtGlBackend::releaseResources(); // NOSONAR - destructor must bypass the threaded override
 }
 
 void QtGlBackend::releaseResources()

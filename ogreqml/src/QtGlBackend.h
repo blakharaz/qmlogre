@@ -28,6 +28,8 @@ namespace Ogre
 /// themselves. What differs per render system is how (or whether) Ogre's own
 /// context has to be activated, so `activateOgreContext()` is left to the
 /// subclasses: GlBackend (GL3+/legacy GL) and VulkanBackend.
+class ThreadedGlBackend;
+
 class QtGlBackend : public OverlayBackend
 {
 public:
@@ -93,8 +95,11 @@ protected:
     /// that created them (and after the worker has stopped).
     void destroyContextAndSurface();
 
-    /// Ogre window and Qt GL resources. Protected so the threaded backend can
-    /// move the context to its worker and release resources in the right order.
+private:
+    friend class ThreadedGlBackend;
+
+    /// Ogre window and Qt GL resources. The threaded backend is a friend because
+    /// it moves the context to its worker and releases the resources in order.
     Ogre::RenderWindow* mWin = nullptr;
     Ogre::String mWinName;
 
@@ -118,7 +123,6 @@ protected:
     /// FBO, resized only when the FBO size changes - never per frame.
     QByteArray mPixelBuf;
 
-private:
     /// Reads the current FBO rect (bottom-up, readbackIsBottomUp()) into `dst`.
     /// Desktop GL: one glReadPixels, pitched destinations via GL_PACK_ROW_LENGTH
     /// (probe-measured honoured on this Mesa). ES contexts delegate to

@@ -90,7 +90,7 @@ public:
     /// The worker thread the caller must hand to
     /// QQuickRenderControl::prepareThread() before initialize(). Nullptr means
     /// there is no dedicated render thread.
-    virtual QThread* dedicatedThread() const
+    virtual QThread* dedicatedThread()
     {
         return nullptr;
     }
@@ -117,19 +117,20 @@ public:
     /// was not accepted; the default runs inline.
     virtual bool postToDedicatedThread(const std::function<void()>& fn)
     {
-        fn();
-        return true;
+        return runOnDedicatedThread(fn);
     }
 
     /// Stops the worker after the owner has torn down its Qt objects. Idempotent.
     virtual void stopDedicatedThread()
     {
+        // Synchronous backends own no worker thread.
     }
 
     /// Releases backend-owned graphics resources on the owning thread. The
     /// default is for backends without resources of their own.
     virtual void releaseResources()
     {
+        // Synchronous backends own no graphics resources through this hook.
     }
 
     /// Copies the rendered frame out of the render target, always

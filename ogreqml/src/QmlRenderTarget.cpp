@@ -137,7 +137,7 @@ QmlRenderTarget::~QmlRenderTarget()
         qWarning() << "QmlRenderTarget: teardown could not drain in-flight direct frames;"
                       " leaving the overlay textures registered";
 
-    mFrameInFlight.store(false, std::memory_order_release);
+    mFrameInFlight.store(false);
     if (mBackend)
         mBackend.reset(); // releases context, surface and render target
 }
@@ -464,6 +464,21 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
         return false;
     }
 
+    const bool qmlCreated = createQmlRootObject(qmlFile);
+    if (contextCurrent)
+        mBackend->doneCurrent();
+    if (!qmlCreated)
+        return false;
+
+    if (!isDirect() && !allocateReadbackTexture())
+        return false;
+
+    mInitialized = true;
+    return true;
+}
+
+bool QmlRenderTarget::createQmlRootObject(const QString& qmlFile)
+{
     mQmlEngine = std::make_unique<QQmlEngine>();
     if (!mQmlEngine->incubationController())
         mQmlEngine->setIncubationController(mQuickWindow->incubationController());
@@ -484,16 +499,12 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
     if (mQmlComponent->isError())
     {
         qCritical() << "QML error:" << mQmlComponent->errorString();
-        if (contextCurrent)
-            mBackend->doneCurrent();
         return false;
     }
 
     if (!mQmlComponent->isReady())
     {
         qCritical() << "QML component never became ready";
-        if (contextCurrent)
-            mBackend->doneCurrent();
         return false;
     }
 
@@ -501,8 +512,6 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
     if (!mRootObject)
     {
         qCritical() << "Failed to create QML root object";
-        if (contextCurrent)
-            mBackend->doneCurrent();
         return false;
     }
 
@@ -513,14 +522,6 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
         if (UiInputOwnership{mUiMouseEnabled, mUiKeysEnabled}.acceptsKeys())
             item->forceActiveFocus();
     }
-
-    if (contextCurrent)
-        mBackend->doneCurrent();
-
-    if (!isDirect() && !allocateReadbackTexture())
-        return false;
-
-    mInitialized = true;
     return true;
 }
 
@@ -546,7 +547,7 @@ void QmlRenderTarget::renderIfDirty()
         // its sync/render/readback, so the GUI thread's blocking sync never
         // waits behind an earlier readback; the host uploads published CPU
         // slots on every pump tick.
-        if (mDirty && !mFrameInFlight.exchange(true, std::memory_order_acq_rel))
+        if (mDirty && !mFrameInFlight.exchange(true))
         {
             // mDirty is cleared before starting so a change made while the
             // frame is in flight (or during sync) is kept for the next frame;
@@ -616,7 +617,7 @@ bool QmlRenderTarget::renderThreadedFrame()
 {
     if (!mInitialized || !mRenderControl || !mBackend)
     {
-        mFrameInFlight.store(false, std::memory_order_release);
+        mFrameInFlight.store(false);
         return false;
     }
 
@@ -650,7 +651,7 @@ bool QmlRenderTarget::renderThreadedFrame()
                                       // frame), so no per-frame warning here.
                                       mBackend->readback();
                                       mBackend->doneCurrent();
-                                      mFrameInFlight.store(false, std::memory_order_release);
+                                      mFrameInFlight.store(false);
                                   },
                                   [this]
                                   {
@@ -659,13 +660,13 @@ bool QmlRenderTarget::renderThreadedFrame()
                                       // current so the next frame can begin cleanly.
                                       mRenderControl->endFrame();
                                       mBackend->doneCurrent();
-                                      mFrameInFlight.store(false, std::memory_order_release);
+                                      mFrameInFlight.store(false);
                                   },
                                   [this](const std::function<void()>& fn) { return runOnRenderThread(fn); },
                                   [this](const std::function<void()>& fn) { return postToRenderThread(fn); });
 
     if (!started)
-        mFrameInFlight.store(false, std::memory_order_release);
+        mFrameInFlight.store(false);
     return started;
 }
 
@@ -755,6 +756,23 @@ void QmlRenderTarget::resize(int w, int h, qreal dpr)
     applyGeometry(w, h, dpr);
 }
 
+QQuickRenderTarget QmlRenderTarget::resizeBackendTarget(int w, int h)
+{
+    // FBO recreation belongs on the render thread, ordered behind any frame
+    // already in flight there; the value-typed target comes back to the GUI
+    // thread, which owns the QQuickWindow.
+    if (!isThreaded())
+        return mBackend->resize(w, h);
+
+    QQuickRenderTarget target;
+    if (!runOnRenderThread([this, &target, w, h] { target = mBackend->resize(w, h); }))
+    {
+        qWarning() << "QmlRenderTarget: could not dispatch the threaded resize";
+        return {};
+    }
+    return target;
+}
+
 void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr, bool deferredReplay)
 {
     const qreal normalized = normalizeDpr(dpr);
@@ -805,7 +823,7 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr, bool deferredReplay
         // 1x1), so no backend resize is needed - only the installed target's
         // ratio and a redraw. On the threaded path wait for an in-flight frame
         // to finish before touching the window's target on this thread.
-        if (isThreaded() && !runOnRenderThread([] {}))
+        if (isThreaded() && !runOnRenderThread([] { /* barrier: wait for queued worker work */ }))
         {
             qWarning() << "QmlRenderTarget: could not wait for the render thread, keeping the old ratio";
             return;
@@ -858,23 +876,7 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr, bool deferredReplay
 
     // QML side: the render target the scene graph draws into has to match the new
     // size. The backend returns the new target with its device still current.
-    QQuickRenderTarget target;
-    if (isThreaded())
-    {
-        // FBO recreation belongs on the render thread, ordered behind any frame
-        // already in flight there; the value-typed target comes back to the GUI
-        // thread, which owns the QQuickWindow.
-        if (!runOnRenderThread([this, &target, pixelW = geom.pixelW, pixelH = geom.pixelH]
-                               { target = mBackend->resize(pixelW, pixelH); }))
-        {
-            qWarning() << "QmlRenderTarget: could not dispatch the threaded resize";
-            return;
-        }
-    }
-    else
-    {
-        target = mBackend->resize(geom.pixelW, geom.pixelH);
-    }
+    QQuickRenderTarget target = resizeBackendTarget(geom.pixelW, geom.pixelH);
     if (target.isNull())
     {
         // width()/height() must keep reporting the last *successful* size: the

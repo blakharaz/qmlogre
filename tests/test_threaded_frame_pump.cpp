@@ -16,14 +16,14 @@ private slots:
     void polishThenBlockingBeginSyncThenPostFinish() const
     {
         QStringList events;
-        std::function<void()> finish;
-        ThreadedFramePump::Invoke invoke = [&events](const std::function<void()>& fn)
+        ThreadedFramePump::Fn finish;
+        ThreadedFramePump::Invoke invoke = [&events](const auto& fn)
         {
             events.push_back(QStringLiteral("invoke"));
             fn();
             return true;
         };
-        ThreadedFramePump::Post post = [&events, &finish](const std::function<void()>& fn)
+        ThreadedFramePump::Post post = [&events, &finish](const auto& fn)
         {
             events.push_back(QStringLiteral("post"));
             finish = fn;
@@ -50,12 +50,12 @@ private slots:
     void beginFailureDoesNotPostFinish() const
     {
         bool posted = false;
-        ThreadedFramePump::Invoke invoke = [](const std::function<void()>& fn)
+        ThreadedFramePump::Invoke invoke = [](const auto& fn)
         {
             fn();
             return true;
         };
-        ThreadedFramePump::Post post = [&posted](const std::function<void()>&)
+        ThreadedFramePump::Post post = [&posted](const auto&)
         {
             posted = true;
             return true;
@@ -69,8 +69,8 @@ private slots:
     void dispatchFailureDoesNotReachBeginOrPost() const
     {
         int calls = 0;
-        ThreadedFramePump::Invoke invoke = [](const std::function<void()>&) { return false; };
-        ThreadedFramePump::Post post = [&calls](const std::function<void()>&)
+        ThreadedFramePump::Invoke invoke = [](const auto&) { return false; };
+        ThreadedFramePump::Post post = [&calls](const auto&)
         {
             ++calls;
             return true;
@@ -89,12 +89,12 @@ private slots:
 
     void postFailureIsReported() const
     {
-        ThreadedFramePump::Invoke invoke = [](const std::function<void()>& fn)
+        ThreadedFramePump::Invoke invoke = [](const auto& fn)
         {
             fn();
             return true;
         };
-        ThreadedFramePump::Post post = [](const std::function<void()>&) { return false; };
+        ThreadedFramePump::Post post = [](const auto&) { return false; };
 
         const ThreadedFramePump pump;
         QVERIFY(!pump.run([] {}, [] { return true; }, [] {}, [] {}, invoke, post));
@@ -105,14 +105,14 @@ private slots:
         int finishCalls = 0;
         int abortCalls = 0;
         bool inInvoke = false;
-        ThreadedFramePump::Invoke invoke = [&inInvoke](const std::function<void()>& fn)
+        ThreadedFramePump::Invoke invoke = [&inInvoke](const auto& fn)
         {
             inInvoke = true;
             fn();
             inInvoke = false;
             return true;
         };
-        ThreadedFramePump::Post post = [](const std::function<void()>&) { return false; };
+        ThreadedFramePump::Post post = [](const auto&) { return false; };
 
         const ThreadedFramePump pump;
         QVERIFY(!pump.run([] {}, [] { return true; }, [&finishCalls] { ++finishCalls; },
@@ -129,12 +129,12 @@ private slots:
     void beginFailureDoesNotAbort() const
     {
         int abortCalls = 0;
-        ThreadedFramePump::Invoke invoke = [](const std::function<void()>& fn)
+        ThreadedFramePump::Invoke invoke = [](const auto& fn)
         {
             fn();
             return true;
         };
-        ThreadedFramePump::Post post = [](const std::function<void()>&) { return true; };
+        ThreadedFramePump::Post post = [](const auto&) { return true; };
 
         const ThreadedFramePump pump;
         QVERIFY(!pump.run([] {}, [] { return false; }, [] {}, [&abortCalls] { ++abortCalls; }, invoke, post));

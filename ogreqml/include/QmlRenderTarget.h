@@ -291,6 +291,11 @@ private:
 
     /// Backend create + QQuickRenderControl/QQuickWindow setup around it.
     bool createQuickResources();
+    /// Creates the QML engine/component and root item on the GUI thread.
+    bool createQmlRootObject(const QString& qmlFile);
+    /// Recreates the backend's render target on its owning thread; a null
+    /// target means the threaded dispatch or backend resize failed.
+    QQuickRenderTarget resizeBackendTarget(int w, int h);
     /// Threaded setup: creates the backend's FBO/QRhi and initializes the
     /// render control on the render thread, with its context current.
     bool initializeSceneGraphOnThread();

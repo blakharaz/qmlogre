@@ -34,7 +34,7 @@ public:
     /// old handover phases. Sequence numbers deliberately survive the rebuild.
     void resize(int w, int h)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         flow_.setSlotCount(flow_.slotCount());
         width_ = w > 0 ? w : 0;
         height_ = h > 0 ? h : 0;
@@ -49,7 +49,7 @@ public:
 
     std::optional<AcquireToken> acquireForWriting()
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         return flow_.acquireForWriting();
     }
 
@@ -60,7 +60,7 @@ public:
     /// pointer escapes, so a concurrent resize is safe.
     bool write(const AcquireToken& token, const QImage& source)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         if (!isProducing(token) || source.isNull() || source.format() != QImage::Format_ARGB32_Premultiplied)
             return false;
         if (source.width() != width_ || source.height() != height_)
@@ -77,7 +77,7 @@ public:
 
     bool publish(const AcquireToken& token)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         if (!isProducing(token) || buffers_[std::size_t(token.slot)].size() != frameBytes())
             return false;
         return flow_.publish(token);
@@ -85,13 +85,13 @@ public:
 
     bool abort(const AcquireToken& token)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         return flow_.abort(token);
     }
 
     std::optional<HandoverFrame> claimNewest()
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         return flow_.claimNewest();
     }
 
@@ -100,7 +100,7 @@ public:
     /// A stale identity or a missing frame-sized buffer returns a null image.
     QImage copy(const HandoverFrame& frame) const
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         if (!isConsuming(frame) || buffers_[std::size_t(frame.slot)].size() != frameBytes())
             return {};
         const QByteArray& buffer = buffers_[std::size_t(frame.slot)];
@@ -111,31 +111,31 @@ public:
 
     bool complete(const HandoverFrame& frame)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         return flow_.complete(frame);
     }
 
     int slotCount() const
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         return flow_.slotCount();
     }
 
     int inFlight() const
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         return flow_.inFlight();
     }
 
     int droppedFrames() const
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         return flow_.droppedFrames();
     }
 
     std::uint64_t lastPublishedSequence() const
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::scoped_lock lock(mutex_);
         return flow_.lastPublishedSequence();
     }
 
