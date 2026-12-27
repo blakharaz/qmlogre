@@ -114,6 +114,15 @@ inline qreal hostDprAfterRatioRequest(bool liveTarget, qreal requested, qreal ta
     return liveTarget ? normalizeDpr(targetDpr) : normalizeDpr(requested);
 }
 
+/// The ratio a size-only resize request carries. A ratio request still waiting
+/// to be applied (a deferred direct resize) has to win over the ratio the target
+/// currently has applied; otherwise a later size-only event would replace the
+/// pending ratio with the stale one and replay at the wrong physical resolution.
+inline qreal sizeOnlyResizeDpr(bool hasPendingResize, qreal pendingDpr, qreal appliedDpr)
+{
+    return normalizeDpr(hasPendingResize ? pendingDpr : appliedDpr);
+}
+
 /// The ratio QmlOverlayHost caches after resize(w, h, dpr). A non-positive size
 /// never commits the requested ratio; without a live target the normalized
 /// request is cached (initialize() will apply it), with one the target's

@@ -217,7 +217,20 @@ void QmlOverlayHost::detachSceneManager(Ogre::SceneManager* smgr)
 
 void QmlOverlayHost::resize(int w, int h)
 {
-    resize(w, h, mDpr);
+    if (!mTarget || !mTarget->isInitialized())
+    {
+        resize(w, h, mDpr);
+        return;
+    }
+    // Delegate a size-only event to the target's matching overload so a ratio
+    // request still pending as a deferred direct resize keeps its ratio instead
+    // of being replaced by the host's cached applied ratio.
+    if (w > 0 && h > 0)
+        mTarget->resize(w, h);
+    mDpr = hostDprAfterResize(true, w, h, mDpr, mTarget->devicePixelRatio(), mDpr);
+    if (w <= 0 || h <= 0)
+        return;
+    syncGeometryFromTarget();
 }
 
 void QmlOverlayHost::resize(int w, int h, qreal dpr)
