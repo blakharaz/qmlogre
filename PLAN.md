@@ -415,10 +415,12 @@ view → `blitFromMemory` (a second full-buffer copy into the texture's staging)
    (0 = the old shared pump) puts the QML pump (`renderIfDirty()` + the Ogre-context texture
    handover) on a second QTimer at its own rate, while `renderFrame()` draws the latest
    texture. The demo drives it with `u` (shared → 33 ms → 16 ms). Deliberately **not** a thread
-   split at the time: both timers fire on the host thread. Issue #94 later added a dedicated GL
-   render thread (§7d item 9) - the timers still fire on the host thread, but the GL context,
-   QRhi, scene-graph render and readback move to the worker. Verified live with a temporary probe
-   (33 → 0 → 33 applied mid-loop, Qt and SDL hosts, 0 error lines).
+   split at the time: both timers fire on the host thread. Verified live with a temporary probe
+   of that earlier split-timer implementation (33 → 0 → 33 applied mid-loop, Qt and SDL hosts,
+   0 error lines); the probe predates issue #94. Issue #94 later added a dedicated GL render
+   thread (§7d item 9) - the timers still fire on the host thread, but the GL context, QRhi,
+   scene-graph render and readback move to the worker. The threaded tree's SDL-host live run was
+   not measured (see below).
      VSync cap (issue #21): `Tick 120` on Vulkan still sits at 60 - the Vulkan RS honors
      VSync only at window creation (`RenderWindow::setVSyncEnabled` is the OgreMain no-op).
      `setVSyncEnabled(bool)` on the application context now passes the `vsync` miscParam at
@@ -675,7 +677,8 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
      frame silently as flow control; a failed GL read warns once);
      `readbackInto()` claims the newest slot on the scene thread and uploads it through Ogre
      without touching Qt's context. `QmlOverlayHost::renderFrame()` drains published slots at
-     the scene-frame boundary, so a separate 33 ms pump only affects when frames are started.
+     the scene-frame boundary, and `renderIfDirty()` also drains/uploads them on every separate
+     pump tick, so a split pump affects both frame starts and uploads.
    - **Lifecycle/resize:** `QOffscreenSurface` and `QOpenGLContext` are created on the host
      thread before the worker starts, then the context moves to the worker (thread start
      failure destroys them on the host); `resize()` recreates the FBO and slots via a blocking
@@ -695,8 +698,10 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
      `failed to initialize the QML overlay`. Legacy GL (`--renderer='OpenGL Rendering
      Subsystem'`, 20 frames), Vulkan readback (20 frames) and Vulkan `--direct` (20 frames,
      `Overlay path: direct`) all exit 0 with the expected paths; GL3+ `--direct` falls back to
-     readback (expected). `scripts/verify-installed-package.sh` and
-     `scripts/verify-dependency-paths.sh` both exit 0. A temporary in-app
+     readback (expected). `scripts/verify-dependency-paths.sh` exits 0. The first
+     cold `scripts/verify-installed-package.sh` run hit its 5 s consumer timeout before
+     `consumer: window mapped`; an 8 s run reached both readiness markers, and warm
+     automatic and explicit-prefix runs both exited 0 with 509 log lines. A temporary in-app
      probe on the first threaded slot upload measured **142,016 non-transparent pixels
      (of 786,432) at 1024x768**, confirming the worker-side QML render reaches the CPU slot
      (probe removed after the run). A temporary live-resize probe (host `resize(800x600, 1.0)`,

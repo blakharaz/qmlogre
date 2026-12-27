@@ -65,8 +65,9 @@ public:
     void renderIfDirty();
 
     /// Uploads the newest frame published by a dedicated-thread backend without
-    /// requesting another QML render. The host calls this on every scene frame;
-    /// it is a no-op for the synchronous and direct paths.
+    /// requesting another QML render. The host calls this on every scene frame,
+    /// and renderIfDirty() also calls it on a separate overlay-pump tick; it is
+    /// a no-op for the synchronous and direct paths.
     void uploadPendingFrame();
 
     /// True when Qt Quick's GL context, QRhi, sync/render and readback run on a

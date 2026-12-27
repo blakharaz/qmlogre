@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QThread>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -47,6 +48,10 @@ public:
     /// it. A full slot pool skips the frame instead of overwriting a live one.
     QImage readback() override;
 
+    /// Worker/scene-thread failure state for the two handover stages. The flags
+    /// are atomic because the producer and consumer run on different threads.
+    bool frameHandoverFailed(FrameHandoverStage stage) const override;
+
     /// Scene-thread-side upload: claim the newest published slot and write it to
     /// the Ogre buffer. No Qt object or Qt GL call is made on this thread.
     bool readbackInto(Ogre::HardwarePixelBuffer& buf) override;
@@ -70,6 +75,8 @@ private:
     bool mWorkerResourcesReleased = false;
     bool mUploadWarningReported = false;
     bool mReadbackFailedWarningReported = false;
+    std::atomic<bool> mReadbackFailed{false};
+    std::atomic<bool> mUploadFailed{false};
 
     /// Releases the worker-owned FBO/QRhi with the GL context current and moves
     /// the context back to the host thread. Only called on the worker.

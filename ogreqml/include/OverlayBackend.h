@@ -23,6 +23,13 @@ namespace Ogre
     class HardwarePixelBuffer;
 } // namespace Ogre
 
+/// The stage of a threaded CPU handover that reported a detected failure.
+enum class FrameHandoverStage
+{
+    Readback, ///< producer: GL readback/slot publication on the worker
+    Upload    ///< consumer: CPU slot upload on the scene thread
+};
+
 /// The driver-specific half of the QML overlay: everything that has to know which
 /// graphics API Qt Quick and Ogre are speaking.
 ///
@@ -32,9 +39,11 @@ namespace Ogre
 /// (QQuickRenderControl, the QML engine, input forwarding, the Ogre manual texture
 /// and the panel UV) is render-system agnostic and stays there.
 ///
-/// The current implementation is CPU-readback based: `readbackInto()` fuses the
-/// readback and the texture upload (GL backends read straight into the locked Ogre
-/// buffer; the default keeps the portable `readback()` + `blitFromMemory` pair).
+/// The synchronous CPU-readback implementations fuse `readbackInto()` with the
+/// texture upload (GL backends read straight into the locked Ogre buffer; the
+/// default keeps the portable `readback()` + `blitFromMemory` pair). A
+/// dedicated-thread GL backend instead uses `readback()` on its worker to publish
+/// a CPU slot and `readbackInto()` on the scene thread to upload that slot.
 /// Direct texture sharing (PLAN.md §7 stretch) is the second implementation of this
 /// seam: the scene graph is pointed at the Ogre texture itself
 /// (`renderTargetForOgreTexture()`) and no readback ever happens, which is exactly
@@ -140,8 +149,20 @@ public:
     /// GL backends return a VIEW on the backend's own
     /// buffer - it is valid only until the next readback() or resize(), so callers
     /// upload immediately. The row order is described by readbackIsBottomUp();
-    /// readbackInto() is the intended fused entry point.
+    /// readbackInto() is the intended fused entry point for synchronous backends.
+    /// A dedicated-thread backend uses this on its worker to publish a CPU slot;
+    /// the scene thread must then call readbackInto() to upload that slot.
     virtual QImage readback() = 0;
+
+    /// Reports a detected failure at one stage of a threaded CPU handover. The
+    /// synchronous default is false: those backends report failure through the
+    /// bool result of readback()/readbackInto() directly. Dedicated-thread
+    /// backends use this to distinguish an empty drain or intentional full-slot
+    /// skip (no failure) from a failed frame that the owner should retry.
+    virtual bool frameHandoverFailed(FrameHandoverStage) const
+    {
+        return false;
+    }
 
     /// Makes the *Ogre* render window's context current. Required before touching
     /// an Ogre texture from application code (`blitFromMemory`), since that context
@@ -152,9 +173,14 @@ public:
     /// and report success.
     virtual bool activateOgreContext() = 0;
 
-    /// Readback and upload in one entry point: writes the last create()/resize()
-    /// frame straight into the Ogre texture buffer, into its top-left `w x h`
-    /// region (the texture may be a larger grow-only allocation). What lands is
+    /// Readback and upload in one entry point for synchronous backends: writes
+    /// the last create()/resize() frame straight into the Ogre texture buffer,
+    /// into its top-left `w x h` region (the texture may be a larger grow-only
+    /// allocation). A dedicated-thread backend is explicitly two-phase instead:
+    /// its worker must first call readback() and publish a CPU slot, then this
+    /// method uploads the newest published slot on the scene thread. Calling
+    /// readbackInto() without that producer step is a false/no-frame result, not
+    /// an upload. What lands is
     /// premultiplied A8R8G8B8 - the upload convention of the whole seam, matching
     /// the panel material's ONE/ONE_MINUS_SRC_ALPHA blend. **Precondition:** `buf`
     /// is a `PF_A8R8G8B8` buffer (the format the component allocates). The fused
@@ -169,9 +195,10 @@ public:
     /// backends without a fused path: `readback()` (converting to premultiplied
     /// if the backend returned straight alpha) plus one `blitFromMemory()` of its
     /// image. Returns whether the handover was completed with a usable
-    /// destination: false on any refusal or *detected* failure (the reason is
-    /// logged by the backend), so a caller counting produced frames does not
-    /// count one the panel never received. What a backend can detect differs:
+    /// destination: false on any refusal, an empty threaded drain, or *detected*
+    /// failure (the reason is logged by the backend), so a caller counting produced
+    /// frames does not count one the panel never received. What a backend can
+    /// detect differs:
     /// the ES tier checks every read here, while desktop GL relies on the
     /// core-guaranteed format/type pair and deliberately does not call
     /// glGetError() per frame - that implicit sync is what the fused path was

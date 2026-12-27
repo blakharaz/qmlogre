@@ -64,27 +64,33 @@ logged at startup as `Overlay path: direct (…)` or
 
 The naive pipeline did a `glReadPixels` per row (to undo bottom-up order), a
 QImage view, then `blitFromMemory` into the texture's staging buffer — several
-full-buffer copies per dirty frame. The GL path now fuses these:
+full-buffer copies per dirty frame. The synchronous GL path fuses these:
 `OverlayBackend::readbackInto(HardwarePixelBuffer&)` reads **once, pitched,
 straight into the locked Ogre buffer**; the vertical flip lives in the panel's
-inverted UV rect instead of in the copy. `readbackIsBottomUp()` tells the core
-which way the backend reads. The whole seam has one agreed pixel format:
+inverted UV rect instead of in the copy. The dedicated-thread GL path instead
+reads into a CPU buffer on its worker, copies through flow-controlled frame
+slots, and then `readbackInto()` uploads the newest slot into Ogre's buffer on
+the scene thread. Both paths keep GL's bottom-up row order, reported by
+`readbackIsBottomUp()`. The whole seam has one agreed pixel format:
 premultiplied A8R8G8B8 (`QImage::Format_ARGB32_Premultiplied` on the Qt side,
 `PF_A8R8G8B8` on the Ogre side). A backend that does not override the fused
 method automatically gets the portable two-step form.
 
 The frame loop is timer-driven, not `Root::startRendering()`. By default one
 QTimer pumps "QML if dirty, then Ogre". `QmlOverlayHost::setOverlayPumpInterval(ms)`
-splits the two rates — the QML pump (render + texture handover) runs on a second
-QTimer — while **both timers stay on the host thread**. For the Vulkan backends
-that means the two render systems are never driven concurrently and only their
-rates are decoupled. OpenGL readback on Qt 6.8+ uses the dedicated render thread
-(`ThreadedGlBackend`: Qt's `QQuickRenderControl::prepareThread()` split — the GL
-context, QRhi, `sync`/`render`/readback run on one worker, while QML object
-lifetime, `polishItems()` and input stay on the GUI thread); the host only
-drains flow-controlled CPU slots at the frame boundary and uploads them to
-Ogre's texture. The demo exposes the rate split (`Tick 120` / `UI 30` toggles)
-so the cost of each side is measurable.
+splits the two rates — the QML pump (`renderIfDirty()`, including its texture
+handover) runs on a second QTimer — while **both timers stay on the host thread**.
+For the Vulkan backends that means the two render systems are never driven
+concurrently and only their rates are decoupled. OpenGL readback on Qt 6.8+ uses
+the dedicated render thread (`ThreadedGlBackend`: Qt's
+`QQuickRenderControl::prepareThread()` split — the GL context, QRhi,
+`sync`/`render`/readback run on one worker, while QML object lifetime,
+`polishItems()` and input stay on the GUI thread). With a separate overlay pump,
+`renderIfDirty()` also drains and uploads published CPU slots on every pump tick;
+the scene-frame `renderFrame()` drains them again at the frame boundary. Thus the
+split pump affects frame starts **and** uploads, not just frame starts. The demo
+exposes the rate split (`Tick 120` / `UI 30` toggles) so the cost of each side is
+measurable.
 
 ## Layering
 

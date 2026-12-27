@@ -16,6 +16,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QQmlContext>
 #include <QQuickGraphicsConfiguration>
@@ -97,7 +98,8 @@ QmlRenderTarget::~QmlRenderTarget()
             // and the QML context is not shared with Ogre's. The worker has
             // stopped and moved the context back; drain/activate on the host.
             drained = mBackend->waitForPendingFrames();
-            activateOgreContext();
+            const bool contextActive = mBackend->activateOgreContext();
+            drained = teardownMayReleaseTextures(drained, contextActive);
         }
     }
     else
@@ -121,7 +123,8 @@ QmlRenderTarget::~QmlRenderTarget()
             // provide Ogre's context here, so drain in-flight direct frames and
             // activate it before releasing the textures; the backend is freed after.
             drained = mBackend->waitForPendingFrames();
-            activateOgreContext();
+            const bool contextActive = mBackend->activateOgreContext();
+            drained = teardownMayReleaseTextures(drained, contextActive);
         }
     }
 
@@ -134,7 +137,7 @@ QmlRenderTarget::~QmlRenderTarget()
         // The queue state is unknown: freeing the images now could race in-flight
         // work. Keep them registered in Ogre's TextureManager instead of releasing
         // them here; Ogre owns their eventual release.
-        qWarning() << "QmlRenderTarget: teardown could not drain in-flight direct frames;"
+        qWarning() << "QmlRenderTarget: teardown could not drain frames or activate an Ogre context;"
                       " leaving the overlay textures registered";
 
     mFrameInFlight.store(false);
@@ -609,8 +612,13 @@ void QmlRenderTarget::uploadPendingFrame()
 {
     if (!mInitialized || !isThreaded() || isDirect())
         return;
-    if (updateOgreTexture())
+    const bool uploaded = updateOgreTexture();
+    if (uploaded)
         ++mOverlayFrames;
+    else if (threadedHandoverNeedsRetry(uploaded, mBackend->frameHandoverFailed(FrameHandoverStage::Upload)))
+        // The worker reported no usable frame and the scene-side upload failed;
+        // an idle UI would otherwise stay stale until the next QML event.
+        mDirty = true;
 }
 
 bool QmlRenderTarget::renderThreadedFrame()
@@ -622,48 +630,56 @@ bool QmlRenderTarget::renderThreadedFrame()
     }
 
     const ThreadedFramePump pump;
-    const bool started = pump.run([this] { mRenderControl->polishItems(); },
-                                  [this]
-                                  {
-                                      if (!mBackend->makeCurrent())
-                                      {
-                                          qWarning()
-                                              << "QmlRenderTarget: failed to make QML context current for render";
-                                          return false;
-                                      }
-                                      mRenderControl->beginFrame();
-                                      if (!mRenderControl->sync())
-                                          qWarning() << "QmlRenderTarget: scene graph sync failed";
-                                      // The context stays current on the render thread across the whole
-                                      // beginFrame/sync/render/endFrame sequence (matching Qt's threaded
-                                      // render-control reference); the finish half releases it.
-                                      return true;
-                                  },
-                                  [this]
-                                  {
-                                      // Runs later on the render thread, after the GUI thread was released
-                                      // from sync(). The UI/scene render can overlap with Ogre's frame.
-                                      mRenderControl->render();
-                                      mRenderControl->endFrame();
-                                      // ThreadedGlBackend::readback() reads the FBO into a flow-controlled
-                                      // CPU slot; readbackInto() uploads it later on the scene thread. A
-                                      // full slot pool is expected backpressure (the worker skips this
-                                      // frame), so no per-frame warning here.
-                                      mBackend->readback();
-                                      mBackend->doneCurrent();
-                                      mFrameInFlight.store(false);
-                                  },
-                                  [this]
-                                  {
-                                      // finish could not be queued after beginFrame+sync:
-                                      // close the begun frame on the worker where the context is still
-                                      // current so the next frame can begin cleanly.
-                                      mRenderControl->endFrame();
-                                      mBackend->doneCurrent();
-                                      mFrameInFlight.store(false);
-                                  },
-                                  [this](const std::function<void()>& fn) { return runOnRenderThread(fn); },
-                                  [this](const std::function<void()>& fn) { return postToRenderThread(fn); });
+    const bool started =
+        pump.run([this] { mRenderControl->polishItems(); },
+                 [this]
+                 {
+                     if (!mBackend->makeCurrent())
+                     {
+                         qWarning() << "QmlRenderTarget: failed to make QML context current for render";
+                         return false;
+                     }
+                     mRenderControl->beginFrame();
+                     if (!mRenderControl->sync())
+                         qWarning() << "QmlRenderTarget: scene graph sync failed";
+                     // The context stays current on the render thread across the whole
+                     // beginFrame/sync/render/endFrame sequence (matching Qt's threaded
+                     // render-control reference); the finish half releases it.
+                     return true;
+                 },
+                 [this]
+                 {
+                     // Runs later on the render thread, after the GUI thread was released
+                     // from sync(). The UI/scene render can overlap with Ogre's frame.
+                     mRenderControl->render();
+                     mRenderControl->endFrame();
+                     // ThreadedGlBackend::readback() reads the FBO into a flow-controlled
+                     // CPU slot; readbackInto() uploads it later on the scene thread. A
+                     // full slot pool is expected backpressure (the worker skips this
+                     // frame), so no per-frame warning here. A detected readback
+                     // failure is different: notify the GUI thread and re-arm mDirty
+                     // there rather than writing host state from this worker.
+                     const QImage frame = mBackend->readback();
+                     if (threadedHandoverNeedsRetry(!frame.isNull(),
+                                                    mBackend->frameHandoverFailed(FrameHandoverStage::Readback)))
+                         // The post can only fail while this object is already being
+                         // destroyed (Qt then drops the pending event), and a dying
+                         // target has nothing left to retry.
+                         (void)QMetaObject::invokeMethod(this, [this] { mDirty = true; }, Qt::QueuedConnection);
+                     mBackend->doneCurrent();
+                     mFrameInFlight.store(false);
+                 },
+                 [this]
+                 {
+                     // finish could not be queued after beginFrame+sync:
+                     // close the begun frame on the worker where the context is still
+                     // current so the next frame can begin cleanly.
+                     mRenderControl->endFrame();
+                     mBackend->doneCurrent();
+                     mFrameInFlight.store(false);
+                 },
+                 [this](const std::function<void()>& fn) { return runOnRenderThread(fn); },
+                 [this](const std::function<void()>& fn) { return postToRenderThread(fn); });
 
     if (!started)
         mFrameInFlight.store(false);
@@ -733,13 +749,12 @@ bool QmlRenderTarget::updateOgreTexture()
         return false;
     }
 
-    // Fused handover (PLAN.md §7c, issues #17-#19): the backend writes the frame
-    // into the locked texture buffer itself and owns the context handover around
-    // it. Backends without a fused path keep the portable baseline through the
-    // default implementation (readback() + blitFromMemory), so nothing here has
-    // to know which form ran. The result says whether a complete frame reached
-    // the texture: a refusal or failed read is reported by the backend and must
-    // not be counted as a produced frame by renderIfDirty().
+    // Synchronous backends fuse readback and upload in readbackInto(); a
+    // dedicated-thread backend has already published a CPU slot through
+    // readback() on its worker, so this call only uploads that slot on the scene
+    // thread. The result says whether a complete frame reached the texture: an
+    // empty drain, refusal or failed read must not be counted as a produced
+    // frame by renderIfDirty()/uploadPendingFrame().
     return mBackend->readbackInto(*mTexture->getBuffer());
 }
 

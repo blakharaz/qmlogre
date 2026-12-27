@@ -22,10 +22,12 @@ namespace Ogre
 /// QML on OpenGL: our own GL context + offscreen surface, a w x h FBO handed to the
 /// scene graph as render target, and the CPU readback of that FBO.
 ///
-/// The two render systems meet through the CPU frame: readbackInto() writes it
-/// into an Ogre pixel buffer (fused: glReadPixels lands in the locked buffer),
-/// readback() hands back the same pixels as a QImage for callers that upload
-/// themselves. What differs per render system is how (or whether) Ogre's own
+/// The two render systems meet through the CPU frame: on the synchronous path
+/// readbackInto() writes it into an Ogre pixel buffer (fused: glReadPixels lands
+/// in the locked buffer), while readback() hands back the same pixels as a QImage
+/// for callers that upload themselves. The threaded subclass publishes readback()
+/// on its worker and overrides readbackInto() to upload that CPU slot instead.
+/// What differs per render system is how (or whether) Ogre's own
 /// context has to be activated, so `activateOgreContext()` is left to the
 /// subclasses: GlBackend (GL3+/legacy GL) and VulkanBackend.
 class ThreadedGlBackend;
@@ -123,6 +125,12 @@ private:
     /// FBO, resized only when the FBO size changes - never per frame.
     QByteArray mPixelBuf;
 
+    /// Per-instance warning state. A function-static flag would be shared by
+    /// every backend and could be touched concurrently by different workers.
+    bool mEsReadbackWarningReported = false;
+    bool mSmallDestinationWarningReported = false;
+    bool mFormatWarningReported = false;
+
     /// Reads the current FBO rect (bottom-up, readbackIsBottomUp()) into `dst`.
     /// Desktop GL: one glReadPixels, pitched destinations via GL_PACK_ROW_LENGTH
     /// (probe-measured honoured on this Mesa). ES contexts delegate to
@@ -135,7 +143,7 @@ private:
     /// guarantees (GL_EXT_read_format_bgra when reported, else GL_RGBA with an
     /// in-place R/B swap), then one glGetError() - the only tier where checking
     /// is affordable, and the reason readFboRect() can report a failed read.
-    bool readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes) const;
+    bool readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes);
 
     /// Does this context accept the pixel read form readFboRect() would use?
     /// Desktop GL: yes, the pair is core. ES: one 1x1 probe, cached for the

@@ -276,7 +276,7 @@ bool QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
     return ok;
 }
 
-bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes) const
+bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes)
 {
     // ES contexts have no GL_PACK_ROW_LENGTH, and GL_BGRA with
     // GL_UNSIGNED_INT_8_8_8_8_REV is not a valid ES read pair either:
@@ -310,10 +310,10 @@ bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, 
         // Warn once: a permanently rejected form is already caught by
         // readFormatUsable() before any upload starts, so reaching this every
         // frame means one context-level failure repeating - no use flooding the log.
-        if (static bool warned = false; !warned)
+        if (!mEsReadbackWarningReported)
         {
             qWarning() << "QtGlBackend: ES glReadPixels failed - overlay may show stale pixels";
-            warned = true;
+            mEsReadbackWarningReported = true;
         }
     }
     return ok;
@@ -366,11 +366,11 @@ bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     // grow-only allocation is always large enough; this is for direct callers.
     if (int(buf.getWidth()) < mWidth || int(buf.getHeight()) < mHeight)
     {
-        if (static bool warned = false; !warned)
+        if (!mSmallDestinationWarningReported)
         {
             qWarning() << "QtGlBackend: overlay texture is smaller than the frame -"
                           " the fused readback needs a full-size destination";
-            warned = true;
+            mSmallDestinationWarningReported = true;
         }
         return false;
     }
@@ -389,11 +389,11 @@ bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     // swapped channels or a misread alpha.
     if (buf.getFormat() != Ogre::PF_A8R8G8B8)
     {
-        if (static bool warned = false; !warned)
+        if (!mFormatWarningReported)
         {
             qWarning() << "QtGlBackend: the overlay texture must use PF_A8R8G8B8 -"
                           " the fused readback writes exactly that layout";
-            warned = true;
+            mFormatWarningReported = true;
         }
         return false;
     }

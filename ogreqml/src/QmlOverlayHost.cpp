@@ -374,8 +374,9 @@ void QmlOverlayHost::applyPumpTimer()
                                                    return;
                                                mTarget->renderIfDirty();
                                                // The pump decouples rates. For a threaded GL backend the render and
-                                               // readback are queued on the worker; the scene-frame boundary drains
-                                               // published slots as well.
+                                               // readback are queued on the worker; renderIfDirty() drains/uploads
+                                               // published slots on this pump tick too, and the scene-frame boundary
+                                               // drains them as well.
                                                mTarget->activateOgreContext();
                                            });
     }

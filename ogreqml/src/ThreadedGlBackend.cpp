@@ -188,7 +188,9 @@ void ThreadedGlBackend::releaseWorkerResources()
     mPixelBuf.clear();
     mReadFormatChecked = false;
     mReadFormatOk = false;
-    mWin = nullptr;
+    // Keep mWin/mWinName until destroyContextAndSurface(): QmlRenderTarget
+    // destroys Ogre textures on the host after the worker stops and needs
+    // activateOgreContext() to restore Ogre's own context first.
     mWorkerResourcesReleased = true;
 }
 
@@ -227,6 +229,11 @@ QQuickGraphicsDevice ThreadedGlBackend::graphicsDevice() const
     return QtGlBackend::graphicsDevice();
 }
 
+bool ThreadedGlBackend::frameHandoverFailed(FrameHandoverStage stage) const
+{
+    return stage == FrameHandoverStage::Readback ? mReadbackFailed.load() : mUploadFailed.load();
+}
+
 QQuickRenderTarget ThreadedGlBackend::resize(int w, int h)
 {
     QQuickRenderTarget target = QtGlBackend::resize(w, h);
@@ -247,6 +254,7 @@ QQuickRenderTarget ThreadedGlBackend::resize(int w, int h)
 
 QImage ThreadedGlBackend::readback()
 {
+    mReadbackFailed.store(false);
     const auto token = mSlots.acquireForWriting();
     if (!token.has_value())
         return {}; // both slots are published or consumed: skip, never overwrite
@@ -258,6 +266,7 @@ QImage ThreadedGlBackend::readback()
     if (source.isNull())
     {
         // A full slot pool is normal flow control; a failed GL read is not.
+        mReadbackFailed.store(true);
         if (!mReadbackFailedWarningReported)
         {
             mReadbackFailedWarningReported = true;
@@ -268,6 +277,7 @@ QImage ThreadedGlBackend::readback()
     }
     if (!mSlots.write(*token, source) || !mSlots.publish(*token))
     {
+        mReadbackFailed.store(true);
         mSlots.abort(*token);
         return {};
     }
@@ -280,6 +290,7 @@ QImage ThreadedGlBackend::readback()
 
 bool ThreadedGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
 {
+    mUploadFailed.store(false);
     const auto claimed = mSlots.claimNewest();
     if (!claimed.has_value())
         return false; // no newly published frame: the previous texture stays valid
@@ -287,10 +298,14 @@ bool ThreadedGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
 
     const QImage image = mSlots.copy(*claimed);
     if (image.isNull())
+    {
+        mUploadFailed.store(true);
         return false;
+    }
 
     if (int(buf.getWidth()) < image.width() || int(buf.getHeight()) < image.height())
     {
+        mUploadFailed.store(true);
         if (!mUploadWarningReported)
         {
             qWarning() << "ThreadedGlBackend: overlay texture is smaller than the published frame";
@@ -300,6 +315,7 @@ bool ThreadedGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     }
     if (buf.getFormat() != Ogre::PF_A8R8G8B8)
     {
+        mUploadFailed.store(true);
         if (!mUploadWarningReported)
         {
             qWarning() << "ThreadedGlBackend: the overlay texture must use PF_A8R8G8B8";
@@ -313,6 +329,7 @@ bool ThreadedGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     const Ogre::PixelBox& dst = buf.lock(Ogre::Box(0, 0, w, h), Ogre::HardwareBuffer::HBL_WRITE_ONLY);
     if (!dst.data)
     {
+        mUploadFailed.store(true);
         qWarning() << "ThreadedGlBackend: could not lock the overlay texture buffer";
         buf.unlock();
         return false;
@@ -328,6 +345,8 @@ bool ThreadedGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     // The Ogre context belongs to the scene thread, not the Qt worker. Activate
     // it only for unlock(), which performs the actual GL texture upload.
     const bool activated = activateOgreContext();
+    if (!activated)
+        mUploadFailed.store(true);
     buf.unlock();
     return activated;
 }
