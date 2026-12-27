@@ -707,10 +707,40 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
      (probe removed after the run). A temporary live-resize probe (host `resize(800x600, 1.0)`,
      33 ms pump, `resize(800x600, 1.25)`, `resize(1024x768, 1.0)`, `resize(640x480, 1.0)`
      mid-run, 300 frames) exited 0 with 10 overlay frames and no warnings (probe removed).
-   - **Not measured:** visual appearance (always the user's checklist), SDL-host live run in
-     this environment (baseline `--windowing=sdl` on `main` also stalls at EGL init before the
-     overlay), and real drag-resize under a compositor (the resize path was exercised by the
-     in-app probe).
+   - **Not measured:** visual appearance (always the user's checklist - later user-verified
+     live on GL3+, see the addendum below), SDL-host live run in this environment (baseline
+     `--windowing=sdl` on `main` also stalls at EGL init before the overlay), and real
+     drag-resize under a compositor (probe-only when written; user-verified live afterwards).
+   - **Manual-verification addendum (user checklist, all through `run.sh`):** the GL3+
+     threaded run passed the visual checklist - crisp overlay, live UI-event updates including
+     both input-ownership directions, compositor drag-resize without stale regions - and
+     closed exit 0 with zero overlay warnings. The heavy+spin legacy-GL fps question (first
+     manual observation: ~2 fps) was settled with an A/B: baseline `main` (detached worktree
+     at `46b77b5`, fused path) vs this tree (threaded), both Release, `demo/` byte-identical
+     (empty diff), same launcher and same HUD counters. User-read HUD numbers on **both**
+     trees: **App 4 / UI 4 at the Tick-60 target, App 2 / UI 2 at Tick 120**; both runs exit
+     0 with clean logs. The low heavy-scene fps on legacy GL is therefore a pre-existing
+     characteristic of that renderer on this machine (GL3+ heavy stays 31-34 per #56; legacy
+     GL had no recorded baseline before this), **not** a #94 regression - and UI == App at
+     both rates shows the threaded handover follows every app frame even at 2 fps. That
+     Tick 120 measures lower than Tick 60 on the legacy path is identical on both trees and
+     likewise pre-existing; not chased (out of #94 scope). The Vulkan runs log `Stencil
+     shadows were requested, but this device does not have a hardware stencil` - a
+     device-capability message at scene setup (shadows disabled there, not an overlay fault)
+     - and the user's "Tick 120 makes no difference, 60 all the time" observation on Vulkan
+     matches the #21 record (runtime `setVSyncEnabled` is a creation-time no-op there). The
+     `--no-vsync` lift check then closed that loop: a run with the flag (creation log shows
+     `miscParams: ... vsync=false`) read **App 125** on Tick 120 (user-read HUD, ~the 8 ms
+     timer's nominal 120 within the counter's window quantization), where the vsync run had
+     held 60 - the mechanism is confirmed; exit 0, clean log. The Vulkan `--direct` manual
+     check then passed:
+     in the first direct run the user could not focus the "Type here" field after cycling
+     input ownership (the log shows repeated mouse/keyboard handovers); in a second run with
+     default overlay ownership - no handover lines at all - the same click focused it and
+     took text immediately. The ownership design explains it (scene-owned mouse: no click
+     reaches the overlay; a keys handover releases the field focus and does not restore it -
+     both documented in `overlay.qml`), the PR diff touches no input plumbing, and this path
+     runs none of the threaded GL code; both direct runs exited 0 with clean logs.
 
 ### 8. Portability seam: `OverlayBackend`  (done; no behaviour change)
 - [x] `OverlayBackend.h` — the driver-specific contract: `graphicsApi()`,
