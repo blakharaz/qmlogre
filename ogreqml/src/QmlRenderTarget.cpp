@@ -659,9 +659,10 @@ bool QmlRenderTarget::renderThreadedFrame()
                      // frame), so no per-frame warning here. A detected readback
                      // failure is different: notify the GUI thread and re-arm mDirty
                      // there rather than writing host state from this worker.
-                     const QImage frame = mBackend->readback();
-                     if (threadedHandoverNeedsRetry(!frame.isNull(),
-                                                    mBackend->frameHandoverFailed(FrameHandoverStage::Readback)))
+                     // readback() runs unconditionally (it publishes the CPU
+                     // slot); the init-statement only narrows the frame's scope.
+                     if (const QImage frame = mBackend->readback(); threadedHandoverNeedsRetry(
+                             !frame.isNull(), mBackend->frameHandoverFailed(FrameHandoverStage::Readback)))
                          // The post can only fail while this object is already being
                          // destroyed (Qt then drops the pending event), and a dying
                          // target has nothing left to retry.

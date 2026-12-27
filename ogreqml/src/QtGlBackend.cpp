@@ -305,16 +305,13 @@ bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, 
     // not, so it is reported (warn once - the cause does not flip) and the
     // caller decides what to do with a half-written destination.
     const bool ok = gl->glGetError() == GL_NO_ERROR;
-    if (!ok)
+    // Warn once: a permanently rejected form is already caught by
+    // readFormatUsable() before any upload starts, so reaching this every
+    // frame means one context-level failure repeating - no use flooding the log.
+    if (!ok && !mEsReadbackWarningReported)
     {
-        // Warn once: a permanently rejected form is already caught by
-        // readFormatUsable() before any upload starts, so reaching this every
-        // frame means one context-level failure repeating - no use flooding the log.
-        if (!mEsReadbackWarningReported)
-        {
-            qWarning() << "QtGlBackend: ES glReadPixels failed - overlay may show stale pixels";
-            mEsReadbackWarningReported = true;
-        }
+        qWarning() << "QtGlBackend: ES glReadPixels failed - overlay may show stale pixels";
+        mEsReadbackWarningReported = true;
     }
     return ok;
 }
