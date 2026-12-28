@@ -66,10 +66,19 @@ public:
     /// doneCurrent(). On failure nothing is current.
     virtual bool create(Ogre::RenderWindow* win, int w, int h) = 0;
 
-    /// Recreates the render target for the new size and returns it, still with the
-    /// device current; the old one is released. The caller hands the result to
-    /// QQuickWindow::setRenderTarget() - the previous target is owned by the scene
-    /// graph, which still holds a reference to it until this call.
+    /// Recreates the render target for the new size and returns it; the old one
+    /// is released. The caller hands the result to QQuickWindow::setRenderTarget()
+    /// - the previous target is owned by the scene graph, which still holds a
+    /// reference to it until this call.
+    ///
+    /// Postcondition differs by backend: a synchronous backend leaves the device
+    /// current on return (the caller releases it with doneCurrent()). A
+    /// dedicated-thread backend owns its device on the worker thread, so a caller
+    /// must invoke resize() on that worker (runOnDedicatedThread()) and the
+    /// backend releases the device again before returning the value-typed target
+    /// (the QQuickWindow lives on the GUI thread). A caller that needs the device
+    /// current afterwards must re-bind it in the same worker callback with
+    /// makeCurrent() and check the result.
     virtual QQuickRenderTarget resize(int w, int h) = 0;
 
     /// Device and target describing the current render target, for

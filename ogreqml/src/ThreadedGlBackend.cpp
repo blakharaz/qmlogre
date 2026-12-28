@@ -324,6 +324,16 @@ bool ThreadedGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
         return false;
     }
 
+    // The Ogre context belongs to the scene thread, not the Qt worker, and
+    // unlock() uploads through it. Check it before taking the lock: a failed
+    // activation then returns without an open lock, so unlock() never runs on
+    // whatever context the scene thread happens to have (or none).
+    if (!activateOgreContext())
+    {
+        mUploadFailed.store(true);
+        return false;
+    }
+
     const int w = image.width();
     const int h = image.height();
     const Ogre::PixelBox& dst = buf.lock(Ogre::Box(0, 0, w, h), Ogre::HardwareBuffer::HBL_WRITE_ONLY);
@@ -342,11 +352,7 @@ bool ThreadedGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     for (int row = 0; row < h; ++row)
         std::memcpy(destination + size_t(row) * dstRowBytes, image.constScanLine(row), size_t(w) * 4);
 
-    // The Ogre context belongs to the scene thread, not the Qt worker. Activate
-    // it only for unlock(), which performs the actual GL texture upload.
-    const bool activated = activateOgreContext();
-    if (!activated)
-        mUploadFailed.store(true);
+    // Context is active (checked before lock); unlock() performs the upload.
     buf.unlock();
-    return activated;
+    return true;
 }

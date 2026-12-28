@@ -135,7 +135,8 @@ private:
 
 /// Ends a headless smoke run after a render-loop frame budget (issue #4). Counts
 /// composited frames, and once the budget is reached applies the SmokeRules decision
-/// (pass iff the overlay pump produced a frame) and asks Ogre to end the loop. The
+/// (pass iff the overlay pump produced a frame; the threaded path may wait out its
+/// bounded first-upload grace past the budget) and asks Ogre to end the loop. The
 /// decision logic itself is `SmokeRules::evaluate` (headless-tested); this class is
 /// the Ogre/display half that reads the two real counters: the render-loop frame
 /// count here, and `QmlRenderTarget::overlayFrames()` (§7c's pump counter).
@@ -144,8 +145,9 @@ class SmokeWatch : public Ogre::FrameListener
 public:
     /// Self-registers as a frame listener (like FpsCounters): it lives between
     /// `initApp()` and the end of the run in main.cpp.
-    SmokeWatch(int frameBudget, Ogre::Root* root, QmlRenderTarget* overlay, bool quitAtBudget)
-        : mBudget(frameBudget), mRoot(root), mOverlay(overlay), mQuitAtBudget(quitAtBudget)
+    SmokeWatch(int frameBudget, int startupGraceFrames, Ogre::Root* root, QmlRenderTarget* overlay, bool quitAtBudget)
+        : mBudget(frameBudget), mStartupGraceFrames(startupGraceFrames), mRoot(root), mOverlay(overlay),
+          mQuitAtBudget(quitAtBudget)
     {
         mRoot->addFrameListener(this);
     }
@@ -170,7 +172,7 @@ public:
         using enum SmokeRules::Decision; // the four decision names appear below
         ++mComposited;
         const SmokeRules::Decision decision =
-            SmokeRules::evaluate(mBudget, mComposited, mOverlay ? mOverlay->overlayFrames() : 0);
+            SmokeRules::evaluate(mBudget, mComposited, mOverlay ? mOverlay->overlayFrames() : 0, mStartupGraceFrames);
         if (decision == Continue || decision == NotRequested)
             return true;
 
@@ -182,7 +184,8 @@ public:
                                  .arg(mComposited)
                                  .arg(mOverlay ? mOverlay->overlayFrames() : 0)
                                  .arg(mBudget);
-        // `--exit` ends the process at the budget; without it the verdict is logged
+        // `--exit` ends the process when the verdict is reached (at the budget, or
+        // at the end of the threaded startup grace); without it the verdict is logged
         // and the window stays open for a human to look at (the decision is read off
         // exitCode() when the run finally ends).
         if (mQuitAtBudget)
@@ -202,6 +205,7 @@ public:
 
 private:
     int mBudget;
+    int mStartupGraceFrames;
     Ogre::Root* mRoot;
     QmlRenderTarget* mOverlay;
     bool mQuitAtBudget;
@@ -780,8 +784,13 @@ template <typename App> int runApp(const AppSettings& settings)
     // SmokeWatch then reads 0 overlay frames and the run correctly fails.
     std::unique_ptr<SmokeWatch> smoke;
     if (SmokeRules::armed(settings.frames))
-        smoke =
-            std::make_unique<SmokeWatch>(settings.frames, context.getRoot(), context.overlay(), settings.exitOnFrames);
+        smoke = std::make_unique<SmokeWatch>(
+            settings.frames,
+            // The dedicated render thread publishes its first frame asynchronously;
+            // allow a bounded grace past the budget for that upload (a failed or
+            // synchronous overlay keeps the immediate verdict).
+            context.overlay() && context.overlay()->isThreaded() ? SmokeRules::threadedUploadGraceFrames : 0,
+            context.getRoot(), context.overlay(), settings.exitOnFrames);
 
     // Tick 120 re-rates the component's shared loop (8 ms). A 60 Hz display
     // would cap it at 60, so the fast rate also drops VSync; the config's choice

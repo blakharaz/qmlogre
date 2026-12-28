@@ -891,7 +891,9 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr, bool deferredReplay
     }
 
     // QML side: the render target the scene graph draws into has to match the new
-    // size. The backend returns the new target with its device still current.
+    // size. The synchronous backend returns the new target with its device still
+    // current (released below); the dedicated-thread backend releases the
+    // worker's context before returning the value-typed target.
     QQuickRenderTarget target = resizeBackendTarget(geom.pixelW, geom.pixelH);
     if (target.isNull())
     {

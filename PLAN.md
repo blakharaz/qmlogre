@@ -741,6 +741,23 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
      reaches the overlay; a keys handover releases the field focus and does not restore it -
      both documented in `overlay.qml`), the PR diff touches no input plumbing, and this path
      runs none of the threaded GL code; both direct runs exited 0 with clean logs.
+    - **Review round (CodeRabbit on `2b4fd4a`, 2026-12-28, COMMENTED review - 3 findings, all
+      verified and fixed):** (1) the public `OverlayBackend::resize()` contract said the device
+      stays current, which only holds for the synchronous backends - the dedicated-thread
+      backend releases it on the worker before returning the value-typed target; documented
+      in the header instead of changing the implementation. (2) A tiny smoke budget rejected
+      a working threaded overlay: the first worker upload arrives a couple of ticks after the
+      first composited frame. Measured before the fix on GL3+ threaded: `--frames=1` failed
+      5/5 runs (`Smoke run FAILED : 1 composited frames, 0 overlay frames`), `--frames=2`
+      failed, `--frames=3` passed. Fixed with a bounded 30-frame grace past the budget
+      (`SmokeRules::evaluate(..., startupGraceFrames)`, unit-tested; a stalled pump still
+      fails at `budget + grace`); after the fix `--frames=1` passed 5/5 runs at 3 composited
+      frames and `--frames=2`/`--frames=3` pass, all exit 0. (3) `ThreadedGlBackend::readbackInto()`
+      activated the Ogre context after `buf.lock()` and still called `buf.unlock()` (the GL
+      upload) when activation failed; the check now runs before the lock so the failure path
+      leaves no lock open. The synchronous `QtGlBackend::readbackInto()` keeps its pre-existing
+      fused ordering (read under Qt's context, then activate Ogre for `unlock()`) - not
+      changed here.
 
 ### 8. Portability seam: `OverlayBackend`  (done; no behaviour change)
 - [x] `OverlayBackend.h` — the driver-specific contract: `graphicsApi()`,

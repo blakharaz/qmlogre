@@ -53,6 +53,27 @@ private slots:
         QCOMPARE(SmokeRules::evaluate(1, 1, 0), SmokeRules::Decision::Fail);
     }
 
+    void startupGraceWaitsForTheFirstThreadedUpload() const
+    {
+        // A dedicated-thread overlay publishes its first frame a couple of ticks
+        // after the budget starts (measured on GL3+: --frames=1 and =2 failed
+        // with 0 overlay frames, =3 passed). With a bounded grace the budget is
+        // not turned into a permanent failure before that upload can arrive.
+        QCOMPARE(SmokeRules::evaluate(1, 1, 0, 4), SmokeRules::Decision::Continue);
+        QCOMPARE(SmokeRules::evaluate(1, 4, 0, 4), SmokeRules::Decision::Continue);
+        // A frame that arrives during the grace still passes once it is there.
+        QCOMPARE(SmokeRules::evaluate(1, 2, 1, 4), SmokeRules::Decision::Pass);
+        // Past the grace it is still a failure: a stalled pump cannot hang the run.
+        QCOMPARE(SmokeRules::evaluate(1, 5, 0, 4), SmokeRules::Decision::Fail);
+        // Grace 0 is the synchronous behaviour, unchanged.
+        QCOMPARE(SmokeRules::evaluate(1, 1, 0, 0), SmokeRules::Decision::Fail);
+        // The shipped constant is a real bound, not unbounded waiting.
+        QVERIFY(SmokeRules::threadedUploadGraceFrames > 0);
+        QCOMPARE(SmokeRules::evaluate(60, 60 + SmokeRules::threadedUploadGraceFrames, 0,
+                                      SmokeRules::threadedUploadGraceFrames),
+                 SmokeRules::Decision::Fail);
+    }
+
     void budgetParserAcceptsOnlyAPositiveCount() const
     {
         // `--frames` and OGREQML_FRAMES share one parser, so a typo cannot silently
