@@ -7,10 +7,12 @@
 #include <QString>
 #include <QtGlobal>
 
+#include <functional>
 #include <memory>
 
 QT_BEGIN_NAMESPACE
 class QVulkanInstance;
+class QThread;
 QT_END_NAMESPACE
 
 namespace Ogre
@@ -21,6 +23,13 @@ namespace Ogre
     class HardwarePixelBuffer;
 } // namespace Ogre
 
+/// The stage of a threaded CPU handover that reported a detected failure.
+enum class FrameHandoverStage
+{
+    Readback, ///< producer: GL readback/slot publication on the worker
+    Upload    ///< consumer: CPU slot upload on the scene thread
+};
+
 /// The driver-specific half of the QML overlay: everything that has to know which
 /// graphics API Qt Quick and Ogre are speaking.
 ///
@@ -30,9 +39,11 @@ namespace Ogre
 /// (QQuickRenderControl, the QML engine, input forwarding, the Ogre manual texture
 /// and the panel UV) is render-system agnostic and stays there.
 ///
-/// The current implementation is CPU-readback based: `readbackInto()` fuses the
-/// readback and the texture upload (GL backends read straight into the locked Ogre
-/// buffer; the default keeps the portable `readback()` + `blitFromMemory` pair).
+/// The synchronous CPU-readback implementations fuse `readbackInto()` with the
+/// texture upload (GL backends read straight into the locked Ogre buffer; the
+/// default keeps the portable `readback()` + `blitFromMemory` pair). A
+/// dedicated-thread GL backend instead uses `readback()` on its worker to publish
+/// a CPU slot and `readbackInto()` on the scene thread to upload that slot.
 /// Direct texture sharing (PLAN.md §7 stretch) is the second implementation of this
 /// seam: the scene graph is pointed at the Ogre texture itself
 /// (`renderTargetForOgreTexture()`) and no readback ever happens, which is exactly
@@ -55,10 +66,19 @@ public:
     /// doneCurrent(). On failure nothing is current.
     virtual bool create(Ogre::RenderWindow* win, int w, int h) = 0;
 
-    /// Recreates the render target for the new size and returns it, still with the
-    /// device current; the old one is released. The caller hands the result to
-    /// QQuickWindow::setRenderTarget() - the previous target is owned by the scene
-    /// graph, which still holds a reference to it until this call.
+    /// Recreates the render target for the new size and returns it; the old one
+    /// is released. The caller hands the result to QQuickWindow::setRenderTarget()
+    /// - the previous target is owned by the scene graph, which still holds a
+    /// reference to it until this call.
+    ///
+    /// Postcondition differs by backend: a synchronous backend leaves the device
+    /// current on return (the caller releases it with doneCurrent()). A
+    /// dedicated-thread backend owns its device on the worker thread, so a caller
+    /// must invoke resize() on that worker (runOnDedicatedThread()) and the
+    /// backend releases the device again before returning the value-typed target
+    /// (the QQuickWindow lives on the GUI thread). A caller that needs the device
+    /// current afterwards must re-bind it in the same worker callback with
+    /// makeCurrent() and check the result.
     virtual QQuickRenderTarget resize(int w, int h) = 0;
 
     /// Device and target describing the current render target, for
@@ -70,6 +90,67 @@ public:
     virtual bool makeCurrent() = 0;
     virtual void doneCurrent() = 0;
 
+    // --- optional dedicated-thread path (issue #94) -----------------------
+    //
+    // A threaded backend runs its Qt GL context, QRhi, scene-graph rendering
+    // and readback on one dedicated thread. QQuickRenderControl/QQuickWindow
+    // and the QML item tree stay on the GUI thread (Qt's supported split via
+    // QQuickRenderControl::prepareThread): polish/input/item-tree access happen
+    // there, while sync/render/readback run on the worker. The host uses the
+    // invocation entry points below for that worker-side work; the default
+    // implementation is the existing synchronous path and is what Vulkan
+    // readback/direct continues to use.
+    virtual bool usesDedicatedThread() const
+    {
+        return false;
+    }
+
+    /// The worker thread the caller must hand to
+    /// QQuickRenderControl::prepareThread() before initialize(). Nullptr means
+    /// there is no dedicated render thread.
+    virtual QThread* dedicatedThread()
+    {
+        return nullptr;
+    }
+
+    /// Starts the worker (creating host-side surface/context where required)
+    /// before the first create()/render-control setup call. Idempotent. False
+    /// means the caller must not initialize a threaded backend.
+    virtual bool startDedicatedThread()
+    {
+        return true;
+    }
+
+    /// Runs fn on the backend's owning thread and waits for it. This is used for
+    /// initialization, resize and teardown, where the caller needs the result
+    /// before continuing. The default runs inline.
+    virtual bool runOnDedicatedThread(const std::function<void()>& fn)
+    {
+        fn();
+        return true;
+    }
+
+    /// Queues fn on the owning thread without waiting. Rendering uses this so a
+    /// slow GL readback does not block the scene thread. False means the frame
+    /// was not accepted; the default runs inline.
+    virtual bool postToDedicatedThread(const std::function<void()>& fn)
+    {
+        return runOnDedicatedThread(fn);
+    }
+
+    /// Stops the worker after the owner has torn down its Qt objects. Idempotent.
+    virtual void stopDedicatedThread()
+    {
+        // Synchronous backends own no worker thread.
+    }
+
+    /// Releases backend-owned graphics resources on the owning thread. The
+    /// default is for backends without resources of their own.
+    virtual void releaseResources()
+    {
+        // Synchronous backends own no graphics resources through this hook.
+    }
+
     /// Copies the rendered frame out of the render target, always
     /// ARGB32_Premultiplied (the upload convention the panel material's
     /// ONE/ONE_MINUS_SRC_ALPHA blend expects), size of the last create()/resize().
@@ -77,8 +158,20 @@ public:
     /// GL backends return a VIEW on the backend's own
     /// buffer - it is valid only until the next readback() or resize(), so callers
     /// upload immediately. The row order is described by readbackIsBottomUp();
-    /// readbackInto() is the intended fused entry point.
+    /// readbackInto() is the intended fused entry point for synchronous backends.
+    /// A dedicated-thread backend uses this on its worker to publish a CPU slot;
+    /// the scene thread must then call readbackInto() to upload that slot.
     virtual QImage readback() = 0;
+
+    /// Reports a detected failure at one stage of a threaded CPU handover. The
+    /// synchronous default is false: those backends report failure through the
+    /// bool result of readback()/readbackInto() directly. Dedicated-thread
+    /// backends use this to distinguish an empty drain or intentional full-slot
+    /// skip (no failure) from a failed frame that the owner should retry.
+    virtual bool frameHandoverFailed(FrameHandoverStage) const
+    {
+        return false;
+    }
 
     /// Makes the *Ogre* render window's context current. Required before touching
     /// an Ogre texture from application code (`blitFromMemory`), since that context
@@ -89,9 +182,14 @@ public:
     /// and report success.
     virtual bool activateOgreContext() = 0;
 
-    /// Readback and upload in one entry point: writes the last create()/resize()
-    /// frame straight into the Ogre texture buffer, into its top-left `w x h`
-    /// region (the texture may be a larger grow-only allocation). What lands is
+    /// Readback and upload in one entry point for synchronous backends: writes
+    /// the last create()/resize() frame straight into the Ogre texture buffer,
+    /// into its top-left `w x h` region (the texture may be a larger grow-only
+    /// allocation). A dedicated-thread backend is explicitly two-phase instead:
+    /// its worker must first call readback() and publish a CPU slot, then this
+    /// method uploads the newest published slot on the scene thread. Calling
+    /// readbackInto() without that producer step is a false/no-frame result, not
+    /// an upload. What lands is
     /// premultiplied A8R8G8B8 - the upload convention of the whole seam, matching
     /// the panel material's ONE/ONE_MINUS_SRC_ALPHA blend. **Precondition:** `buf`
     /// is a `PF_A8R8G8B8` buffer (the format the component allocates). The fused
@@ -106,9 +204,10 @@ public:
     /// backends without a fused path: `readback()` (converting to premultiplied
     /// if the backend returned straight alpha) plus one `blitFromMemory()` of its
     /// image. Returns whether the handover was completed with a usable
-    /// destination: false on any refusal or *detected* failure (the reason is
-    /// logged by the backend), so a caller counting produced frames does not
-    /// count one the panel never received. What a backend can detect differs:
+    /// destination: false on any refusal, an empty threaded drain, or *detected*
+    /// failure (the reason is logged by the backend), so a caller counting produced
+    /// frames does not count one the panel never received. What a backend can
+    /// detect differs:
     /// the ES tier checks every read here, while desktop GL relies on the
     /// core-guaranteed format/type pair and deliberately does not call
     /// glGetError() per frame - that implicit sync is what the fused path was

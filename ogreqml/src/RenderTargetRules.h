@@ -18,6 +18,21 @@ inline bool overlayFrameProduced(bool drew, bool handedOver)
     return drew && handedOver;
 }
 
+/// True when a threaded frame needs another attempt. An empty drain or a
+/// full-slot skip is normal flow control; only a detected handover failure with
+/// no produced frame re-arms the dirty flag.
+inline bool threadedHandoverNeedsRetry(bool frameProduced, bool handoverFailed)
+{
+    return !frameProduced && handoverFailed;
+}
+
+/// Texture destruction needs both a drained scene queue and a verified Ogre
+/// context. A drained worker alone does not make glDeleteTextures safe.
+inline bool teardownMayReleaseTextures(bool queueDrained, bool contextActive)
+{
+    return queueDrained && contextActive;
+}
+
 /// Marks `name` as superseded by a resize. The old Ogre texture has to stay
 /// registered: the scene graph may still hold a render target built on its image
 /// until a frame rendered through the replacement was handed over. Empty names

@@ -283,6 +283,12 @@ void QmlOverlayHost::renderFrame(Ogre::Root* root)
         mTarget->renderIfDirty();
     }
 
+    // A dedicated GL worker may have published since the last pump tick. Drain
+    // it on the scene thread even when the QML pump itself has a separate rate;
+    // uploadPendingFrame() is a no-op for synchronous and direct backends.
+    if (mTarget && mTarget->isThreaded())
+        mTarget->uploadPendingFrame();
+
     // In either pump mode, Ogre's context must be current at the frame
     // boundary: a resize can leave the Qt context active after the pump tick,
     // and frame listeners (including the demo's heavy scene) rely on it.
@@ -367,8 +373,10 @@ void QmlOverlayHost::applyPumpTimer()
                                                if (!mTarget)
                                                    return;
                                                mTarget->renderIfDirty();
-                                               // Same-thread handover as the shared loop: the pump
-                                               // decouples rates, never the serialization.
+                                               // The pump decouples rates. For a threaded GL backend the render and
+                                               // readback are queued on the worker; renderIfDirty() drains/uploads
+                                               // published slots on this pump tick too, and the scene-frame boundary
+                                               // drains them as well.
                                                mTarget->activateOgreContext();
                                            });
     }

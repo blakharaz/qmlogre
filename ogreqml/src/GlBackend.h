@@ -1,6 +1,6 @@
 #pragma once
 
-#include "QtGlBackend.h"
+#include "ThreadedGlBackend.h"
 
 /// Shared half of the two desktop OpenGL backends. An OpenGL render system has a
 /// **context** that must be current while an Ogre texture is written to
@@ -15,7 +15,7 @@
 ///
 /// The Qt Quick side is the plain Qt GL one (QtGlBackend); nothing here differs
 /// between GL3+ and legacy GL except that binding.
-class GlBackend : public QtGlBackend
+class GlBackend : public ThreadedGlBackend
 {
 public:
     bool activateOgreContext() override;

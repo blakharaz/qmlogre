@@ -62,6 +62,14 @@ namespace SmokeRules
         return frames;
     }
 
+    /// How long the threaded path may wait past the budget for its first overlay
+    /// frame: the dedicated render thread publishes asynchronously, so the first
+    /// upload lands a couple of scene ticks after the first composited frame
+    /// (measured on GL3+ threaded: `--frames=1` and `--frames=2` reported zero
+    /// overlay frames, `--frames=3` passed). At the default 60 Hz loop this is half
+    /// a second - enough for the upload, still a hard bound for a stalled pump.
+    inline constexpr int threadedUploadGraceFrames = 30;
+
     /// Decide the smoke outcome from the two frame counters.
     ///
     /// `compositedFrames` counts render-loop frames; `overlayFrames` is
@@ -69,16 +77,24 @@ namespace SmokeRules
     /// only one overlay frame (not one per composited frame) is deliberate: the dirty
     /// flag and a separate pump interval legitimately decouple the two rates (§7c), so
     /// the honest assertion is "the pump ran at all", which is what a broken pump
-    /// violates.
+    /// violates. `startupGraceFrames` allows that many frames past the budget without
+    /// an overlay frame before failing (0 = the synchronous verdict at the budget;
+    /// the threaded path passes `threadedUploadGraceFrames` so a tiny budget cannot
+    /// reject a working asynchronous first upload).
     constexpr Decision evaluate(int framesRequested, unsigned long long compositedFrames,
-                                unsigned long long overlayFrames)
+                                unsigned long long overlayFrames, int startupGraceFrames = 0)
     {
         using enum Decision; // C++20: one spelled-out enum name is enough here
         if (!armed(framesRequested))
             return NotRequested;
-        if (compositedFrames < static_cast<unsigned long long>(framesRequested))
+        const auto budget = static_cast<unsigned long long>(framesRequested);
+        if (compositedFrames < budget)
             return Continue;
-        return overlayFrames > 0 ? Pass : Fail;
+        if (overlayFrames > 0)
+            return Pass;
+        if (startupGraceFrames > 0 && compositedFrames - budget < static_cast<unsigned long long>(startupGraceFrames))
+            return Continue;
+        return Fail;
     }
 
     /// The process exit code for a decision: only a Pass is green. `Continue` never

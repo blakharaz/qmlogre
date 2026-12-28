@@ -9,12 +9,14 @@
 #include "OverlayScaling.h"
 #include "QmlSourceResolution.h"
 #include "RenderTargetRules.h"
+#include "ThreadedFramePump.h"
 
 #include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QQmlContext>
 #include <QQuickGraphicsConfiguration>
@@ -41,29 +43,89 @@ QSGRendererInterface::GraphicsApi QmlRenderTarget::graphicsApi() const
     return mBackend ? mBackend->graphicsApi() : QSGRendererInterface::OpenGL;
 }
 
+bool QmlRenderTarget::runOnRenderThread(const std::function<void()>& fn) const
+{
+    return mBackend && mBackend->runOnDedicatedThread(fn);
+}
+
+bool QmlRenderTarget::postToRenderThread(const std::function<void()>& fn) const
+{
+    return mBackend && mBackend->postToDedicatedThread(fn);
+}
+
 QmlRenderTarget::~QmlRenderTarget()
 {
-    // The scene graph still owns GL handles, so tear it down with its context current.
-    if (mBackend)
-        mBackend->makeCurrent();
-
-    mRootObject.reset();     // child of the window's content item
-    mQmlComponent = nullptr; // owned by the engine, released with it
-    mQmlEngine.reset();
-    mQuickWindow.reset(); // releases its references to the render target
-    mRenderControl.reset();
-
     bool drained = true;
-    if (mBackend)
+    if (isThreaded())
     {
-        mBackend->doneCurrent();
-        // Destroy the Ogre textures with Ogre's context current: GL texture
-        // release calls glDeleteTextures on whichever context is the caller's,
-        // and the QML context is not shared with Ogre's. The backend can still
-        // provide Ogre's context here, so drain in-flight direct frames and
-        // activate it before releasing the textures; the backend is freed after.
-        drained = mBackend->waitForPendingFrames();
-        activateOgreContext();
+        // Qt's supported split (QQuickRenderControl::prepareThread): the scene
+        // graph's resources are released on the render thread with its context
+        // current, while the QQuickWindow/QML engine/item tree stay on the GUI
+        // thread and are destroyed here on the host.
+        if (mRenderControl && mBackend->startDedicatedThread())
+        {
+            mBackend->runOnDedicatedThread(
+                [this]
+                {
+                    if (!mRenderControl)
+                        return;
+                    const bool current = mBackend->makeCurrent();
+                    mRenderControl->invalidate();
+                    if (current)
+                        mBackend->doneCurrent();
+                });
+        }
+
+        mRootObject.reset();     // child of the window's content item
+        mQmlComponent = nullptr; // owned by the engine, released with it
+        if (mQuickWindow)
+        {
+            mQuickWindow->setGraphicsDevice({});
+            mQuickWindow->setRenderTarget({});
+        }
+        mQmlEngine.reset();
+        // Qt's reference order destroys the render control before its window;
+        // the render control's destructor clears the window's back-pointer.
+        mRenderControl.reset();
+        mQuickWindow.reset(); // releases its references to the render target
+
+        if (mBackend)
+        {
+            mBackend->runOnDedicatedThread([this] { mBackend->releaseResources(); });
+            mBackend->stopDedicatedThread();
+            // Destroy the Ogre textures with Ogre's context current: GL texture
+            // release calls glDeleteTextures on whichever context is the caller's,
+            // and the QML context is not shared with Ogre's. The worker has
+            // stopped and moved the context back; drain/activate on the host.
+            drained = mBackend->waitForPendingFrames();
+            const bool contextActive = mBackend->activateOgreContext();
+            drained = teardownMayReleaseTextures(drained, contextActive);
+        }
+    }
+    else
+    {
+        // The scene graph still owns GL handles, so tear it down with its context current.
+        if (mBackend)
+            mBackend->makeCurrent();
+
+        mRootObject.reset();     // child of the window's content item
+        mQmlComponent = nullptr; // owned by the engine, released with it
+        mQmlEngine.reset();
+        mQuickWindow.reset(); // releases its references to the render target
+        mRenderControl.reset();
+
+        if (mBackend)
+        {
+            mBackend->doneCurrent();
+            // Destroy the Ogre textures with Ogre's context current: GL texture
+            // release calls glDeleteTextures on whichever context is the caller's,
+            // and the QML context is not shared with Ogre's. The backend can still
+            // provide Ogre's context here, so drain in-flight direct frames and
+            // activate it before releasing the textures; the backend is freed after.
+            drained = mBackend->waitForPendingFrames();
+            const bool contextActive = mBackend->activateOgreContext();
+            drained = teardownMayReleaseTextures(drained, contextActive);
+        }
     }
 
     if (drained)
@@ -75,9 +137,10 @@ QmlRenderTarget::~QmlRenderTarget()
         // The queue state is unknown: freeing the images now could race in-flight
         // work. Keep them registered in Ogre's TextureManager instead of releasing
         // them here; Ogre owns their eventual release.
-        qWarning() << "QmlRenderTarget: teardown could not drain in-flight direct frames;"
+        qWarning() << "QmlRenderTarget: teardown could not drain frames or activate an Ogre context;"
                       " leaving the overlay textures registered";
 
+    mFrameInFlight.store(false);
     if (mBackend)
         mBackend.reset(); // releases context, surface and render target
 }
@@ -114,12 +177,16 @@ bool QmlRenderTarget::createQuickResources()
         return false;
     }
 
-    // On success the backend leaves its device current, which the steps below need.
-    // The render target is sized in physical pixels (HiDpiScaling.h); the QML
-    // layout below runs at the logical window size with the ratio applied.
-    if (!mBackend->create(mWindow, mPixelW, mPixelH))
+    if (isThreaded() && !mBackend->startDedicatedThread())
+    {
+        qCritical() << "QmlRenderTarget: could not start the QML render thread";
         return false;
+    }
 
+    // QQuickWindow, QQmlEngine and the item tree stay on the GUI thread; only
+    // the render control's internals, context, QRhi and rendering move. The
+    // offscreen surface was likewise created on this (the GUI) thread by the
+    // backend before its worker started.
     mRenderControl = std::make_unique<QQuickRenderControl>();
     mQuickWindow = std::make_unique<QQuickWindow>(mRenderControl.get());
     mQuickWindow->setColor(Qt::transparent);
@@ -133,12 +200,23 @@ bool QmlRenderTarget::createQuickResources()
     // frame would be worth drawing: renderRequested after an update() (hover,
     // press states, animations, transitions) and sceneChanged after the item
     // tree changed. Reacting to them directly would render several times per
-    // event, so they only set the flag that renderIfDirty() consumes.
+    // event, so they only set the flag that renderIfDirty() consumes. With a
+    // render thread the emission can come from there; AutoConnection then
+    // queues it onto this (the host) thread, where mDirty lives.
     connect(mRenderControl.get(), &QQuickRenderControl::renderRequested, this, &QmlRenderTarget::markDirty);
     connect(mRenderControl.get(), &QQuickRenderControl::sceneChanged, this, &QmlRenderTarget::markDirty);
 
-    // Hand the scene graph our device instead of letting QRhi create a private one.
-    mQuickWindow->setGraphicsDevice(mBackend->graphicsDevice());
+    // The synchronous path creates its device here, before anything reads it
+    // (vulkanInstance() and graphicsDevice() only become valid with create()).
+    // The threaded path creates the context/QRhi on its worker inside
+    // initializeSceneGraphOnThread().
+    if (!isThreaded())
+    {
+        if (!mBackend->create(mWindow, mPixelW, mPixelH))
+            return false;
+        // Hand the scene graph our device instead of letting QRhi create a private one.
+        mQuickWindow->setGraphicsDevice(mBackend->graphicsDevice());
+    }
 
     // Sharing Ogre's device also means sharing Ogre's VkInstance: device and image
     // only have meaning inside the instance they came from. QQuickRenderControl never
@@ -155,12 +233,28 @@ bool QmlRenderTarget::createQuickResources()
         mQuickWindow->setGraphicsConfiguration(config);
     }
 
-    if (!mRenderControl->initialize())
+    bool initialized = false;
+    if (isThreaded())
     {
-        qCritical() << "Failed to initialize QQuickRenderControl";
-        mBackend->doneCurrent();
-        return false;
+        // The render-control internals (its render context and animation
+        // controller) must move to the thread that will run sync/render.
+        mRenderControl->prepareThread(mBackend->dedicatedThread());
+        if (!runOnRenderThread([this, &initialized] { initialized = initializeSceneGraphOnThread(); }))
+            return false;
     }
+    else
+    {
+        // create() left the device current, which initialize() needs.
+        if (!mRenderControl->initialize())
+        {
+            qCritical() << "Failed to initialize QQuickRenderControl";
+            mBackend->doneCurrent();
+            return false;
+        }
+        initialized = true;
+    }
+    if (!initialized)
+        return false;
 
     // Direct mode: the target is the Ogre texture's own storage, which the caller has
     // to have created before this (see initialize()). Readback: a target of the
@@ -171,7 +265,8 @@ bool QmlRenderTarget::createQuickResources()
     if (target.isNull())
     {
         qCritical() << "QmlRenderTarget: the backend produced no render target";
-        mBackend->doneCurrent();
+        if (!isThreaded())
+            mBackend->doneCurrent();
         return false;
     }
 
@@ -181,6 +276,27 @@ bool QmlRenderTarget::createQuickResources()
     target.setDevicePixelRatio(mDpr);
     mQuickWindow->setRenderTarget(target);
 
+    if (!isThreaded())
+        mBackend->doneCurrent();
+    return true;
+}
+
+bool QmlRenderTarget::initializeSceneGraphOnThread()
+{
+    // On success the backend leaves its device current, which initialize() needs.
+    if (!mBackend->create(mWindow, mPixelW, mPixelH))
+        return false;
+
+    // QRhi was created on this thread inside create() (with the GUI-thread
+    // QOffscreenSurface as fallbackSurface); hand that exact instance to Qt.
+    mQuickWindow->setGraphicsDevice(mBackend->graphicsDevice());
+
+    if (!mRenderControl->initialize())
+    {
+        qCritical() << "Failed to initialize QQuickRenderControl";
+        mBackend->doneCurrent();
+        return false;
+    }
     mBackend->doneCurrent();
     return true;
 }
@@ -297,7 +413,8 @@ bool QmlRenderTarget::allocateReadbackTexture()
     {
         qCritical() << "QmlRenderTarget: no usable Ogre context for texture allocation - "
                        "the render system does not match the backend";
-        mBackend->doneCurrent();
+        if (!isThreaded())
+            mBackend->doneCurrent();
         return false;
     }
 
@@ -340,12 +457,31 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
     if (!createQuickResources())
         return false;
 
-    if (!mBackend->makeCurrent())
+    // QML loading happens on the GUI thread. The Qt GL context is owned by the
+    // render thread in the threaded path, so it is neither needed nor legal to
+    // bind it here; instantiation does not issue GL calls.
+    const bool contextCurrent = !isThreaded() && mBackend->makeCurrent();
+    if (!isThreaded() && !contextCurrent)
     {
         qCritical() << "Failed to make QML context current";
         return false;
     }
 
+    const bool qmlCreated = createQmlRootObject(qmlFile);
+    if (contextCurrent)
+        mBackend->doneCurrent();
+    if (!qmlCreated)
+        return false;
+
+    if (!isDirect() && !allocateReadbackTexture())
+        return false;
+
+    mInitialized = true;
+    return true;
+}
+
+bool QmlRenderTarget::createQmlRootObject(const QString& qmlFile)
+{
     mQmlEngine = std::make_unique<QQmlEngine>();
     if (!mQmlEngine->incubationController())
         mQmlEngine->setIncubationController(mQuickWindow->incubationController());
@@ -366,14 +502,12 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
     if (mQmlComponent->isError())
     {
         qCritical() << "QML error:" << mQmlComponent->errorString();
-        mBackend->doneCurrent();
         return false;
     }
 
     if (!mQmlComponent->isReady())
     {
         qCritical() << "QML component never became ready";
-        mBackend->doneCurrent();
         return false;
     }
 
@@ -381,7 +515,6 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
     if (!mRootObject)
     {
         qCritical() << "Failed to create QML root object";
-        mBackend->doneCurrent();
         return false;
     }
 
@@ -392,13 +525,6 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
         if (UiInputOwnership{mUiMouseEnabled, mUiKeysEnabled}.acceptsKeys())
             item->forceActiveFocus();
     }
-
-    mBackend->doneCurrent();
-
-    if (!isDirect() && !allocateReadbackTexture())
-        return false;
-
-    mInitialized = true;
     return true;
 }
 
@@ -414,6 +540,26 @@ void QmlRenderTarget::renderIfDirty()
                                mPendingResizeFailures))
     {
         replayPendingResize();
+        return;
+    }
+
+    if (isThreaded() && !isDirect())
+    {
+        // The render thread owns the GL context/QRhi/readback. Rendering is
+        // asynchronous: start a frame only when the previous one has finished
+        // its sync/render/readback, so the GUI thread's blocking sync never
+        // waits behind an earlier readback; the host uploads published CPU
+        // slots on every pump tick.
+        if (mDirty && !mFrameInFlight.exchange(true))
+        {
+            // mDirty is cleared before starting so a change made while the
+            // frame is in flight (or during sync) is kept for the next frame;
+            // a failed start restores it so the frame is not lost.
+            mDirty = false;
+            if (!renderThreadedFrame())
+                mDirty = true;
+        }
+        uploadPendingFrame();
         return;
     }
 
@@ -460,6 +606,85 @@ void QmlRenderTarget::renderIfDirty()
         // an idle UI would never call renderIfDirty() again, so re-flag it and let
         // the next pump tick retry.
         mDirty = true;
+}
+
+void QmlRenderTarget::uploadPendingFrame()
+{
+    if (!mInitialized || !isThreaded() || isDirect())
+        return;
+    const bool uploaded = updateOgreTexture();
+    if (uploaded)
+        ++mOverlayFrames;
+    else if (threadedHandoverNeedsRetry(uploaded, mBackend->frameHandoverFailed(FrameHandoverStage::Upload)))
+        // The worker reported no usable frame and the scene-side upload failed;
+        // an idle UI would otherwise stay stale until the next QML event.
+        mDirty = true;
+}
+
+bool QmlRenderTarget::renderThreadedFrame()
+{
+    if (!mInitialized || !mRenderControl || !mBackend)
+    {
+        mFrameInFlight.store(false);
+        return false;
+    }
+
+    const ThreadedFramePump pump;
+    const bool started =
+        pump.run([this] { mRenderControl->polishItems(); },
+                 [this]
+                 {
+                     if (!mBackend->makeCurrent())
+                     {
+                         qWarning() << "QmlRenderTarget: failed to make QML context current for render";
+                         return false;
+                     }
+                     mRenderControl->beginFrame();
+                     if (!mRenderControl->sync())
+                         qWarning() << "QmlRenderTarget: scene graph sync failed";
+                     // The context stays current on the render thread across the whole
+                     // beginFrame/sync/render/endFrame sequence (matching Qt's threaded
+                     // render-control reference); the finish half releases it.
+                     return true;
+                 },
+                 [this]
+                 {
+                     // Runs later on the render thread, after the GUI thread was released
+                     // from sync(). The UI/scene render can overlap with Ogre's frame.
+                     mRenderControl->render();
+                     mRenderControl->endFrame();
+                     // ThreadedGlBackend::readback() reads the FBO into a flow-controlled
+                     // CPU slot; readbackInto() uploads it later on the scene thread. A
+                     // full slot pool is expected backpressure (the worker skips this
+                     // frame), so no per-frame warning here. A detected readback
+                     // failure is different: notify the GUI thread and re-arm mDirty
+                     // there rather than writing host state from this worker.
+                     // readback() runs unconditionally (it publishes the CPU
+                     // slot); the init-statement only narrows the frame's scope.
+                     if (const QImage frame = mBackend->readback(); threadedHandoverNeedsRetry(
+                             !frame.isNull(), mBackend->frameHandoverFailed(FrameHandoverStage::Readback)))
+                         // The post can only fail while this object is already being
+                         // destroyed (Qt then drops the pending event), and a dying
+                         // target has nothing left to retry.
+                         (void)QMetaObject::invokeMethod(this, [this] { mDirty = true; }, Qt::QueuedConnection);
+                     mBackend->doneCurrent();
+                     mFrameInFlight.store(false);
+                 },
+                 [this]
+                 {
+                     // finish could not be queued after beginFrame+sync:
+                     // close the begun frame on the worker where the context is still
+                     // current so the next frame can begin cleanly.
+                     mRenderControl->endFrame();
+                     mBackend->doneCurrent();
+                     mFrameInFlight.store(false);
+                 },
+                 [this](const std::function<void()>& fn) { return runOnRenderThread(fn); },
+                 [this](const std::function<void()>& fn) { return postToRenderThread(fn); });
+
+    if (!started)
+        mFrameInFlight.store(false);
+    return started;
 }
 
 bool QmlRenderTarget::render()
@@ -516,19 +741,21 @@ bool QmlRenderTarget::updateOgreTexture()
     if (!mInitialized || !mBackend || !mTexture)
         return false;
 
-    if (!mBackend->makeCurrent())
+    // The threaded backend uploads from a CPU slot claimed on this (scene)
+    // thread and never touches the render thread's Qt GL context. The
+    // synchronous path binds its context here as before.
+    if (!isThreaded() && !mBackend->makeCurrent())
     {
         qWarning() << "QmlRenderTarget: failed to make QML context current for readback";
         return false;
     }
 
-    // Fused handover (PLAN.md §7c, issues #17-#19): the backend writes the frame
-    // into the locked texture buffer itself and owns the context handover around
-    // it. Backends without a fused path keep the portable baseline through the
-    // default implementation (readback() + blitFromMemory), so nothing here has
-    // to know which form ran. The result says whether a complete frame reached
-    // the texture: a refusal or failed read is reported by the backend and must
-    // not be counted as a produced frame by renderIfDirty().
+    // Synchronous backends fuse readback and upload in readbackInto(); a
+    // dedicated-thread backend has already published a CPU slot through
+    // readback() on its worker, so this call only uploads that slot on the scene
+    // thread. The result says whether a complete frame reached the texture: an
+    // empty drain, refusal or failed read must not be counted as a produced
+    // frame by renderIfDirty()/uploadPendingFrame().
     return mBackend->readbackInto(*mTexture->getBuffer());
 }
 
@@ -543,6 +770,23 @@ void QmlRenderTarget::resize(int w, int h)
 void QmlRenderTarget::resize(int w, int h, qreal dpr)
 {
     applyGeometry(w, h, dpr);
+}
+
+QQuickRenderTarget QmlRenderTarget::resizeBackendTarget(int w, int h)
+{
+    // FBO recreation belongs on the render thread, ordered behind any frame
+    // already in flight there; the value-typed target comes back to the GUI
+    // thread, which owns the QQuickWindow.
+    if (!isThreaded())
+        return mBackend->resize(w, h);
+
+    QQuickRenderTarget target;
+    if (!runOnRenderThread([this, &target, w, h] { target = mBackend->resize(w, h); }))
+    {
+        qWarning() << "QmlRenderTarget: could not dispatch the threaded resize";
+        return {};
+    }
+    return target;
 }
 
 void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr, bool deferredReplay)
@@ -593,7 +837,13 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr, bool deferredReplay
     {
         // Same physical extent (e.g. a 1x1 window where 1.25 still rounds to
         // 1x1), so no backend resize is needed - only the installed target's
-        // ratio and a redraw.
+        // ratio and a redraw. On the threaded path wait for an in-flight frame
+        // to finish before touching the window's target on this thread.
+        if (isThreaded() && !runOnRenderThread([] { /* barrier: wait for queued worker work */ }))
+        {
+            qWarning() << "QmlRenderTarget: could not wait for the render thread, keeping the old ratio";
+            return;
+        }
         mDpr = normalized;
         mDirty = true;
         clearPendingResize();
@@ -641,8 +891,10 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr, bool deferredReplay
     }
 
     // QML side: the render target the scene graph draws into has to match the new
-    // size. The backend returns the new target with its device still current.
-    QQuickRenderTarget target = mBackend->resize(geom.pixelW, geom.pixelH);
+    // size. The synchronous backend returns the new target with its device still
+    // current (released below); the dedicated-thread backend releases the
+    // worker's context before returning the value-typed target.
+    QQuickRenderTarget target = resizeBackendTarget(geom.pixelW, geom.pixelH);
     if (target.isNull())
     {
         // width()/height() must keep reporting the last *successful* size: the
@@ -660,7 +912,8 @@ void QmlRenderTarget::applyGeometry(int w, int h, qreal dpr, bool deferredReplay
     if (QQuickItem* item = qobject_cast<QQuickItem*>(mRootObject.get()))
         item->setSize(QSizeF(w, h));
 
-    mBackend->doneCurrent();
+    if (!isThreaded())
+        mBackend->doneCurrent();
 
     // Only now, after both resources are in place, report the new size and ratio.
     mWidth = w;

@@ -4,6 +4,7 @@
 
 #include <QDebug>
 #include <QOpenGLFunctions>
+#include <QThread>
 
 #include <OgreHardwarePixelBuffer.h>
 #include <OgreRenderWindow.h>
@@ -35,22 +36,27 @@ namespace
 
 QtGlBackend::~QtGlBackend()
 {
+    QtGlBackend::releaseResources(); // NOSONAR - destructor must bypass the threaded override
+}
+
+void QtGlBackend::releaseResources()
+{
     // The FBO holds GL handles of our context, so destroy it while that context
-    // is still around and current.
+    // is still around and current. The threaded backend overrides this to run
+    // the worker-owned half and moves the context back for host teardown.
     if (mCtx && mSurface)
         mCtx->makeCurrent(mSurface.get());
 
     mFbo.reset();
     if (mCtx)
         mCtx->doneCurrent();
-    mSurface.reset();
-    mCtx.reset();
+    destroyContextAndSurface();
 }
 
-bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
+bool QtGlBackend::createContextAndSurface()
 {
-    mWin = win;
-    mWinName = win ? win->getName() : Ogre::String();
+    if (mCtx && mSurface)
+        return true;
 
     QSurfaceFormat format;
     format.setDepthBufferSize(24);
@@ -61,6 +67,7 @@ bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
     if (!mCtx->create())
     {
         qCritical() << "QtGlBackend: failed to create QOpenGLContext for QML";
+        mCtx.reset();
         return false;
     }
 
@@ -71,6 +78,36 @@ bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
     if (!mSurface->isValid())
     {
         qCritical() << "QtGlBackend: failed to create offscreen surface for QML";
+        mSurface.reset();
+        mCtx.reset();
+        return false;
+    }
+    return true;
+}
+
+void QtGlBackend::destroyContextAndSurface()
+{
+    mFbo.reset();
+    mSurface.reset();
+    mCtx.reset();
+    mPixelBuf.clear();
+    mReadFormatChecked = false;
+    mReadFormatOk = false;
+    mWin = nullptr;
+    mWinName.clear();
+}
+
+bool QtGlBackend::create(Ogre::RenderWindow* win, int w, int h)
+{
+    mWin = win;
+    mWinName = win ? win->getName() : Ogre::String();
+
+    if (!createContextAndSurface())
+        return false;
+
+    if (mCtx->thread() != QThread::currentThread())
+    {
+        qCritical() << "QtGlBackend: QOpenGLContext belongs to a different thread";
         return false;
     }
 
@@ -239,7 +276,7 @@ bool QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
     return ok;
 }
 
-bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes) const
+bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes)
 {
     // ES contexts have no GL_PACK_ROW_LENGTH, and GL_BGRA with
     // GL_UNSIGNED_INT_8_8_8_8_REV is not a valid ES read pair either:
@@ -268,16 +305,13 @@ bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, 
     // not, so it is reported (warn once - the cause does not flip) and the
     // caller decides what to do with a half-written destination.
     const bool ok = gl->glGetError() == GL_NO_ERROR;
-    if (!ok)
+    // Warn once: a permanently rejected form is already caught by
+    // readFormatUsable() before any upload starts, so reaching this every
+    // frame means one context-level failure repeating - no use flooding the log.
+    if (!ok && !mEsReadbackWarningReported)
     {
-        // Warn once: a permanently rejected form is already caught by
-        // readFormatUsable() before any upload starts, so reaching this every
-        // frame means one context-level failure repeating - no use flooding the log.
-        if (static bool warned = false; !warned)
-        {
-            qWarning() << "QtGlBackend: ES glReadPixels failed - overlay may show stale pixels";
-            warned = true;
-        }
+        qWarning() << "QtGlBackend: ES glReadPixels failed - overlay may show stale pixels";
+        mEsReadbackWarningReported = true;
     }
     return ok;
 }
@@ -329,11 +363,11 @@ bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     // grow-only allocation is always large enough; this is for direct callers.
     if (int(buf.getWidth()) < mWidth || int(buf.getHeight()) < mHeight)
     {
-        if (static bool warned = false; !warned)
+        if (!mSmallDestinationWarningReported)
         {
             qWarning() << "QtGlBackend: overlay texture is smaller than the frame -"
                           " the fused readback needs a full-size destination";
-            warned = true;
+            mSmallDestinationWarningReported = true;
         }
         return false;
     }
@@ -352,11 +386,11 @@ bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     // swapped channels or a misread alpha.
     if (buf.getFormat() != Ogre::PF_A8R8G8B8)
     {
-        if (static bool warned = false; !warned)
+        if (!mFormatWarningReported)
         {
             qWarning() << "QtGlBackend: the overlay texture must use PF_A8R8G8B8 -"
                           " the fused readback writes exactly that layout";
-            warned = true;
+            mFormatWarningReported = true;
         }
         return false;
     }

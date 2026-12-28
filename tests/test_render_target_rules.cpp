@@ -169,6 +169,26 @@ private slots:
         QVERIFY(pending.empty());
         QVERIFY(takePendingTextures(pending).empty());
     }
+
+    void threadedHandoverFailureRequestsRetryOnlyWhenNoFrameWasProduced() const
+    {
+        // A successful frame needs no retry; an empty drain or an intentional
+        // full-slot skip is normal flow control and must not spin the renderer.
+        QVERIFY(!threadedHandoverNeedsRetry(true, false));
+        QVERIFY(!threadedHandoverNeedsRetry(false, false));
+        // A detected readback/upload failure leaves the previous frame on screen,
+        // so the next pump tick has to retry instead of waiting for a new QML event.
+        QVERIFY(threadedHandoverNeedsRetry(false, true));
+        QVERIFY(!threadedHandoverNeedsRetry(true, true));
+    }
+
+    void teardownReleasesTexturesOnlyWithDrainAndContext() const
+    {
+        QVERIFY(teardownMayReleaseTextures(true, true));
+        QVERIFY(!teardownMayReleaseTextures(false, true));
+        QVERIFY(!teardownMayReleaseTextures(true, false));
+        QVERIFY(!teardownMayReleaseTextures(false, false));
+    }
 };
 
 QTEST_APPLESS_MAIN(TestRenderTargetRules)
