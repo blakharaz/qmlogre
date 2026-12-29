@@ -304,9 +304,21 @@ concurrently with the build matrix.
   `clang-analyzer-security.ArrayBound` in
   `/usr/local/ogre/include/OGRE/OgreVector.h` while checking
   `demo/SceneFireInput.cpp`). The driver drops third-party/shims diagnostics,
-  ignores clang-tidy's multiple-compile-command progress lines, and fails on
-  any first-party diagnostic, tool error or unexpected exit status. `--list-files`
-  prints the selected translation units for debugging.
+  ignores clang-tidy's multiple-compile-command progress lines and its
+  `N warnings generated.` compiler summary lines (emitted by Ubuntu's
+  apt clang-tidy even with `--quiet`), and fails on any first-party diagnostic,
+  tool error or unexpected exit status. Diagnostic paths are resolved against
+  the compile command's directory — clang-tidy echoes the file token as written
+  in the compile command (measured with clang-tidy 23.1.7: a relative-path
+  database entry produces diagnostics relative to the entry's `directory`, not
+  the repo root); when one source has entries in several directories,
+  clang-tidy analyses every matching command in a single invocation and echoes
+  each command's token, so every entry directory is a resolution candidate (the
+  first landing inside a first-party root wins) — and only indented
+  excerpt/caret/fix-it lines continue a diagnostic block; any other unexpected
+  output is a tool error even while a block is open, so noise after a dropped
+  diagnostic cannot defeat the fail-closed behaviour. `--list-files` prints the
+  selected translation units for debugging.
 - The selected checks in `.clang-tidy` are the mandatory correctness set:
   `clang-analyzer-*`, `clang-diagnostic-*`, a focused `bugprone-*` set covering
   unchecked optional access, use-after-move, narrowing, dangling handles,
@@ -321,11 +333,14 @@ concurrently with the build matrix.
 
 The driver's behaviour is pinned by `tests/test_clang_tidy_check.py` (fake
 `clang-tidy`, no Qt/Ogre/GPU): selection/dedupe, non-Clang database rejection,
-third-party and shim filtering, first-party failure, tool errors and progress
-noise. It is registered as the `test_clang_tidy_check` CTest case when Python 3
-is found; the clang-tidy CI job also runs it directly so changes to the driver
-are exercised even when the build matrix is skipped. Measured baseline and the
-findings fixed on landing are in PLAN.md §21.
+third-party and shim filtering, first-party source/header failure, tool errors,
+unclassified output, unclassified output following a dropped diagnostic,
+relative diagnostic paths resolved against the compile directory, multi-
+directory relative tokens, progress noise and warnings-summary noise. It is
+registered as the `test_clang_tidy_check` CTest case when Python 3 is found; the
+clang-tidy CI job also runs it directly so changes to the driver are exercised
+even when the build matrix is skipped. Measured baseline and the findings fixed
+on landing are in PLAN.md §22.
 
 ## 3. Caching and cost
 

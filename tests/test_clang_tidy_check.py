@@ -53,9 +53,43 @@ if mode == "shim":
 if mode == "tool-error":
     print(f"Error while processing {source}.")
     sys.exit(1)
+if mode == "warnings-summary":
+    print("874 warnings generated.")
+    print("1 warning generated.")
+    sys.exit(0)
 if mode == "unclassified":
     print("clang-tidy: warning: unrecognized tool output")
     sys.exit(0)
+if mode == "unclassified-after-foreign":
+    print("/usr/include/third_party.h:12:3: error: bad third-party call [clang-analyzer-core.NullDereference]")
+    print("   12 | call();")
+    print("clang-tidy: warning: unrecognized tool output")
+    sys.exit(0)
+if mode == "first-party-relative":
+    repo = os.environ["FAKE_TIDY_REPO"]
+    # Real clang-tidy echoes the compile command's file token: for a relative
+    # database entry the token is relative to the entry's directory, not the
+    # repo root (measured with clang-tidy 23.1.7 on a relative-path entry).
+    rel = os.path.relpath(
+        os.path.join(repo, "ogreqml", "src", "Good.cpp"), os.path.join(repo, "build")
+    )
+    print(f"{rel}:3:5: error: use after move [bugprone-use-after-move]")
+    print("    3 | use(std::move(value));")
+    print("      |     ^")
+    sys.exit(1)
+if mode == "first-party-relative-second-directory":
+    repo = os.environ["FAKE_TIDY_REPO"]
+    # The finding-carrying compile command is the second entry, whose file
+    # token is relative to its own (deeper) directory; clang-tidy echoes it
+    # verbatim (measured with clang-tidy 23.1.7 on a multi-entry database).
+    rel = os.path.relpath(
+        os.path.join(repo, "ogreqml", "src", "Good.cpp"),
+        os.path.join(repo, "other", "deep"),
+    )
+    print(f"{rel}:3:5: error: use after move [bugprone-use-after-move]")
+    print("    3 | use(std::move(value));")
+    print("      |     ^")
+    sys.exit(1)
 sys.exit(0)
 """
 
@@ -175,6 +209,12 @@ class ClangTidyCheckScriptTest(unittest.TestCase):
         self.assertIn("QmlPanelOverlayElement.h", result.stdout)
         self.assertIn("bugprone-use-after-move", result.stdout)
 
+    def test_ignores_warnings_generated_summary(self):
+        result, _ = self.run_checker(mode="warnings-summary")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("warnings generated", result.stdout)
+        self.assertNotIn("warnings generated", result.stderr)
+
     def test_fails_on_clang_tidy_tool_error(self):
         result, _ = self.run_checker(mode="tool-error")
         self.assertNotEqual(result.returncode, 0)
@@ -184,6 +224,51 @@ class ClangTidyCheckScriptTest(unittest.TestCase):
         result, _ = self.run_checker(mode="unclassified")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unrecognized tool output", result.stderr)
+
+    def test_fails_on_unclassified_output_after_a_dropped_diagnostic(self):
+        # Fail-closed must hold even while a diagnostic block is open: an
+        # unexpected tool output line after a third-party diagnostic must be
+        # recorded, not swallowed as continuation text of the dropped block.
+        result, _ = self.run_checker(mode="unclassified-after-foreign")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unrecognized tool output", result.stderr)
+
+    def test_classifies_relative_diagnostic_paths_against_the_compile_directory(self):
+        # A relative-path database entry makes clang-tidy echo relative
+        # diagnostic tokens (relative to the entry's directory); they must be
+        # resolved against the compile directory, not the repo root, or a
+        # first-party finding is misclassified as third-party (measured with
+        # clang-tidy 23.1.7: relative entry exited 0 "clean" before the fix).
+        entries = json.loads((self.db_dir / "compile_commands.json").read_text(encoding="utf-8"))
+        for entry in entries:
+            if entry["file"] == str(self.root / "ogreqml" / "src" / "Good.cpp"):
+                entry["file"] = os.path.relpath(entry["file"], str(self.db_dir))
+                entry["command"] = f"/usr/bin/clang++ -c {entry['file']}"
+        self.write_db(entries)
+        result, _ = self.run_checker(mode="first-party-relative")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("bugprone-use-after-move", result.stdout)
+
+    def test_reports_a_finding_echoed_with_the_second_directorys_relative_token(self):
+        # One source, two database entries in different directories; the
+        # finding-carrying command is the second entry, so clang-tidy echoes
+        # its file token relative to the second (deeper) directory. The token
+        # must resolve against that entry's directory, or the finding is
+        # dropped as third-party (measured with clang-tidy 23.1.7: exit 0
+        # "clean" before the fix on the equivalent real-tool database).
+        (self.root / "other" / "deep").mkdir(parents=True, exist_ok=True)
+        entries = json.loads((self.db_dir / "compile_commands.json").read_text(encoding="utf-8"))
+        entries.append(
+            {
+                "directory": str(self.root / "other" / "deep"),
+                "command": "/usr/bin/clang++ -DUSE_BAD=1 -c ../../ogreqml/src/Good.cpp",
+                "file": str(self.root / "ogreqml" / "src" / "Good.cpp"),
+            }
+        )
+        self.write_db(entries)
+        result, _ = self.run_checker(mode="first-party-relative-second-directory")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("bugprone-use-after-move", result.stdout)
 
 
 if __name__ == "__main__":

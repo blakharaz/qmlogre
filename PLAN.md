@@ -2960,24 +2960,125 @@ least one diagnostic was dropped and the rest are clean. The driver also drops
 clang-tidy 23's `[1/1] (1/2) Processing file …` progress lines (which
 `--quiet` does not suppress when a source matches multiple compile commands).
 
-**Gate/test checks measured.**
+**First CI run and follow-up fixes (measured on PR #110).** GitHub run
+`52582942437` (`clang-tidy` job `162704432333`, Ubuntu 26.04 apt clang-tidy)
+failed with exit 1 despite `clang-tidy: 0 first-party diagnostic(s) in 28
+translation unit(s)`: the packaged clang-tidy emitted a per-TU compiler summary
+line even with `--quiet` (for example `demo/CameraMoveInput.cpp: 874 warnings
+generated.` and `ogreqml/src/XcbSyncAck.cpp: 675 warnings generated.`), and the
+driver's fail-closed path treated those lines as unclassified tool output. The
+driver now ignores `^\d+ warnings? generated\.$`; fake-tool test
+`test_ignores_warnings_generated_summary` covers both plural and singular forms.
+SonarCloud's first PR #110 analysis reported 3 new issues in the same script:
+`python:S8786` on `DIAGNOSTIC_RE` (super-linear backtracking, line 38) and
+`python:S3776` for `filter_output` (cognitive complexity 25) and `main` (28),
+both above the 15 limit. The regex path is now `[^:]+` (linear), output parsing
+moved into the `OutputFilter` state machine, and `main` was split into
+`validate_args`, `validate_config_and_tool`, `run_checks`, `report_one` and
+`report_results`; the behavior and existing error messages are unchanged.
 
-- `scripts/check-clang-tidy.py --build-dir /tmp/opencode/ogreqml-102-build`
-  after fixes: exit 0, `clang-tidy: 28 translation unit(s) clean`.
-- `tests/test_clang_tidy_check.py` (fake clang-tidy): 9 tests pass; covers
+**Gate/test checks measured after the follow-up fixes.**
+
+- `scripts/check-clang-tidy.py --build-dir /tmp/opencode/ogreqml-102-build`:
+  exit 0, `clang-tidy: 28 translation unit(s) clean` (wall 54.7 s).
+- `tests/test_clang_tidy_check.py` (fake clang-tidy): **10 tests pass**; covers
   first-party selection/dedupe, non-Clang database rejection, third-party
   header filtering, shim filtering, first-party source and header failures,
-  tool error, unclassified tool output and progress-noise suppression.
-  Registered as CTest `test_clang_tidy_check` when Python 3 is found.
+  tool error, unclassified tool output, progress-noise suppression and
+  warnings-summary suppression. Registered as CTest `test_clang_tidy_check`
+  when Python 3 is found.
 - `ctest --test-dir /tmp/opencode/ogreqml-102-build --output-on-failure -LE smoke`:
-  **28/28 passed** (0.78 s; 27 Qt Test suites + `test_clang_tidy_check`; smoke
+  **28/28 passed** (1.35 s; 27 Qt Test suites + `test_clang_tidy_check`; smoke
   not registered locally without `xvfb-run`).
-- `actionlint` on `.github/workflows/`: exit 0. No CI run of the new job has
-  happened yet at landing time; the workflow provisions `clang`+`clang-tidy`
-  from apt, verifies their major versions match, builds `build-tidy` with
-  clang++ and runs the driver with `--jobs 2`. The driver fails closed on
-  unclassified clang-tidy output (not just diagnostics/tool-error lines), pinned
-  by `test_fails_on_unclassified_clang_tidy_output`.
+- `actionlint` on `.github/workflows/` and `git diff --check`: exit 0. The
+  workflow provisions `clang`+`clang-tidy` from apt, verifies their major
+  versions match, builds `build-tidy` with clang++ and runs the driver with
+  `--jobs 2`. The driver fails closed on unclassified clang-tidy output (not
+  just diagnostics/tool-error lines), pinned by
+  `test_fails_on_unclassified_clang_tidy_output`; the follow-up CI run had not
+  completed at entry time.
+
+**CodeRabbit review findings and fixes (measured after the rebase).** The
+CodeRabbit `CHANGES_REQUESTED` review of PR #110 (filed against the pre-rebase
+head) raised two Major findings in `scripts/check-clang-tidy.py`; both were
+reproduced against the rebased tree with clang-tidy 23.1.7 / the fake-tool
+harness and fixed:
+
+1. *Relative diagnostic paths resolved against the repo root.* clang-tidy
+   echoes the compile command's file token: with a relative-path database
+   entry (`directory=<repo>/build`, `file=../ogreqml/src/Bad.cpp`) clang-tidy
+   emits `../ogreqml/src/Bad.cpp:2:9: error: ...` (measured). Resolving that
+   against the repo root landed outside the repository, so the finding was
+   dropped as third-party. Reproduced on `int f() { int x; return x; }`:
+   relative entry → `1 translation unit(s) clean`, exit **0**; absolute entry →
+   exit **1** with 2 first-party diagnostics. Fix: `select_entries` records
+   each entry's `directory` and diagnostic paths resolve against it
+   (`normalize_repo_path` now takes the base explicitly). After the fix,
+   relative and absolute entries both exit **1** with `2 first-party
+   diagnostic(s) in 1 translation unit(s)`.
+2. *Unparsed output while a diagnostic block was open was swallowed.*
+   `consume_continuation` appended every non-matching line to the open block,
+   including blocks that are dropped, defeating the fail-closed contract.
+   Reproduced with the fake tool: `clang-tidy: warning: unrecognized tool
+   output` alone → exit **1**; prepending one third-party diagnostic → exit
+   **0** "clean". Fix: only indented (excerpt/caret/fix-it) lines continue a
+   block; any other unexpected non-empty output is recorded as a tool error
+   even while a block is open.
+
+Both fixes are pinned by new fake-tool regression tests
+(`test_classifies_relative_diagnostic_paths_against_the_compile_directory`,
+`test_fails_on_unclassified_output_after_a_dropped_diagnostic`); each failed
+before the fix with `0 == 0` (driver reported clean) and passes after:
+`tests/test_clang_tidy_check.py` **12/12**. Re-gate after the fixes:
+`scripts/check-clang-tidy.py --build-dir /tmp/opencode/ogreqml-102-build`
+exit 0, `clang-tidy: 28 translation unit(s) clean` (wall 53.9 s) — the
+stricter continuation rule produced no false tool errors on real clang-tidy
+output; `ctest --test-dir /tmp/opencode/ogreqml-102-build --output-on-failure
+-LE smoke` **28/28 passed**. CI run `52841041769` on the rebased head
+`cf8e552` (before the CodeRabbit fixes): all 14 jobs passed, including
+`sanitize` and `clang-tidy` side by side for the first time.
+
+The first CI run on the CodeRabbit-fix head `035a93f` (run `52842804946`)
+failed only the Sonar quality gate: `python:S3776` — the directory-recording
+block pushed `select_entries` to cognitive complexity 16 (limit 15). Extracted
+`entry_compile_directory()` (resolves the entry's `directory` to an absolute
+path); `select_entries` is back within the limit. Behavior unchanged: driver
+tests **12/12**; `--list-files` over the 28-TU database identical (28 entries);
+the relative-entry repro still exits **1** with `2 first-party diagnostic(s)`.
+
+**Follow-up CodeRabbit finding: multi-directory compile databases (measured
+after the rebase).** A new review comment claimed `select_entries` keeps only
+the first database entry per source, so findings enabled only by a later
+entry's compile command are lost. Verification split the claim:
+
+- *Coverage claim — not valid.* clang-tidy analyses every compile command
+  matching a source in one invocation: on a two-entry database whose second
+  command adds `-DUSE_BAD=1`, clang-tidy 23.1.7 emitted `[1/1] (1/2)`/`(2/2)`
+  progress lines and the second-command-only finding, and the driver (first-
+  entry dedup) exited **1** with both diagnostics. The repo's own database has
+  exactly one such source (`demo/InputModeControls.cpp`, demo + test targets);
+  both entries share the build directory.
+- *Drop claim — valid for multi-directory relative tokens.* When one source
+  has entries in different directories whose commands use relative file
+  tokens, clang-tidy echoes each command's token verbatim; resolving every
+  token against the first entry's directory can land the other directories'
+  findings outside the repo and drop them as third-party. Reproduced with
+  clang-tidy 23.1.7: entries in `<repo>/sub1` (`../ogreqml/src/Cond.cpp`) and
+  `<repo>/sub1/deep` (`-DUSE_BAD=1`, `../../ogreqml/src/Cond.cpp`) → driver
+  reported `1 translation unit(s) clean`, exit **0**, dropping the
+  second-entry finding.
+- Fix: `record_selected()` keeps every distinct entry directory per source as
+  a resolution candidate; `OutputFilter.resolve_diagnostic_path()` resolves a
+  relative token against each candidate and takes the first that lands inside
+  a first-party root (otherwise the first candidate, preserving the
+  third-party drop). Pinned by
+  `test_reports_a_finding_echoed_with_the_second_directorys_relative_token`
+  (two entries, different directories, finding token relative to the second;
+  failed with `0 == 0` before the fix): driver tests **13/13**. After the
+  fix the repro exits **1** with `2 first-party diagnostic(s)`; the
+  single-entry relative repro and the multi-entry absolute-token repro are
+  unchanged (exit 1, 2 diagnostics); `--list-files` identical (28 TUs);
+  real 28-TU run exit 0 `28 translation unit(s) clean` (wall 51.5 s).
 
 
 ## Notes / non-goals
