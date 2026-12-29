@@ -116,9 +116,14 @@ LSAN_OPTIONS=suppressions=$PWD/tests/lsan.suppressions \
 
 Without `xvfb-run`, build with `-B build -DOGREQML_SANITIZE=ON` and run
 `./run.sh --renderer=3+ --no-media --frames=60 --exit` with the same three
-environment variables. `tests/lsan.suppressions` only covers third-party
-process-exit caches (Qt, Mesa, Ogre plugins); the project's own leaks are fixed,
-not suppressed.
+environment variables. `tests/lsan.suppressions` is scoped to the GL smoke
+step and contains only the measured function-level third-party process-exit
+cache pattern (`Ogre::EGLSupport::getGLDisplay`, Mesa EGL display state); the
+headless suite runs without suppressions, and the project's own leaks are
+fixed, not suppressed. The pattern is measured against the pinned CI runtime
+(Ubuntu 26.04, Qt 6.12.1, Ogre 14.5.2, Mesa 26.2.4); local runs on a different
+Mesa build or desktop QML style can report additional third-party caches — do
+not turn those into module-wide patterns.
 
 ### Why `run.sh` is required
 
@@ -236,9 +241,10 @@ needs which environment.
   UBSan), running both the headless `ctest -LE smoke` suite and the real GL
   `smoke_overlay_gl` case with `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`
   and `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`; a memory-safety,
-  UB or leak finding fails the job. Uses `tests/lsan.suppressions` for
-  third-party process-exit caches only. ThreadSanitizer is a separate build
-  (issue #101), never combined with this job.
+  UB or leak finding fails the job. Only the GL smoke step uses
+  `tests/lsan.suppressions`, which lists the measured third-party process-exit
+  cache call site only. ThreadSanitizer is a separate build (issue #101),
+  never combined with this job.
 - `sonar` — one gcc/Release build with `OGREQML_COVERAGE=ON`, gcovr → Sonar
   Cloud, quality gate waits. A merge gate on every same-repo PR or push.
   **Fork PRs are the exception**: GitHub hides the secrets, so the scan step is

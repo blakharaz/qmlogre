@@ -2778,10 +2778,12 @@ they include inline seam headers directly and do not link `ogreqml`). The
 `.github/workflows/ci.yml` job `sanitize` builds one gcc/Debug configuration on
 the pinned Qt + Ogre toolchain, runs `ctest -LE smoke` (headless suite) and
 `ctest -R '^smoke_overlay_gl$'` (real GL overlay under Xvfb/llvmpipe) with
-`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`,
-`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` and the third-party
-LeakSanitizer suppressions in `tests/lsan.suppressions`, and is wired into
-`ci-gate` (`needs`, result loop and skipped-while-build-changed guard).
+`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1` and
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`; only the GL smoke step sets
+`LSAN_OPTIONS=suppressions=.../tests/lsan.suppressions` (the headless suite
+runs without suppressions), and the uploaded `sanitize-run` artifact carries
+the two console logs plus `build/Testing/**`. The job is wired into `ci-gate`
+(`needs`, result loop and skipped-while-build-changed guard).
 ThreadSanitizer remains a separate build (issue #101) and is never combined
 with this flag set.
 
@@ -2831,6 +2833,31 @@ Linux/X11, worktree `ci/100-asan-ubsan`):
   (non-sanitized) Release build and 27/27 headless tests exit 0 in 0.22 s, and
   `scripts/verify-installed-package.sh` exits 0 (509 log lines, consumer check
   passed).
+- PR #109 review correction: the first suppression file used module-wide
+  patterns (`libQt6`, `libKirigamiPlatform`, `libEGL`, `libgallium`, `libdrm`,
+  `RenderSystem_`, ...) and was set at job level, so it also applied to the
+  headless suite and could hide project-owned objects allocated inside Qt.
+  Re-measured in a container matching the CI image (Ubuntu 26.04, gcc 15.2.0,
+  pinned Qt 6.12.1 + Ogre 14.5.2 tarballs, system Mesa 26.2.4 llvmpipe) with
+  the exact `smoke_overlay_gl` environment and no suppression file: 202 leak
+  reports (6 direct, 196 indirect), 3,530,133 bytes in 2,308 allocations; all
+  six direct leaks were Mesa EGL display state under
+  `Ogre::EGLSupport::getGLDisplay()` (one per loaded render-system plugin).
+  Narrowing `tests/lsan.suppressions` to the single function pattern
+  `leak:Ogre::EGLSupport::getGLDisplay` makes the same run exit 0
+  (`Suppressions used: count 2222, bytes 344889`) and leaves the headless
+  suite passing 27/27 (1.19 s) with no `LSAN_OPTIONS` at all.
+  Validation probe (temporary edit, reverted before commit): an intentional
+  `QQmlComponent::create()` result leaked at process exit is hidden by the old
+  module-wide list (`smoke_overlay_gl` passes, `libQt6` matched 28 allocations)
+  and reported by the narrowed file (`smoke_overlay_gl` fails, 928,427 bytes in
+  4,131 allocations; an isolated pinned-Qt probe fails with 3,022 bytes in 28
+  allocations). On the local dev host (Arch Mesa 26.3.3, KDE/Kirigami style)
+  the sanitized GL run still shows additional unsymbolized Mesa/Qt third-party
+  caches not matched by this function-only pattern; those are deliberately not
+  re-added as module-wide patterns — the pinned CI runtime is the gate. Also
+  added `build/Testing/**` to the `sanitize-run` upload and moved `LSAN_OPTIONS`
+  from job env to the GL smoke step.
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).

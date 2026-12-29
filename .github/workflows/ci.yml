@@ -794,8 +794,9 @@ jobs:
   # Mandatory ASan/LSan/UBSan gate (issue #100): one gcc/Debug build with
   # OGREQML_SANITIZE=ON. The headless CTest suite and the real GL smoke path both
   # run with ASAN_OPTIONS/UBSAN_OPTIONS fatal, so a memory-safety, UB or leak
-  # finding turns the job red. ThreadSanitizer is a separate build (issue #101)
-  # and is never combined with these flags.
+  # finding turns the job red; only the GL smoke step applies the narrowed
+  # third-party cache suppressions. ThreadSanitizer is a separate build (issue
+  # #101) and is never combined with these flags.
   sanitize:
     runs-on: ubuntu-26.04
     needs: [deps, validate, changes]
@@ -807,7 +808,6 @@ jobs:
     env:
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-      LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.suppressions
     steps:
       - uses: actions/checkout@v5
 
@@ -922,9 +922,11 @@ jobs:
             { echo "::error::the sanitized headless CTest suite did not run or did not pass"; exit 1; }
 
       # The real GL path under Xvfb + llvmpipe, with the same fatal sanitizer
-      # environment. tests/lsan.suppressions only covers third-party process-
-      # exit caches (Qt/Mesa/Ogre plugin globals); the project's own leak found
-      # by issue #100 was fixed in QmlRenderTarget, not suppressed.
+      # environment. tests/lsan.suppressions is scoped to this step and covers
+      # only the measured third-party process-exit cache (Ogre's EGL display
+      # initialization in Mesa); the headless suite above runs without
+      # suppressions, and the project's own leak found by issue #100 was fixed
+      # in QmlRenderTarget, not suppressed.
       - name: Headless GL smoke run (ASan/LSan/UBSan)
         run: |
           set -o pipefail
@@ -932,6 +934,8 @@ jobs:
             tee "$RUNNER_TEMP/sanitize-smoke.log"
           grep -q '100% tests passed' "$RUNNER_TEMP/sanitize-smoke.log" ||
             { echo "::error::the sanitized smoke_overlay_gl case did not run or did not pass"; exit 1; }
+        env:
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.suppressions
 
       - name: Upload sanitizer logs
         if: always()
@@ -941,6 +945,7 @@ jobs:
           path: |
             ${{ runner.temp }}/sanitize-unit.log
             ${{ runner.temp }}/sanitize-smoke.log
+            build/Testing/**
           if-no-files-found: warn
           retention-days: 14
 

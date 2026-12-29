@@ -187,17 +187,20 @@ Notes:
   not gating.
 - `sanitize` job (issue #100): one gcc/Debug configuration with
   `-DOGREQML_SANITIZE=ON` (ASan + LSan + UBSan), job-level
-  `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`,
-  `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` and the third-party
-  suppression file `tests/lsan.suppressions`; runs the headless CTest suite
-  (`ctest -LE smoke`) and the real GL smoke case (`ctest -R '^smoke_overlay_gl$'`)
-  under Xvfb/llvmpipe. A leak, UB or memory-safety finding is fatal (non-zero
-  exit), and the job is in `ci-gate` (`needs`, result loop and skipped-while-
-  build-changed guard). `ci-gate` also fails if the job is skipped while
-  `changes.build` is true and the Ogre/Qt toolchain is needed. A distinct
-  ccache key (`ccache-gcc-Debug-sanitize-v1`) keeps instrumented objects out of
-  the normal matrix keys. ThreadSanitizer stays a separate build (issue #101)
-  and is never combined with ASan/UBSan.
+  `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1` and
+  `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`; runs the headless CTest
+  suite (`ctest -LE smoke`, without suppressions) and the real GL smoke case
+  (`ctest -R '^smoke_overlay_gl$'`) under Xvfb/llvmpipe. Only the GL smoke
+  step sets `LSAN_OPTIONS=suppressions=.../tests/lsan.suppressions`, which
+  contains the measured function-specific third-party process-exit cache
+  pattern (`Ogre::EGLSupport::getGLDisplay`); its artifact upload includes
+  `build/Testing/**` alongside both console logs. A leak, UB or memory-safety
+  finding is fatal (non-zero exit), and the job is in `ci-gate` (`needs`,
+  result loop and skipped-while-build-changed guard). `ci-gate` also fails if
+  the job is skipped while `changes.build` is true and the Ogre/Qt toolchain is
+  needed. A distinct ccache key (`ccache-gcc-Debug-sanitize-v1`) keeps
+  instrumented objects out of the normal matrix keys. ThreadSanitizer stays a
+  separate build (issue #101) and is never combined with ASan/UBSan.
 - `mingw` compile-only job (issue #68): required when the new `changes.ogreqml`
   output is true (and sources exist), independent of the root `CMakeLists.txt`
   dependency text probe; `ci-gate` fails if it is skipped while
@@ -392,11 +395,15 @@ in this order:
    Measured locally in the issue #100 worktree: 27/27 headless tests passed in
    1.19 s; the first sanitized GL smoke found a real `QQmlComponent` ownership
    leak in `QmlRenderTarget` (584,103 bytes / 3,649 allocations, fixed to
-   579,599 bytes / 3,635 allocations with no project frames); the remaining
-   Qt/Mesa/Ogre plugin process-exit caches are listed in
-   `tests/lsan.suppressions`, after which the smoke exited 0. `VulkanDirectBackend.cpp`
-   carries a source-only `-fno-sanitize=vptr` because Ogre's dlopened Vulkan
-   plugin exports no typeinfo. Section 6 includes `sanitize` in `ci-gate`;
+   579,599 bytes / 3,635 allocations with no project frames). Re-measured in
+   the pinned CI runtime for PR #109 review: the GL smoke's only remaining
+   direct leaks are Mesa EGL display state under
+   `Ogre::EGLSupport::getGLDisplay()` (3,530,133 bytes in 2,308 allocations
+   across all reports); `tests/lsan.suppressions` now contains only that
+   function-specific pattern and is scoped to the GL smoke step, while the
+   headless suite runs without suppressions (`VulkanDirectBackend.cpp` still
+   carries the source-only `-fno-sanitize=vptr` because Ogre's dlopened Vulkan
+   plugin exports no typeinfo). Section 6 includes `sanitize` in `ci-gate`;
    ThreadSanitizer is a separate build (issue #101) and is never combined.
 
 Gate rule: a PR touching `ogreqml/src/OverlayBackend|Gl*|Vulkan*|QmlRenderTarget` gets the

@@ -1,24 +1,24 @@
-# LeakSanitizer suppressions for third-party process-exit caches (issue #100).
+# LeakSanitizer suppressions for the real GL smoke run (issue #100).
 #
-# Measured on the sanitized GL smoke run (gcc 16.2.1, Qt 6.12.1, Ogre 14.5.2,
-# Mesa 26.3.3): after fixing QmlRenderTarget's QQmlComponent ownership there
-# were no leak stacks from ogreqml/ or demo/ code; the remaining 579,599 bytes
-# in 3,635 allocations came from Qt's QML/font/style globals, Mesa's EGL /
-# gallium driver state, and the Ogre render-system plugins' EGL support objects.
-# The list below contains only the libraries that appeared in those stacks.
+# Measured in the pinned CI environment (Ubuntu 26.04, gcc 15.2.0, Qt 6.12.1,
+# Ogre 14.5.2, Mesa 26.2.4 llvmpipe) with the sanitized smoke_overlay_gl run
+# and no suppression file: 202 leak reports (6 direct, 196 indirect), 3,530,133
+# bytes in 2,308 allocations. All six direct leaks were Mesa EGL display state
+# allocated under Ogre::EGLSupport::getGLDisplay() (one init per loaded render
+# system plugin); the indirect reports were objects reachable from those
+# process-exit caches. With the single pattern below the run exits 0 and LSan
+# prints `Suppressions used: count 2222, bytes 344889`.
 #
-# Suppressions match any frame in the allocation stack, so they can hide a
-# project leak that is allocated inside a suppressed library (for example a
-# leaked QObject). Before adding a module here, verify that the stack is not
-# allocated by ogreqml/ or demo/ code; the project's own leak found in issue
-# #100 (QQmlComponent) was fixed, not suppressed. These patterns are for the
-# real GL smoke path only and must never name the project's own targets or the
-# system allocator.
-leak:libQt6
-leak:libKirigamiPlatform
-leak:libKF6ColorScheme
-leak:libBreeze
-leak:libEGL
-leak:libgallium
-leak:libdrm
-leak:RenderSystem_
+# Suppression patterns match any frame in an allocation stack, so module-wide
+# patterns (libQt6, libEGL, libgallium, RenderSystem_*, ...) also hide
+# project-owned objects allocated inside those libraries, for example losing
+# the owner of a QQmlComponent::create() result. Keep only the measured
+# third-party cache call sites here; do not add patterns for ogreqml/, demo/,
+# Qt/QML factories or the allocator. This file is passed via LSAN_OPTIONS only
+# to the GL smoke step; the headless CTest suite runs without suppressions.
+#
+# Validated with a temporary probe leaking a QQmlComponent::create() result:
+# the old module-wide list suppressed it (smoke passes; the isolated probe's 28
+# allocations matched `libQt6`), while this file reports it (smoke fails /
+# isolated probe exits 1) and the normal GL smoke still exits 0.
+leak:Ogre::EGLSupport::getGLDisplay
