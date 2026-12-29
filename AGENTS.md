@@ -21,9 +21,16 @@ Qt 6.8+ only, today.
    `failed to initialize the QML overlay` line: without a saved `ogre.cfg` or
    `--renderer`, Bites' config dialog sits waiting (also exit 124), and a dead
    overlay only logs a warning while the demo keeps running. The one exception to
-   `run.sh` is the `smoke_overlay_gl` CTest case: it runs the binary under `xvfb-run`
-   with `run.sh`'s exports as a CTest `ENVIRONMENT` property (a shell script in front of
-   a test would hide the flags and the exit status CI asserts on).
+   `run.sh` is the `smoke_overlay_*` CTest smoke matrix: each case runs the binary
+   under `xvfb-run` with `run.sh`'s exports (plus `LIBGL_ALWAYS_SOFTWARE=1` and
+   `SDL_VIDEODRIVER=x11`) as a CTest `ENVIRONMENT` property and a PASS regex over
+   the expected renderer/host/overlay-path lines. Each case runs through
+   `scripts/smoke-wrapper.sh`, which prints the command, lets all output through
+   and appends `smoke-wrapper: exit status N`; a second FAIL regex fails the case
+   on any nonzero N — CTest ignores the process exit status once the PASS regex
+   matches (measured with CMake 4.5.2), and the demo prints its verdict marker
+   before teardown, so the wrapper's marker is what keeps a post-verdict crash,
+   sanitizer report or `xvfb-run` failure from passing silently.
 3. **PLAN.md is the engineering memory.** Runtime facts discovered while
    working go into PLAN.md (with the measurement setup); stale or wrong
    numbers get explicitly corrected, not silently deleted. Code comments here
@@ -52,12 +59,15 @@ ctest --test-dir build --output-on-failure               # the only automated te
 ./run.sh --renderer=3+ --no-media --frames=60 --exit      # headless smoke run (#4): exit 0
                                                          # only if the overlay pump produced
                                                          # a frame (124 = never terminated)
-ctest --test-dir build -R smoke_overlay_gl                # the same run under xvfb-run —
-                                                         # only registered when xvfb-run exists
-ctest --test-dir build -L smoke                          # gl + the two vulkan smoke cases
-                                                         # (smoke_overlay_vulkan{,_direct}, label "vulkan",
-                                                         # registered only with xvfb-run AND a Vulkan ICD
-                                                         # manifest; CI legs run gl only, sonar leg: -LE vulkan)
+ctest --test-dir build -R '^smoke_overlay_'              # the 8-case renderer/host matrix under
+                                                         # xvfb-run — GL3Plus/legacy GL/Vulkan
+                                                         # readback/Vulkan --direct × Qt/SDL; only
+                                                         # registered when xvfb-run exists (Vulkan
+                                                         # cases also need a Vulkan ICD manifest)
+ctest --test-dir build -L smoke                          # the same matrix; CI smoke job runs all 8
+                                                         # with OGREQML_REQUIRE_SMOKE_MATRIX=ON and
+                                                         # VK_ICD_FILENAMES pinned to lavapipe;
+                                                         # build legs use -LE smoke, sonar: -LE vulkan
 python3 scripts/check-clang-tidy.py --build-dir build    # mandatory clang-tidy correctness gate (#102);
                                                          # needs a Clang compile_commands.json (see CONTRIBUTING)
 scripts/verify-installed-package.sh                      # install + external-consumer chain
@@ -69,7 +79,9 @@ scripts/verify-mingw-compile.sh <qt-mingw> <ogre> <sdl2-root> <vulkan-include>
 
 CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_DEMO`,
 `OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`, `OGREQML_SANITIZE` (ASan + LSan +
-UBSan, issue #100), `OGREQML_VULKAN_DIRECT` (ON default).
+UBSan, issue #100), `OGREQML_VULKAN_DIRECT` (ON default),
+`OGREQML_REQUIRE_SMOKE_MATRIX` (ON in the CI smoke job; fails configure when a
+mandatory renderer/host smoke dependency is missing).
 Dependencies: Qt via `CMAKE_PREFIX_PATH`; Ogre/SDL2/X11 through CMake packages
 (`find_package(OGRE 14.5 …)`, `SDL2`, `FindX11`) first, pkg-config fallback
 (default `/usr/local/ogre/lib/pkgconfig`, recorded at configure time). The Ogre
@@ -126,5 +138,6 @@ enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
   lane (build matrix skipped) but the Sonar gate still runs and must pass —
   except on fork PRs, where the scan step is skipped (no secrets) and a green
   `ci-gate` does not prove a scan ran.
-- SDL host quirks: SIGINT swallowed, window close ignored by Bites; stop with
-  SIGTERM. Qt host: stop by closing the window.
+- SDL host quirks: SIGINT swallowed; Bites ignores window-close events, but the
+  SDL host's `installSdlCloseWatch()` turns them into a quit, so closing the
+  window or SIGTERM both end the run. Qt host: stop by closing the window.

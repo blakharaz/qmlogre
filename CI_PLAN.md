@@ -4,7 +4,8 @@ Status: implemented. D1 is resolved: the repo is public, so SonarQube Cloud
 is the Sonar path (§5). `.github/workflows/ci.yml` runs the fast lane
 (`validate` + `style` + `changes`), a 4-leg build matrix, the always-on `sonar`
 job, the mandatory `clang-tidy` correctness gate (issue #102, §2.4), the
-headless `smoke` run and the `mingw` compile-only job, all aggregated
+`sanitize` ASan/LSan/UBSan gate (issue #100), the mandatory 8-case headless
+`smoke` renderer/host matrix and the `mingw` compile-only job, all aggregated
 by `ci-gate` (§8). The Ogre/Qt toolchain is built once and published as
 versioned release tarballs (§2.3), pinned to the dev machine's Ogre v14.5.2 and
 Qt 6.12.1. The SonarQube Cloud scan uses `sonar-project.properties` and
@@ -189,14 +190,16 @@ Notes:
   `reviewdog`) so a toolchain bump never hard-blocks unrelated PRs.
 - `OGREQML_VULKAN_DIRECT` stays ON in the CI toolchain (Ogre's Vulkan plugin headers and
   `libvulkan-dev` are present), so `VulkanDirectBackend.cpp` gets *compile* coverage
-  in every job. Running the Vulkan path on a runner would need lavapipe — §4 phase 3,
-  not gating.
+  in every job. Since issue #99 the gating `smoke` job also installs
+  `mesa-vulkan-drivers` and pins `VK_ICD_FILENAMES` to lavapipe, so both Vulkan overlay
+  paths run in the mandatory matrix rather than only in the nightly track.
 - `sanitize` job (issue #100): one gcc/Debug configuration with
   `-DOGREQML_SANITIZE=ON` (ASan + LSan + UBSan), job-level
   `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1` and
   `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`; runs the headless CTest
   suite (`ctest -LE smoke`, without suppressions) and the real GL smoke case
-  (`ctest -R '^smoke_overlay_gl$'`) under Xvfb/llvmpipe. Only the GL smoke
+  (`ctest -R '^smoke_overlay_gl3plus_qt$'`, the GL3Plus+Qt member of the issue
+  #99 matrix) under Xvfb/llvmpipe. Only the GL smoke
   step sets `LSAN_OPTIONS=suppressions=.../tests/lsan.suppressions`, which
   contains the measured function-specific third-party process-exit cache
   pattern (`Ogre::EGLSupport::getGLDisplay`); its artifact upload includes
@@ -359,8 +362,8 @@ PR wall time: ~5–8 min for the whole matrix in parallel.
 no Ogre, display or GPU; measured 27/27 on the issue #100 tree) plus the Python
 `test_clang_tidy_check` driver suite when Python 3 is found; every matrix leg
 runs them and the sonar leg runs the gcov-instrumented set — unit tests **plus
-the `smoke_overlay_gl` run** — for coverage (see 2b). The harness arrived in
-this order:
+the four GL smoke-matrix runs** — for
+coverage (see 2b). The harness arrived in this order:
 
 1. **Pure-logic unit tests** — *shipped with issue #3*: a `tests/` subdir,
    `enable_testing()` + CTest + Qt Test (`Qt6::Test`), run in every build leg. The GPU-independent
@@ -369,55 +372,76 @@ this order:
    the renderer-name fragment rule; `XcbSyncAck.h`: the `_NET_WM_SYNC_REQUEST` counter layout),
    so the suites link Qt only - no Ogre, no X11, no display, no GPU. Acceptance measured:
    swapping the UV fraction operands makes `ctest` fail.
-2. **Headless smoke test** — *shipped with issue #4*. Production work: `main.cpp`
-   takes `--frames N` (frame budget), `--exit` (end the process at the budget) and
+2. **Headless smoke matrix** — *shipped with issue #4; extended to the mandatory
+   1.0 renderer/host matrix by issue #99*. Production work: `main.cpp` takes
+   `--frames N` (frame budget), `--exit` (end the process at the budget) and
    `--no-media` (scene without `ogrehead.mesh` — the toolchain is built with
    `OGRE_BUILD_SAMPLES=OFF` and the overlay needs no Ogre media). The verdict is the process
    exit status: 0 only if the QML overlay pumped at least one frame within the budget (PLAN
    §7c's whole point — the pump — becomes an assertion; the dirty flag decouples the two
    rates, so the rule is "at least one", measured at 4-7 overlay frames per 60 composited).
-   One CTest case, `smoke_overlay_gl`, is registered by CMake **only when `xvfb-run` exists**:
-   `xvfb-run -a ./build/OgreQmlProto --renderer=3+ --no-media --frames=60 --exit`, with the
-   env from `run.sh` (`QT_QPA_PLATFORM=xcb EGL_PLATFORM=x11 QT_XCB_GL_INTEGRATION=xcb_egl`)
-   as a test property. The CI job `smoke` (Xvfb + Mesa software GL, one leg, gcc/Release —
-   not four) runs `ctest -R '^smoke_overlay_gl$'`, uploads the log and one grabbed frame, and
-   is part of `ci-gate`. Package-name correction to §3 and to this item's earlier version:
-   26.04 has no `libegl1-mesa` (transitional dummy, last present in 22.04) — the EGL vendor
+   The 1.0 matrix (issue #99) registers eight CTest cases —
+   `smoke_overlay_gl3plus_{qt,sdl}`, `smoke_overlay_legacy_gl_{qt,sdl}`,
+   `smoke_overlay_vulkan_readback_{qt,sdl}` and
+   `smoke_overlay_vulkan_direct_{qt,sdl}` — covering GL3Plus, legacy GL
+   (`OpenGL Rendering Subsystem`), Vulkan readback and Vulkan `--direct` with both
+   Qt and SDL hosts. Cases register when `xvfb-run` exists; the Vulkan cases also
+   need an ICD manifest in the loader search dirs and, for direct,
+   `OGREQML_VULKAN_DIRECT` enabled. `OGREQML_REQUIRE_SMOKE_MATRIX=ON` (set by the CI
+   `smoke` job) turns any missing dependency into a configure error instead of
+   silently shrinking the matrix. Each case runs
+   `scripts/smoke-wrapper.sh xvfb-run -a ./build/OgreQmlProto
+   --renderer=... --windowing=... [--direct] --no-media --frames=60 --exit` with the
+   env from `run.sh` plus `SDL_VIDEODRIVER=x11`, `LIBGL_ALWAYS_SOFTWARE=1` and
+   `OGREQML_DIRECT=0` as test properties; a CTest PASS regex over the run output
+   pins `Using render system <renderer> with <Qt|SDL> windowing`,
+   `Overlay path: <readback|direct>` and `Smoke run PASSED`, so a wrong host,
+   renderer fallback or `--direct` fallback to readback fails the case. CTest
+   ignores the process exit status once the PASS regex matches (measured with
+   CMake 4.5.2), and the demo prints `Smoke run PASSED` before teardown, so the
+   wrapper prints the command, lets all output through and appends
+   `smoke-wrapper: exit status N`; a second FAIL regex fails the case on any
+   nonzero N (an exit-time sanitizer report, a teardown crash, an `xvfb-run`
+   failure). There is no
+   `SKIP_REGULAR_EXPRESSION`: a case whose dependency is present at configure but
+   cannot run fails instead of counting as skipped coverage.
+   The CI job `smoke` (Xvfb + Mesa software GL + lavapipe, one leg, gcc/Release — not
+   four) installs `mesa-vulkan-drivers`/`vulkan-tools`, pins
+   `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`, asserts all eight named
+   cases are registered before running `ctest -L smoke`, requires the 8/8 passing
+   summary and rejects any skipped case; it uploads the log and one grabbed frame,
+   and is part of `ci-gate` (which also fails if `smoke` is skipped while build
+   inputs changed). Package facts from the original #4 leg remain: 26.04 has no
+   `libegl1-mesa` (transitional dummy, last present in 22.04) — the EGL vendor
    library comes from `libegl-mesa0`, with `libglx-mesa0` and `libgl1-mesa-dri`
-   (`swrast_dri.so` = llvmpipe) beside it, plus Qt's XCB runtime set. Measured on the runner
-   now: the probe reports `llvmpipe (LLVM 22.1.2)` with GLX/EGL at GL 4.6 and the case passes
-   in ~1.5 s — EGL reaches swrast on Xvfb despite the server having no DRI3 (PLAN.md §18).
-   Two corrections the first CI run of that job forced (both measured, PLAN.md §18): the
-   matrix legs and the sonar leg now run `ctest … -LE smoke` — `xvfb-run` is in the runner
-   image, so the case registered there too and failed with "no Qt platform plugin could be
-   initialized", because those legs install what *compiling* needs and no display runtime;
-   and the `smoke` job installs the app's actual runtime closure — `libpugixml1v5` and
-   `libxrandr2` on top, taken from the `NEEDED` union of every `.so` in the Ogre toolchain
-   tarball (`readelf -d`, 51 libraries; the run had aborted on `libpugixml.so.1`). The case's
-   env also pins `LIBGL_ALWAYS_SOFTWARE=1` (Xvfb has no DRI3 and GL3+ creates its contexts
-   through EGL), and the job runs a non-gating GL probe (`glxinfo -B` + an EGL
-   init/pbuffer/context program) whose log is uploaded next to the smoke log, so the external
-   risk of that leg is readable without re-running it.
+   (`swrast_dri.so` = llvmpipe) beside it, plus Qt's XCB runtime set; the `smoke` job
+   also installs `libpugixml1v5` and `libxrandr2` (the NEEDED union of every `.so` in
+   the Ogre toolchain tarball, measured on the first CI run that aborted on
+   `libpugixml.so.1`). `LIBGL_ALWAYS_SOFTWARE=1` is pinned in every case's env (Xvfb
+   has no DRI3 and GL3+ creates its contexts through EGL), and the job runs a
+   non-gating GL/Vulkan probe (`glxinfo -B`, `vulkaninfo --summary`, EGL
+   init/pbuffer/context program) whose log is uploaded next to the smoke log.
+   Matrix legs run `ctest … -LE smoke` because they install what *compiling* needs
+   and no display runtime; the sonar leg installs Xvfb + the Mesa GL runtime and
+   runs `ctest … -LE vulkan`, which includes the four GL smoke cases.
 2b. **Coverage producer, current shape** — the sonar leg runs
-   `ctest … -LE vulkan` (all unit tests + the GL smoke run) in its gcov build, then
-   `gcovr --filter 'ogreqml/' --exclude 'demo/' --exclude 'tests/' --sonar`.
-   Measured with gcov on the dev machine (instrumented build, the three smoke paths run
+   `ctest … -LE vulkan` (all unit tests + the four GL smoke-matrix cases) in its gcov
+   build, then `gcovr --filter 'ogreqml/' --exclude 'demo/' --exclude 'tests/' --sonar`.
+   Measured with gcov on the dev machine (instrumented build, the smoke paths run
    through `run.sh`, PLAN.md §18 has the setup): the unit tests alone execute only the
    inline seam-header set — the component's GPU-glue translation units compile
    instrumented but never run, so they sit blank and the Sonar metric lands in the low
-   double digits. Adding the `smoke_overlay_gl` run moves every above-the-seam TU off
-   zero; the two Vulkan smoke runs (registered with the extra `vulkan` label) are the
-   only thing that ever executes `Vulkan*.cpp`, but they stay out of the gating legs —
-   software Vulkan is proven on runners only by the non-gating nightly (item 3), which
-   builds nothing with gcov, so the coverage report has no data for those TUs. The
-   smoke run *executes* `demo/` as the vehicle, but gcovr's filter and
-   `sonar.coverage.exclusions=demo/**,tests/**` keep the demo and test sources out of
-   the metric — their lines are not part of the coverage denominator at all. Remaining
-   known zeros in the report:
-   `Vulkan*.cpp` (the nightly runs those paths, but that build is not gcov-instrumented
-   and stays non-gating by design), and `QmlPanelOverlayElement.cpp`, which the demo
-   never links (the OverlayManager-based path has no caller in-tree, so no gcda is
-   ever written for it).
+   double digits. Adding the GL smoke runs moves every above-the-seam GL TU off zero;
+   the four Vulkan smoke cases (label `vulkan`) are the only thing that ever executes
+   `Vulkan*.cpp` in the gated `smoke` job, but they stay out of the sonar coverage leg
+   and the nightly runs are not gcov-instrumented, so the coverage report has no data
+   for those TUs. The smoke runs *execute* `demo/` as the vehicle, but gcovr's filter
+   and `sonar.coverage.exclusions=demo/**,tests/**` keep the demo and test sources out
+   of the metric — their lines are not part of the coverage denominator at all.
+   Remaining known zeros in the report:
+   `Vulkan*.cpp` (gated by `smoke` but not gcov-instrumented there), and
+   `QmlPanelOverlayElement.cpp`, which the demo never links (the OverlayManager-based
+   path has no caller in-tree, so no gcda is ever written for it).
 3. **Nightly track — shipped as `.github/workflows/nightly.yml` (issue #8).** Three
    non-gating categories, scheduled `04:37 UTC` + `workflow_dispatch` (once the file is
    on `main`, dispatch on a PR branch is the pre-merge check for later changes; a new
@@ -427,15 +451,16 @@ this order:
    - `vulkan-lavapipe`: the real binary on the **Vulkan render system** under software
      Vulkan (`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`, from
      `mesa-vulkan-drivers`), **both** overlay paths — the readback default and the opt-in
-     `--direct` zero-copy path. One run per path carries the verdict (`--frames=600
-     --exit`, exit 0 only with a pumped frame — the same rule as the gating smoke, plus a
-     belt asserting the `Smoke run PASSED` line accompanies exit 0) and hands over a
-     screenshot artifact through the smoke job's two-grabber capture script; the flat-frame
-     `stddev=0` warning is the only automated question asked of the image, panel
-     presence/placement stays the user's checklist. A non-gating `vulkaninfo --summary`
-     probe records which device the pin resolves to. This closes §4's original "nightly
-     lavapipe" item and extends it to `--direct` — measured working under lavapipe before
-     the workflow existed (PLAN.md §20).
+     `--direct` zero-copy path. Since issue #99 the same paths are gated in ci.yml's
+     `smoke` matrix; the nightly job keeps the longer 600-frame capture runs, the
+     screenshot artifacts and the `vulkaninfo --summary` probe as non-gating evidence.
+     One run per path carries the verdict (`--frames=600 --exit`, exit 0 only with a
+     pumped frame, plus a belt asserting the `Smoke run PASSED` line accompanies exit 0)
+     and hands over a screenshot artifact; the flat-frame `stddev=0` warning is the only
+     automated question asked of the image, panel presence/placement stays the user's
+     checklist. This closes §4's original "nightly lavapipe" item and extends it to
+     `--direct` — measured working under lavapipe before the workflow existed (PLAN.md
+     §20).
    - `toolchain-refresh`: rebuilds the pinned Qt + Ogre recipe against the **current**
      runner image, deliberately cache-free in both directions (a refresh that restored the
      PR-warmed trees would re-measure nothing; a half-built tree from a failed refresh must
@@ -467,7 +492,9 @@ this order:
    one gcc/Debug configuration with `-DOGREQML_SANITIZE=ON`
    (`-fsanitize=address,undefined -fno-omit-frame-pointer -g` on `ogreqml`, the
    demo and the headless test targets) and runs both `ctest -LE smoke` and
-   `ctest -R '^smoke_overlay_gl$'` with fatal `ASAN_OPTIONS`/`UBSAN_OPTIONS`.
+   `ctest -R '^smoke_overlay_gl3plus_qt$'` with fatal `ASAN_OPTIONS`/`UBSAN_OPTIONS`
+   (the GL3Plus+Qt member of the issue #99 matrix; named `smoke_overlay_gl`
+   when issue #100 landed).
    Measured locally in the issue #100 worktree: 27/27 headless tests passed in
    1.19 s; the first sanitized GL smoke found a real `QQmlComponent` ownership
    leak in `QmlRenderTarget` (584,103 bytes / 3,649 allocations, fixed to
@@ -580,7 +607,9 @@ Variant if a paid self-hosted Server exists later: same workflow, point
 
 `main` requires the single aggregate **`ci-gate`** check, which covers every
 gating job (`validate`, `style`, `changes`, `deps`, `build` matrix, `mingw`,
-`smoke`, `sanitize`, `sonar`, `clang-tidy`). Matrix job
+`smoke`, `sanitize`, `sonar`, `clang-tidy`). `smoke` carries the mandatory
+8-case renderer/host matrix and `ci-gate` fails if it is skipped while build
+inputs changed. Matrix job
 names are dynamic, so one stable context is required instead. Settings:
 strict (base must be up to date), `enforce_admins=true`, force pushes and branch
 deletion disabled, squash-only merges.
@@ -598,7 +627,7 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 |---|---|---|
 | D1 | Repo public or private? (drives SonarCloud free tier) | **resolved: public → SonarCloud** |
 | D2 | `-Werror` in CI now or later? | later — report warnings first, fatal once the tree is clean per compiler |
-| D3 | Smoke test in the PR gate, or nightly only? | **resolved: PR gate** — the `smoke` job (issue #4) is a `ci-gate` requirement; one leg, not four |
+| D3 | Smoke test in the PR gate, or nightly only? | **resolved: PR gate** — the `smoke` job (issue #4) is a `ci-gate` requirement; one leg, not four. Issue #99 makes it the mandatory 8-case renderer/host matrix, with missing cases/dependencies failing the gate rather than skipping |
 | D4 | GHCR image or per-job cache (§1 A vs B)? | **resolved: versioned release tarballs (§2.3)**; the image remains a longer-term option |
 | D5 | `.clang-format` file — introduce one or skip format enforcement? | **resolved: Ogre-based config added; tree already conformed** |
 | D6 | Mandatory C++ static analysis? | **resolved: `clang-tidy` correctness gate in `ci-gate` (issue #102)**; selected ownership/lifetime/initialization/bug-pattern checks fail the build, broader style checks stay advisory |
@@ -624,8 +653,11 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
    suites via ctest in every matrix leg; the sonar leg is the gcov-instrumented coverage
    producer (gcovr → `coverage.xml` → `sonar.coverageReportPaths`). Acceptance met
    by measurement: an intentional scaling-math bug fails CI. The `--frames/--exit`
-   smoke test shipped with issue #4 / PR #85 (`smoke_overlay_gl` + the `smoke` job
-   in `ci-gate`). Measured runtime fact (PR #95): a ctest case that exercises
+   smoke test shipped with issue #4 / PR #85; issue #99 turned it into the
+   mandatory 8-case renderer/host matrix in the `smoke` job in `ci-gate` (GL3Plus,
+   legacy GL, Vulkan readback and Vulkan `--direct` × Qt/SDL, with
+   `OGREQML_REQUIRE_SMOKE_MATRIX=ON` and lavapipe installed). Measured runtime fact
+   (PR #95): a ctest case that exercises
    instrumented code from two threads (`stampUniquenessAcrossThreads`) makes gcov
    report negative branch hits (gcc bug 68080; `branch 9 taken -533`, gcovr exit 64
    on the sonar leg; reproduced locally at gcovr 8.9/gcc 16) — the gcovr call passes
@@ -651,14 +683,14 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 - The toolchain recipe itself needs pinning: Ogre's CMake options changed names
   across 14.x — the flags are frozen in `toolchain.yml`, and its verification step
   checks the expected install layout before publishing.
-- llvmpipe smoke tests assume Ogre GL3+ runs on Mesa's software GL. Measured so far: llvmpipe
-  through EGL gives `GL_VERSION=4.6 … GL_RENDERER=llvmpipe` on a real X server (DRI3 present),
-  while Xvfb implements no DRI3 — the point this leg actually has to prove. The `smoke` job's
-  probe step answers it in the log (`glxinfo -B` + the EGL probe) before the gate runs. If
-  GL3+ context creation fails on runners, the fallback is not to drop the leg: smoke-test the
-  legacy GL render system with Qt on GLX instead (both sides GLX, the pairing the dev machine
-  cannot use — `run.sh` exists exactly because Qt-on-GLX plus Ogre-on-EGL breaks there), keep
-  that deviation in the job's comment and in PLAN.md §18, and put the EGL pairing in a nightly.
+- llvmpipe/lavapipe smoke tests assume the Mesa software stack runs every required
+  combination. Measured so far: llvmpipe through EGL gives `GL_VERSION=4.6 …
+  GL_RENDERER=llvmpipe` on a real X server (DRI3 present) and on Xvfb (no DRI3), and
+  lavapipe ran both Vulkan overlay paths (PLAN.md §18/§20). The `smoke` job's probe
+  step records `glxinfo -B`, `vulkaninfo --summary` and the EGL probe in the artifact
+  before the gate runs. Since issue #99 the matrix is mandatory across GL3Plus, legacy
+  GL, Vulkan readback/direct and Qt/SDL: a runner failure is fixed in the runner/job
+  configuration, not dropped or silently reduced to one renderer/host.
 - SonarCloud private-repo trial is short; if the repo stays private and no license
   materialises, ship everything except §5 (park the workflow behind a repo variable).
 - Free-tier minutes: worst case (no ccache) ~4 × (configure+build of ~30 TUs) +

@@ -121,9 +121,9 @@ either manager.
 
 | Tier | Configuration |
 |---|---|
-| Required | Ogre GL3Plus + Qt `xcb` (through `run.sh`) |
-| Supported | legacy GL, `--renderer=` selection, SDL window host |
-| Experimental | Ogre Vulkan render system (readback, and the opt-in `--direct` zero-copy path), native Wayland |
+| Required (1.0 gate) | All eight smoke-matrix combinations through `run.sh`: Ogre GL3Plus, legacy GL, Vulkan readback and Vulkan `--direct`, each with the Qt `xcb` and SDL hosts |
+| Supported | `--renderer=` selection (`setRenderer()`), `--windowing=qt` / `--windowing=sdl` choice, `--direct` zero-copy on Vulkan; environment and caveats per row in the component support matrix |
+| Experimental | native Wayland, eglfs/embedded |
 | Unsupported | GLES2 on desktop; Qt platform plugins other than `xcb` with the Qt host — fails at startup with a message, never a crash |
 
 Details, caveats and the measured numbers behind every row:
@@ -138,15 +138,19 @@ ASan/LSan/UBSan job (headless suite plus the real GL smoke path, findings
 fatal), a `clang-tidy` correctness gate over first-party component/demo sources
 (Clang compile database, selected ownership/lifetime/initialization/bug-pattern
 checks in `.clang-tidy`), and a SonarQube Cloud analysis with gcov coverage as a
-merge gate. PRs touching the component (`ogreqml/**`, `CMakeLists.txt`,
-`cmake/**`) also run a compile-only Windows
+merge gate. The mandatory `smoke` job runs the eight-case renderer/host smoke
+matrix under Xvfb with Mesa software GL (llvmpipe) and lavapipe: GL3Plus,
+legacy GL, Vulkan readback and Vulkan `--direct` with both Qt and SDL hosts.
+It fails if any case is missing, skipped or reports a different
+renderer/host/overlay path. PRs touching the component (`ogreqml/**`,
+`CMakeLists.txt`, `cmake/**`) also run a compile-only Windows
 cross build with mingw-w64 + Qt6 to catch `#ifdef` rot and wrong API use (never
-port evidence). A single required check, `ci-gate`, aggregates them. A separate
-nightly workflow runs non-gating checks: the Vulkan render system with both
-overlay paths under software Vulkan (lavapipe, screenshot artifacts), and a
-rebuild of the pinned toolchain recipe against the current runner image — a red
-there files/updates a tracking issue but never blocks a PR. Design and
-rationale: [CI_PLAN.md](CI_PLAN.md).
+port evidence). A single required check, `ci-gate`, aggregates them, including
+`smoke`. A separate nightly workflow runs non-gating checks: screenshot-bearing
+Vulkan capture runs under software Vulkan (lavapipe), and a rebuild of the
+pinned toolchain recipe against the current runner image — a red there
+files/updates a tracking issue but never blocks a PR. Design and rationale:
+[CI_PLAN.md](CI_PLAN.md).
 
 ## License
 

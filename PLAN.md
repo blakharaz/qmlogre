@@ -1105,9 +1105,8 @@ prerequisite is gone — the GLSLang plugin was built and installed below, and i
   for the component, and gives 11/12 a defined role):
   | Tier | Configuration | Status / plan link |
   |---|---|---|
-  | **Required** (must pass, tested in every smoke run) | Ogre GL3Plus + Qt `xcb`, readback path | today's path; steps 1-8 |
-  | **Supported** (works, documented caveats) | `--renderer=` selection (step 9); legacy `RenderSystem_GL` (step 10); `--windowing=sdl` (step 12; stop it with `SIGTERM` - that reaches the ordered teardown, `SIGINT`/Ctrl-C is swallowed by SDL) | required for a 1.0 component |
-  | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | a native Wayland window (impossible with these X11-only GL plugins - `--windowing=sdl` is the Wayland-session workaround), Ogre Vulkan RS (step 11), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (need their own per-API texture paths: Vulkan's zero-copy path landed in §7/#31, D3D11/Metal are #66/#67) | track per item, not release-blocking |
+  | **Required** (1.0 gate; every combination is a mandatory CI smoke case, §23) | Ogre GL3Plus, legacy `RenderSystem_GL` (`OpenGL Rendering Subsystem`), Vulkan readback and Vulkan `--direct`, each with the Qt `xcb` and SDL hosts (renderer via `--renderer=`, host via `--windowing=`, step 9/10/11/12) | steps 1-13; all eight matrix cases in §23 |
+  | **Experimental** (best effort; must fail with a clear startup error, never a silent break or crash) | a native Wayland window (impossible with these X11-only GL plugins - `--windowing=sdl` is the Wayland-session workaround), eglfs / embedded (step 12), Windows/macOS + D3D11/Metal backends (need their own per-API texture paths: Vulkan's zero-copy path landed in §7/#31, D3D11/Metal are #66/#67) | track per item, not release-blocking |
   | **Unsupported** | GLES2 on desktop (no X11 windowing, step 10); any Qt platform plugin but `xcb` with `--windowing=qt` (step 12) | implemented: `overlayUnsupportedReason()` + the platform check in `runApp()` → clear startup error |
   Verification of the rows above, on the step-13 build: all four configurations (GL3Plus + Qt,
   Vulkan + Qt, legacy GL + Qt, GL3Plus + SDL) were each smoke-run (`timeout 8`, log line counts
@@ -2563,6 +2562,12 @@ linker drops the TU because nothing in-tree instantiates the OverlayManager elem
 path, so no smoke run can ever cover it (needs a headless OverlayManager test or a
 demo-side user); `GlLegacyBackend.cpp` stays 0 on the 3+ smoke run by construction.
 
+Correction (issue #99, §23): the smoke matrix now registers all eight renderer/host
+cases (including legacy GL and SDL), the `Found no drivers` skip regex is removed,
+and the Vulkan readback/direct cases are gated in the `smoke` job; `GlLegacyBackend.cpp`
+is covered by the legacy-GL cases. The sonar coverage leg still runs `-LE vulkan`
+(unit tests + the four GL smoke cases); `Vulkan*.cpp` remains out of the gcov report.
+
 ### 19. HiDPI: correct rendering and input at `devicePixelRatio > 1` (issue #64, landed)
 
 Measured coordinate spaces (XWayland session, `QT_SCALE_FACTOR=1.5` to force the ratio,
@@ -2777,7 +2782,8 @@ the headless targets in `tests/CMakeLists.txt` get the flags separately because
 they include inline seam headers directly and do not link `ogreqml`). The
 `.github/workflows/ci.yml` job `sanitize` builds one gcc/Debug configuration on
 the pinned Qt + Ogre toolchain, runs `ctest -LE smoke` (headless suite) and
-`ctest -R '^smoke_overlay_gl$'` (real GL overlay under Xvfb/llvmpipe) with
+`ctest -R '^smoke_overlay_gl$'` (real GL overlay under Xvfb/llvmpipe; the case
+is named `smoke_overlay_gl3plus_qt` since §23's matrix) with
 `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1` and
 `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`; only the GL smoke step sets
 `LSAN_OPTIONS=suppressions=.../tests/lsan.suppressions` (the headless suite
@@ -3080,6 +3086,165 @@ entry's compile command are lost. Verification split the claim:
   unchanged (exit 1, 2 diagnostics); `--list-files` identical (28 TUs);
   real 28-TU run exit 0 `28 translation unit(s) clean` (wall 51.5 s).
 
+
+### 23. 1.0 gate: mandatory renderer/host smoke matrix (issue #99, landed)
+
+Baseline measured on `cbcef9e` before the change: the only gating smoke case was
+`smoke_overlay_gl` (`--renderer=3+`, Qt host); `smoke_overlay_vulkan{,_direct}`
+were labelled `vulkan` and excluded from gating CI (`-LE vulkan` in sonar,
+non-gating nightly only); no legacy-GL or SDL smoke case existed. Correction to
+the old support matrix: it listed GL3Plus + Qt as the only Required row, legacy
+GL/SDL as Supported and Vulkan (readback + direct) as Experimental; issue #99
+promotes all eight renderer/host combinations to the mandatory 1.0 gate.
+On the dev machine (real X11 display, Release build) all eight combinations
+already pass by hand with `./run.sh --no-media --frames=60 --exit` (exit 0,
+expected `Overlay path:` and `Smoke run PASSED`): 60 composited frames each,
+overlay frames vary per run — GL3Plus Qt/SDL 4/4 (2/4 with
+`LIBGL_ALWAYS_SOFTWARE=1`), legacy GL 2/4 (2/4), Vulkan readback 4/2 (5/2),
+Vulkan direct 3/5 (5/5). Red before implementation: with an `xvfb-run` shim
+(`-a` dropped, runs on the current display) CMake registered only the 3 old
+cases, and `-DOGREQML_REQUIRE_SMOKE_MATRIX=ON` was an ignored unused variable.
+
+Implemented:
+
+- `CMakeLists.txt`: the smoke section registers the 8-case matrix
+  `smoke_overlay_{gl3plus,legacy_gl,vulkan_readback,vulkan_direct}_{qt,sdl}`.
+  Legacy GL uses the exact renderer name `OpenGL Rendering Subsystem` (`GL`
+  alone is ambiguous); Vulkan direct adds `--direct`; SDL adds `--windowing=sdl`.
+  Every case gets `run.sh`'s env plus `SDL_VIDEODRIVER=x11`,
+  `LIBGL_ALWAYS_SOFTWARE=1` and `OGREQML_DIRECT=0`, and a single CTest
+  `PASS_REGULAR_EXPRESSION` over the run output requiring
+  `Using render system <renderer> with <Qt|SDL> windowing.*Overlay path:
+  <readback|direct>.*Smoke run PASSED` (CTest's `.` spans newlines: verified by
+  the 8/8 ctest run below; also checked in `cmake -P`). A wrong host, renderer
+  fallback or `--direct` fallback to
+  readback therefore fails despite exit 0. `SKIP_REGULAR_EXPRESSION "Found no
+  drivers"` was removed: a case whose dependency exists at configure time and
+  then cannot run fails instead of counting as skipped coverage.
+- New `OGREQML_REQUIRE_SMOKE_MATRIX` option (default OFF for local machines
+  without xvfb-run/Vulkan driver): when ON, configure fails unless tests + demo
+  are built, `xvfb-run` exists, an ICD manifest is found in the loader search
+  dirs, and `OGREQML_VULKAN_DIRECT_ENABLED` is on.
+- `.github/workflows/ci.yml`: the `smoke` job installs `mesa-vulkan-drivers` +
+  `vulkan-tools`, configures with `OGREQML_REQUIRE_SMOKE_MATRIX=ON`, runs the
+  matrix with `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`, and before
+  running asserts all 8 exact case names are registered; after running it
+  requires the 8/8 passing summary and rejects any `***Skipped`/skipped line.
+  Its non-gating probe now also records `vulkaninfo --summary` (lavapipe). The
+  sonar leg's `-LE vulkan` now runs the four GL matrix cases for coverage.
+  `ci-gate` fails if `smoke` is skipped while `changes.build` is true. Nightly
+  `vulkan-lavapipe` stays non-gating for 600-frame capture artifacts and the
+  lavapipe probe.
+
+Measured after implementation on the dev machine:
+
+- With `-DOGREQML_XVFB_RUN=/tmp/opencode/xvfb-run` (shim) and
+  `-DOGREQML_REQUIRE_SMOKE_MATRIX=ON`, configure exits 0 and `ctest -N -L smoke`
+  lists the 8 exact cases; `ctest -L smoke --output-on-failure` passes **8/8**
+  in 10.38 s on the final run (an earlier run: 12.02 s; Label Time Summary:
+  `smoke` 8 tests, `vulkan` 4 tests) under `LIBGL_ALWAYS_SOFTWARE=1` from the
+  test properties; the shared build (`OGREQML_SHARED=ON`) passes the same 8/8
+  in 12.56 s. Note the newer CTest summary format is `100% tests passed out of
+  8` (no `, 0 tests failed`); the CI grep accepts both forms.
+- `-DOGREQML_REQUIRE_SMOKE_MATRIX=ON` without xvfb-run fails configure with
+  `ogreqml: OGREQML_REQUIRE_SMOKE_MATRIX=ON but the mandatory renderer/host
+  smoke matrix cannot run: xvfb-run was not found` (exit 1); with the shim but
+  `-DOGREQML_VULKAN_DIRECT=OFF` it fails with `OGREQML_VULKAN_DIRECT is disabled
+  or the Vulkan headers were not found` (exit 1). The normal local configure
+  (option OFF, no xvfb-run) still succeeds and omits the smoke cases as before.
+- Re-gate after rebasing onto `7bbfe16` (main added the #100 sanitize gate and
+  the #102 clang-tidy gate; the sanitize job's `ctest -R '^smoke_overlay_gl$'`
+  was renamed to `'^smoke_overlay_gl3plus_qt$'` here because the matrix
+  replaced that case name): configure with the shim + require-ON exits 0,
+  `ctest -LE smoke` passes **28/28** (1.12 s — main's 27 Qt Test suites plus
+  `test_clang_tidy_check`), `ctest -L smoke` passes **8/8** (10.30 s), both
+  require-mode failure probes still exit 1 with the same messages,
+  `scripts/check-clang-tidy.py` against a fresh Clang database exits 0
+  (`clang-tidy: 28 translation unit(s) clean`, clang 23.1.7), actionlint and
+  clang-format rc=0, `verify-installed-package.sh` passes (509 log lines).
+- Sonar quality gate on the rebased head (`e6b459b`, CI run `52857431124`): the
+  scan itself passed but `new_violations` failed with exactly one finding —
+  `githubactions:S1192` at `.github/workflows/ci.yml:1377`, the literal
+  `"skipped"` used 5 times in the ci-gate script (the new `SMOKE` guard was the
+  5th occurrence). Fixed by hoisting `SKIPPED=skipped` and using `"$SKIPPED"`
+  at all five sites. Behavior-preservation check: the ci-gate `run` block was
+  extracted and executed over an 8-case result matrix (all-success, each
+  skipped-guard trip, no-ogre-qt skip, build failure, docs-only); stdout and
+  exit codes are byte-identical before and after (exit 1 cases: smoke/sanitize/
+  tidy/mingw guards + build failure; exit 0: all-success, docs-only,
+  smoke-skipped-without-build-change). actionlint rc=0 after the fix.
+- CI measurement on the rebased head (`e6b459b`, run `52857431124`): the
+  `smoke` job registered and passed all 8 cases under Xvfb + llvmpipe +
+  lavapipe (Mesa 26.2.4, LLVM 22.1.2; per-case 1.26-1.64 s,
+  `100% tests passed out of 8`, no skipped lines); `sanitize` passed 28/28
+  headless tests plus the renamed `smoke_overlay_gl3plus_qt` GL case;
+  `clang-tidy` and all four build legs passed. The only failure was the
+  Sonar `new_violations` condition (the S1192 finding above); the pre-rebase
+  head `8307c7c` had already measured the same matrix green in run
+  `52578875823` (8/8, 1.21-1.56 s per case; sonar leg 31/31).
+- CodeRabbit review of `9199fc0` (PR #108): CHANGES_REQUESTED with three
+  findings, all verified against the code and fixed.
+  1. *Major — the PASS regex masked the exit status.* CTest ignores the process
+     exit code once `PASS_REGULAR_EXPRESSION` matches (measured with CMake
+     4.5.2 probes: matching output + exit 1 => `Passed`; FAIL-regex-only + exit
+     3 => `Failed`), and `SmokeWatch::frameEnded` prints `Smoke run PASSED`
+     before teardown (demo/main.cpp), so an exit-time sanitizer report, a
+     teardown crash or an `xvfb-run` failure would pass silently — the #100
+     sanitize job could miss a leak the same way. Fix: new
+     `scripts/smoke-wrapper.sh` (POSIX sh) prints the command one argument per
+     line, runs the child with inherited stdio, appends
+     `smoke-wrapper: exit status N` and exits with the child's status; the
+     cases' `FAIL_REGULAR_EXPRESSION` gained `smoke-wrapper: exit status [1-9]`
+     (decimal statuses have no leading zero, so `[1-9]` catches every nonzero
+     value). Probe matrix with the exact CMakeLists regexes: pre-fix
+     marker+exit 1 => `Passed` (the hole); post-fix marker+exit 1 => `Failed`,
+     marker+exit 0 => `Passed`, no-marker => `Failed`, overlay-failure marker
+     => `Failed`, missing command (127) => `Failed`. Real matrix after the
+     change: 8/8 `Passed` in 10.66 s, every test log carries the wrapper's
+     command lines and `smoke-wrapper: exit status 0`; `ctest -N` names
+     unchanged (the CI name assertion still holds). AGENTS.md rule 2, the
+     CMakeLists section comment, CI_PLAN.md §4 and CONTRIBUTING's smoke text
+     updated to the wrapper design (the old "no shell script in front of a
+     test" rationale is corrected, not deleted: the wrapper prints the flags
+     and the exit status instead of hiding them).
+     Real-binary reproduction of the masked-failure scenario (gcc
+     `OGREQML_SANITIZE=ON` Debug build, real display, `LIBGL_ALWAYS_SOFTWARE=1`,
+     local Mesa 26.3.3): LSan reports 4,638,461 bytes in 3,532 allocations at
+     process exit — after the `Smoke run PASSED` marker — so the wrapper logs
+     `smoke-wrapper: exit status 1` and CTest fails the case; pre-fix this
+     exact run passed silently (the probe above). With CI's
+     `tests/lsan.suppressions` the local run still exits nonzero (281,834 bytes
+     in 1,218 allocations: Mesa 26.3.3's direct EGL leak stack carries no
+     `Ogre::EGLSupport::getGLDisplay` frame for the pattern to match — the
+     file is pinned to the CI Mesa 26.2.4 environment, where its header
+     measures exit 0), so the case fails locally too: an honest verdict, and
+     the CI `sanitize` run on the pushed head is the pinned-environment
+     measurement.
+- CI measurement of the wrapper head (`07599f2`, run `52862496879`): all 14
+  jobs success. `smoke`: 8/8 under Xvfb + llvmpipe + lavapipe with the
+  wrapper (1.39-1.80 s per case, `100% tests passed out of 8`, no skipped
+  lines). `sanitize`: 28/28 headless plus `smoke_overlay_gl3plus_qt` in 2.80 s
+  (`100% tests passed out of 1`) — in the pinned Mesa 26.2.4 environment the
+  suppressions still leave exit 0, so the new FAIL regex does not false-fail
+  there (the local Mesa 26.3.3 mismatch above explains the local difference).
+  Sonar quality gate OK with 0 open issues (the new `scripts/smoke-wrapper.sh`
+  is inside `sonar.sources` and raised nothing). CodeRabbit dismissed the
+  CHANGES_REQUESTED on the push and confirmed all three threads
+  ("Confirmed as addressed"; two thank-you replies with learnings recorded).
+  2. *Minor — duplicate `ci-gate` bullet* in `docs/CONTRIBUTING.md` (a
+     rebase-resolution artifact): the truncated first line removed.
+  3. *Minor — SDL close-button wording.* `installSdlCloseWatch()`
+     (ogreqml/src/QmlOverlayApplication.cpp, installed for the SDL host at
+     QmlOverlayApplication.h) turns `SDL_WINDOWEVENT_CLOSE` into
+     `QCoreApplication::quit()`, so closing the window ends the run; the
+     "close button ignored by Bites" wording in `ogreqml/README.md`,
+     `docs/CONTRIBUTING.md` and the AGENTS.md gotchas now says closing the
+     window or SIGTERM both end an SDL run (Bites itself still ignores the
+     event; SIGINT stays swallowed).
+
+Docs updated to the 1.0 matrix: README and `ogreqml/README.md` support tables,
+`CI_PLAN.md`, `docs/CONTRIBUTING.md` smoke/CI/options sections, `AGENTS.md`
+commands and the nightly workflow comments.
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).

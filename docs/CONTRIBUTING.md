@@ -94,7 +94,9 @@ Useful CMake options: `OGREQML_SHARED=ON` (component as shared library),
 `OGREQML_SANITIZE=ON` (ASan + LSan + UBSan instrumentation for the component,
 demo and headless tests — the CI `sanitize` gate, issue #100),
 `OGREQML_VULKAN_DIRECT` (ON by default; the zero-copy backend compiles only when
-Vulkan headers resolve). `CMAKE_PREFIX_PATH` must point at Qt; Ogre is found
+Vulkan headers resolve), `OGREQML_REQUIRE_SMOKE_MATRIX=ON` (fail configure when
+a mandatory renderer/host smoke dependency is missing — set by the CI `smoke`
+job). `CMAKE_PREFIX_PATH` must point at Qt; Ogre is found
 through its CMake package (`find_package(OGRE)`) with a pkg-config fallback
 (issue #68).
 
@@ -111,7 +113,7 @@ UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 LSAN_OPTIONS=suppressions=$PWD/tests/lsan.suppressions \
-  ctest --test-dir build-asan -R '^smoke_overlay_gl$' --output-on-failure
+  ctest --test-dir build-asan -R '^smoke_overlay_gl3plus_qt$' --output-on-failure
 ```
 
 Without `xvfb-run`, build with `-B build -DOGREQML_SANITIZE=ON` and run
@@ -164,8 +166,9 @@ overlay-init failure line.
 
 Stopping an interactive run: the Qt host ends by closing its window (an
 unclosed Qt run ignores SIGINT/SIGTERM); the SDL host ends cleanly on SIGTERM
-(SDL queues `SDL_QUIT`; Ctrl-C is swallowed by SDL and the close button is
-ignored by Bites — see PLAN.md §12).
+or by closing its window (SDL queues `SDL_QUIT` for SIGTERM; the component's
+SDL host watches `SDL_WINDOWEVENT_CLOSE` and quits, because Bites itself
+ignores close events; Ctrl-C is swallowed by SDL — see PLAN.md §12).
 
 Demo options: `--renderer=<name or unique fragment>`,
 `--ui-scale=none|area|width|height`, `--windowing=qt|sdl`, `--no-vsync`,
@@ -182,14 +185,28 @@ suites under `tests/` — Qt only, no Ogre, no display, no GPU, run by `ctest`
 in every CI matrix leg. **When you add or change logic in that category, add a
 test.** The `clang-tidy` driver has its own pure-Python suite
 (`tests/test_clang_tidy_check.py`, fake `clang-tidy`, no toolchain/Qt), added
-to `ctest` as `test_clang_tidy_check` when Python 3 is found. Beyond those, one
-CTest case drives the real binary —
-`smoke_overlay_gl`, registered only when `xvfb-run` exists (see the CI `smoke`
-job below; on a machine without a virtual display `ctest` simply does not list
-it). Under `xvfb-run` it runs the binary with
-`--renderer=3+ --no-media --frames 60 --exit` plus the env `run.sh` exports, and
-its exit status is the verdict: 0 only if the QML overlay pumped a frame. The
-matrix legs exclude it (`ctest -LE smoke`) — they install no display runtime.
+to `ctest` as `test_clang_tidy_check` when Python 3 is found. Beyond those, the
+CTest smoke matrix drives the real binary — the eight
+`smoke_overlay_*_{qt,sdl}` cases covering GL3Plus, legacy GL, Vulkan readback
+and Vulkan `--direct` with both Qt and SDL hosts, registered when `xvfb-run`
+exists (Vulkan cases additionally need an ICD manifest; see the CI `smoke` job
+below; on a machine without a virtual display `ctest` simply does not list
+them). Under `xvfb-run` each runs the binary with the case's
+`--renderer=... --windowing=... [--direct] --no-media --frames 60 --exit` plus
+the env `run.sh` exports (`LIBGL_ALWAYS_SOFTWARE=1` pins software GL), and its
+exit status is the verdict: 0 only if the QML overlay pumped a frame. Because
+CTest ignores the exit status once the PASS regex matches, each case runs
+through `scripts/smoke-wrapper.sh`: it prints the command, lets all output
+through and appends `smoke-wrapper: exit status N`, and a second FAIL regex
+turns any nonzero N into a failure (a sanitizer leak report at process exit or
+a teardown crash after the verdict marker would otherwise pass silently). A
+CTest PASS regex also pins the renderer, host and overlay path from the run
+log, and there is no skip regex: a missing dependency fails the case rather
+than counting as skipped coverage. `OGREQML_REQUIRE_SMOKE_MATRIX=ON` (used by the CI `smoke`
+job) turns any missing smoke dependency into a configure error. The matrix legs
+exclude the smoke cases (`ctest -LE smoke`) — they install no display runtime;
+the Sonar coverage leg runs `ctest -LE vulkan` (the four GL cases). Run the whole
+matrix with `ctest --test-dir build -L smoke`.
 Everything else about rendered output stays outside `ctest`:
 `scripts/verify-installed-package.sh` smoke-runs a real window,
 `scripts/verify-dependency-paths.sh` checks both dependency-resolution paths
@@ -242,22 +259,28 @@ needs which environment.
 - `deps` — restores (or builds, or downloads from `toolchain.yml` releases)
   the pinned Qt + Ogre trees, cached per `TOOLCHAIN_REVISION`.
 - `build` — 4-leg matrix (gcc/clang × Release/Debug × static/shared) + `ctest -LE smoke`
-  in each leg (the smoke case is registered there too, but these legs install no display
-  runtime — the `smoke` job owns it).
+  in each leg (the smoke cases are registered there too, but these legs install no
+  display/GL/Vulkan runtime — the `smoke` job owns the matrix).
 - `mingw` — required when the component/path filter `changes.ogreqml` is true:
   cross-compiles `ogreqml` with `x86_64-w64-mingw32-g++-posix` against Qt 6 MinGW
   headers, SDL2 MinGW, Ogre headers and staged Vulkan headers
   (`scripts/verify-mingw-compile.sh`). Compile-only validation of the Windows
   `#ifdef` surface, not port evidence.
-- `smoke` — one gcc/Release build, then `ctest -R '^smoke_overlay_gl$'` under Xvfb
-  with Mesa software GL (llvmpipe): the real binary composites 60 frames and the run
-  is green only if the overlay pump produced a frame. Also grabs one frame and uploads
-  log + frame as artifacts (the capture never gates). Installs the runtime the app loads
-  and the build legs never need: Qt's XCB set, `libpugixml1v5`, `libxrandr2`, the Mesa
-  EGL/GLX vendor libraries, plus a non-gating GL probe whose log rides along.
+- `smoke` — one gcc/Release build configured with `OGREQML_REQUIRE_SMOKE_MATRIX=ON`,
+  then `ctest -L smoke` under Xvfb with Mesa software GL (llvmpipe) and software Vulkan
+  (lavapipe, pinned by `VK_ICD_FILENAMES`): all eight renderer/host matrix cases
+  (GL3Plus, legacy GL, Vulkan readback and Vulkan `--direct` × Qt and SDL) must be
+  registered and pass; the step fails if a case is missing or skipped, and each
+  case fails on a nonzero exit via its `smoke-wrapper.sh` exit-status marker
+  (CTest itself ignores the exit status once the PASS regex matches).
+  Each case logs the expected renderer, host and overlay path via its PASS regex.
+  Also grabs one frame and uploads log + frame as artifacts (the capture never gates).
+  Installs the runtime the app loads and the build legs never need: Qt's XCB set,
+  `libpugixml1v5`, `libxrandr2`, Mesa's EGL/GLX vendor libraries and lavapipe, plus a
+  non-gating GL/Vulkan probe whose log rides along.
 - `sanitize` — one gcc/Debug build with `OGREQML_SANITIZE=ON` (ASan + LSan +
   UBSan), running both the headless `ctest -LE smoke` suite and the real GL
-  `smoke_overlay_gl` case with `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`
+  `smoke_overlay_gl3plus_qt` case with `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`
   and `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`; a memory-safety,
   UB or leak finding fails the job. Only the GL smoke step uses
   `tests/lsan.suppressions`, which lists the measured third-party process-exit
@@ -279,8 +302,9 @@ needs which environment.
   the job.
 - `ci-gate` — the single required check for branch protection; aggregates all
   jobs. Skipped jobs count as ok, except the required-job guards: `mingw` must
-  not be skipped when `changes.ogreqml` is true, and `clang-tidy` must not be
-  skipped when `changes.tidy` is true (with the full toolchain).
+  not be skipped when `changes.ogreqml` is true, `clang-tidy` must not be
+  skipped when `changes.tidy` is true (with the full toolchain), and `smoke`
+  must not be skipped when build inputs changed.
 
 `toolchain.yml` builds and publishes the prebuilt Qt/Ogre tarballs as GitHub
 releases (`toolchain-ogre-…-qt-…-<revision>`); bump `TOOLCHAIN_REVISION` when
