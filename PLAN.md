@@ -2859,6 +2859,127 @@ Linux/X11, worktree `ci/100-asan-ubsan`):
   added `build/Testing/**` to the `sanitize-run` upload and moved `LSAN_OPTIONS`
   from job env to the GL smoke step.
 
+### 22. CI: mandatory clang-tidy correctness gate (issue #102, landed)
+
+Issue #102 requires a mandatory `clang-tidy` correctness job using a matching
+Clang compilation database, covering first-party component and demo sources,
+excluding vendored shims and third-party headers, failing on selected
+ownership/lifetime/initialization/bug-pattern diagnostics, and included in
+`ci-gate`. Broader Core Guidelines style checks stay advisory/outside the gate.
+
+**Local setup (measured).** Worktree at `/home/blakharaz/Projects/playground/ogreqml-102`
+on `issue-102-clang-tidy`, out-of-tree build `/tmp/opencode/ogreqml-102-build`;
+CachyOS with Clang/LLVM 23.1.7, CMake 4.5.2, Qt 6.12.1 system packages, Ogre
+14.5.2 in `/usr/local/ogre`, no `xvfb-run` (the smoke case is not registered
+locally). The compile database was produced by:
+
+```sh
+cmake -S . -B /tmp/opencode/ogreqml-102-build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER=clang \
+  -DCMAKE_CXX_COMPILER=clang++ -DOGREQML_SHARED=ON
+cmake --build /tmp/opencode/ogreqml-102-build -j
+```
+
+Both exited 0 and produced `/tmp/opencode/ogreqml-102-build/compile_commands.json`.
+The first run of the new driver over the then-current tree exited 1 with
+`19 first-party diagnostic(s) in 29 translation unit(s)` (29 included a demo
+source duplicated in the demo and test targets; the driver now dedupes to **28
+unique first-party translation units**):
+
+- `bugprone-narrowing-conversions` (7): `ogreqml/src/QmlRenderTarget.cpp:317`
+  (`Ogre::uint32 usage` passed to `createManual`'s `int` parameter), `:442`/`:443`
+  (`Ogre::RenderWindow::getWidth/getHeight()` `uint32` -> `int`), and
+  `demo/SceneClickInput.cpp:84,85,98` (window size `uint32` -> `int`).
+- `cppcoreguidelines-pro-type-member-init` (5): `demo/SceneInputRules.h:163`
+  `LookStep::warpPending` was uninitialized by `{}` in every including TU.
+- `clang-analyzer-optin.cplusplus.VirtualCall` (3):
+  `ogreqml/src/ThreadedGlBackend.cpp:134` (`releaseResources()` called from
+  `stopDedicatedThread()` reached from the destructor) and `:157`
+  (`runOnDedicatedThread()` and its `releaseResources()` lambda).
+- `cppcoreguidelines-owning-memory` (1): `ogreqml/src/QmlRenderTarget.cpp:495`
+  `mQmlComponent = new QQmlComponent(mQmlEngine.get())` assigned to a raw
+  pointer.
+- `cppcoreguidelines-missing-std-forward` (1):
+  `ogreqml/src/QmlSourceResolution.h:20` forwarding reference `Exists&& exists`
+  invoked twice and never forwarded.
+- `bugprone-unchecked-optional-access` (1):
+  `ogreqml/src/QmlRenderTarget.cpp:1058` dereferenced `mPendingResize` after a
+  non-guard predicate.
+- `bugprone-throwing-static-initialization` (1):
+  `ogreqml/src/QmlPanelOverlayElement.cpp:15` namespace-scope
+  `static const Ogre::String sTypeName = "QmlPanel"`.
+
+**Fixes landed (each measured by the build + tests + clang-tidy run below).**
+
+- `QmlRenderTarget`: the `QQmlComponent` ownership fix overlaps the
+  already-landed issue #100 fix; rebasing onto `main` keeps that
+  `std::unique_ptr<QQmlComponent>` implementation. This branch still adds the
+  two `createManual`/window-size conversions using `static_cast<int>` and the
+  `replayPendingResize()` early return unless `mPendingResize.has_value()`
+  before calling `pendingResizeMayReplay(true, ...)` and dereferencing it.
+- `QmlSourceResolution.h`: the injected predicate parameter is
+  `const Exists&` (it is called more than once, so forwarding is wrong); the
+  existing `test_qml_source_resolution` suite still passes.
+- `ThreadedGlBackend`: teardown calls are qualified
+  (`ThreadedGlBackend::releaseResources()` inside
+  `stopDedicatedThread()` and inside the dispatch lambda, and
+  `ThreadedGlBackend::runOnDedicatedThread(...)` in `releaseResources()`),
+  making the bypass of virtual dispatch explicit to the analyzer. No derived
+  class overrides either method further (`GlBackend`/`Gl3PlusBackend`/
+  `GlLegacyBackend` only add the context binding), so behavior is unchanged.
+- `SceneInputRules.h`: `LookStep::warpPending = false`; regression test
+  `aDefaultLookStepHasNoPendingWarp` added to `tests/test_scene_input_rules.cpp`.
+  Measured failure injection: removing `= false` from the member and running
+  `python3 scripts/check-clang-tidy.py --build-dir /tmp/opencode/ogreqml-102-build`
+  exited **1** with `5 first-party diagnostic(s) in 28 translation unit(s)`
+  (`cppcoreguidelines-pro-type-member-init` at `demo/SceneInputRules.h:163`,
+  once per including TU; wall 52.3 s). Restoring the initializer returned
+  **0** and `clang-tidy: 28 translation unit(s) clean`.
+- `SceneClickInput.cpp`: window dimensions from
+  `Ogre::RenderWindow::getWidth/getHeight()` are `static_cast<int>` before
+  `isInsideViewport` / `viewportFraction`.
+- `QmlPanelOverlayElement`: `sTypeName` became the private static
+  `typeName()` accessor returning a function-local static `Ogre::String`,
+  removing the namespace-scope dynamic initializer; `installFactory()`,
+  `getTypeName()` and the factory's `getTypeName()` use it.
+
+**Third-party header noise (measured, and why the driver filters paths).**
+Checking `demo/SceneFireInput.cpp` with `clang-analyzer-security.ArrayBound`
+emitted two diagnostics inside an `-isystem` Ogre header:
+`/usr/local/ogre/include/OGRE/OgreVector.h:427:24` and `:559:17` ("Out of bound
+access to memory after the end of 'ret.x'/'v.x'"). They still appeared with
+`--header-filter='^/home/blakharaz/Projects/playground/ogreqml-102/demo/'`,
+`--exclude-header-filter='/usr/'`, `--system-headers=false`,
+`--config='{SystemHeaders: false}'`, and `-extra-arg=-Wno-system-headers`
+(Clang 23.1.7). `.clang-tidy` therefore carries the header/exclude regexes as
+config hygiene, while `scripts/check-clang-tidy.py` authoritatively keeps only
+diagnostic blocks located in first-party `ogreqml/`/`demo/` paths (excluding
+`ogreqml/src/vulkan-shim/`); third-party-only findings still make clang-tidy
+exit 1 under `WarningsAsErrors: '*'`, which the driver accepts only when at
+least one diagnostic was dropped and the rest are clean. The driver also drops
+clang-tidy 23's `[1/1] (1/2) Processing file …` progress lines (which
+`--quiet` does not suppress when a source matches multiple compile commands).
+
+**Gate/test checks measured.**
+
+- `scripts/check-clang-tidy.py --build-dir /tmp/opencode/ogreqml-102-build`
+  after fixes: exit 0, `clang-tidy: 28 translation unit(s) clean`.
+- `tests/test_clang_tidy_check.py` (fake clang-tidy): 9 tests pass; covers
+  first-party selection/dedupe, non-Clang database rejection, third-party
+  header filtering, shim filtering, first-party source and header failures,
+  tool error, unclassified tool output and progress-noise suppression.
+  Registered as CTest `test_clang_tidy_check` when Python 3 is found.
+- `ctest --test-dir /tmp/opencode/ogreqml-102-build --output-on-failure -LE smoke`:
+  **28/28 passed** (0.78 s; 27 Qt Test suites + `test_clang_tidy_check`; smoke
+  not registered locally without `xvfb-run`).
+- `actionlint` on `.github/workflows/`: exit 0. No CI run of the new job has
+  happened yet at landing time; the workflow provisions `clang`+`clang-tidy`
+  from apt, verifies their major versions match, builds `build-tidy` with
+  clang++ and runs the driver with `--jobs 2`. The driver fails closed on
+  unclassified clang-tidy output (not just diagnostics/tool-error lines), pinned
+  by `test_fails_on_unclassified_clang_tidy_output`.
+
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there

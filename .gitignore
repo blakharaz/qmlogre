@@ -1,5 +1,6 @@
 build
 build-sonar/
+build-tidy/
 .ccache/
 build-shared
 Ogre.log

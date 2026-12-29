@@ -90,8 +90,8 @@ private:
     friend class QmlPanelOverlayElementFactory;
 
     // Named away from the base's Ogre::PanelOverlayElement::msTypeName (shadowing)
-    // and const: the type name never changes.
-    static const Ogre::String sTypeName;
+    // and initialized on first use: no namespace-scope dynamic initializer.
+    static const Ogre::String& typeName();
 
     Ogre::String mTargetName;
 

@@ -3,7 +3,8 @@
 Status: implemented. D1 is resolved: the repo is public, so SonarQube Cloud
 is the Sonar path (§5). `.github/workflows/ci.yml` runs the fast lane
 (`validate` + `style` + `changes`), a 4-leg build matrix, the always-on `sonar`
-job, the headless `smoke` run and the `mingw` compile-only job, all aggregated
+job, the mandatory `clang-tidy` correctness gate (issue #102, §2.4), the
+headless `smoke` run and the `mingw` compile-only job, all aggregated
 by `ci-gate` (§8). The Ogre/Qt toolchain is built once and published as
 versioned release tarballs (§2.3), pinned to the dev machine's Ogre v14.5.2 and
 Qt 6.12.1. The SonarQube Cloud scan uses `sonar-project.properties` and
@@ -24,8 +25,9 @@ The plan is written against what the project actually needs:
 | A running X11/EGL session to *run* the app | `run.sh` (xcb + EGL_PLATFORM=x11) | headless smoke tests need Xvfb + Mesa software GL (llvmpipe) |
 | C/C++ analysis with SonarQube | this plan | edition choice is the one real decision — see §5 |
 
-The test harness now exists: `enable_testing()` plus 23 headless Qt Test suites
-under `tests/`, run by every matrix leg and by the sonar coverage leg (§4).
+The test harness now exists: `enable_testing()` plus 27 headless Qt Test suites
+and the Python `test_clang_tidy_check` driver suite under `tests/`, run by every
+matrix leg and by the sonar coverage leg (§4).
 
 ---
 
@@ -108,7 +110,8 @@ verifies the expected install layout and publishes `qt-…tar.gz` / `ogre-…tar
 
 ```
 .github/workflows/
-  ci.yml          # every PR + push to main: fast lane, build matrix, Sonar scan
+  ci.yml          # every PR + push to main: fast lane, build matrix, Sonar scan,
+                  # clang-tidy correctness gate
   toolchain.yml   # on demand / monthly: build+publish the Qt/Ogre tarballs
   nightly.yml     # daily + on demand: the non-gating nightly track (#8) — never
                   # part of ci-gate; a red files/updates a tracking issue
@@ -119,7 +122,10 @@ every PR/push regardless of the changed-path filter, because it is a merge gate
 and must fail closed on a missing token. It builds one configuration to obtain a
 compilation database; the four matrix legs stay unaffected by a scanner outage.
 Provisioning of the Ogre/Qt toolchain is likewise not gated by the path filter —
-the Sonar job needs it even on docs-only PRs.
+the Sonar job needs it even on docs-only PRs. The mandatory `clang-tidy` gate is
+also a dedicated job, path-filtered by `changes.tidy` (component/demo sources,
+`.clang-tidy`, its driver and the driver's test); it provisions the toolchain
+itself as a cache consumer like `sonar` (§2.4).
 
 ### 2.1 `ci.yml` — PR validation
 
@@ -267,6 +273,60 @@ consumer-side (`actions/cache/restore`, never a save, so it cannot race `deps`'
 upload). The keys include `TOOLCHAIN_REVISION` so a recipe change can never
 restore a stale tree.
 
+### 2.4 Mandatory clang-tidy correctness gate (`clang-tidy` job, issue #102)
+
+The 1.0 gate requires a mandatory `clang-tidy` correctness job using a matching
+Clang compilation database. The job is wired into `ci-gate` and runs when
+`changes.tidy` is true (component/demo sources, `.clang-tidy`, the driver and
+the driver's test) and the Ogre/Qt toolchain is in use. It installs `clang` and
+`clang-tidy`, verifies their major versions match, configures `build-tidy` with
+`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER=clang
+-DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug -DOGREQML_SHARED=ON`,
+builds it, runs the driver's unit tests, and then runs
+`scripts/check-clang-tidy.py --build-dir build-tidy --jobs 2`. The job restores
+the Qt/Ogre cache entries consumer-side (`actions/cache/restore`, release
+package fallback) exactly like `sonar`, so it does not depend on `deps` and runs
+concurrently with the build matrix.
+
+`scripts/check-clang-tidy.py` is a thin, testable driver around `clang-tidy`:
+
+- It reads `build-tidy/compile_commands.json`, accepts only entries whose
+  compiler is Clang, and selects only first-party component (`ogreqml/`) and
+  demo (`demo/`) C++ translation units. Tests, generated Qt/build files,
+  third-party sources and the vendored `ogreqml/src/vulkan-shim/` are excluded;
+  a source compiled by several targets appears once in the selected list.
+- It runs `clang-tidy` with `.clang-tidy` and `--warnings-as-errors=*`, then
+  keeps diagnostic blocks whose path is a first-party component/demo source or
+  header. Path filtering is deliberate: clang-analyzer diagnostics can be
+  emitted inside `-isystem` third-party headers even when `--header-filter`,
+  `--exclude-header-filter`, `--system-headers=false` or the config file's
+  `SystemHeaders: false` exclude them (measured with Clang 23.1.7:
+  `clang-analyzer-security.ArrayBound` in
+  `/usr/local/ogre/include/OGRE/OgreVector.h` while checking
+  `demo/SceneFireInput.cpp`). The driver drops third-party/shims diagnostics,
+  ignores clang-tidy's multiple-compile-command progress lines, and fails on
+  any first-party diagnostic, tool error or unexpected exit status. `--list-files`
+  prints the selected translation units for debugging.
+- The selected checks in `.clang-tidy` are the mandatory correctness set:
+  `clang-analyzer-*`, `clang-diagnostic-*`, a focused `bugprone-*` set covering
+  unchecked optional access, use-after-move, narrowing, dangling handles,
+  suspicious sizeof/memory/memset/string/realloc patterns, self-assignment,
+  unique-ptr array mismatch and related initialization/lifetime bugs, plus
+  `cppcoreguidelines-owning-memory`, `-no-malloc`, `-init-variables`,
+  `-pro-type-member-init`, `-rvalue-reference-param-not-moved` and
+  `-missing-std-forward`. `WarningsAsErrors: '*'` makes those diagnostics
+  fail. Broader Core Guidelines style checks
+  (`cppcoreguidelines-special-member-functions`, etc.) are intentionally not
+  part of the gate and may remain advisory.
+
+The driver's behaviour is pinned by `tests/test_clang_tidy_check.py` (fake
+`clang-tidy`, no Qt/Ogre/GPU): selection/dedupe, non-Clang database rejection,
+third-party and shim filtering, first-party failure, tool errors and progress
+noise. It is registered as the `test_clang_tidy_check` CTest case when Python 3
+is found; the clang-tidy CI job also runs it directly so changes to the driver
+are exercised even when the build matrix is skipped. Measured baseline and the
+findings fixed on landing are in PLAN.md §21.
+
 ## 3. Caching and cost
 
 | What | Mechanism | Key |
@@ -281,10 +341,11 @@ PR wall time: ~5–8 min for the whole matrix in parallel.
 ## 4. Test infrastructure (grew with the pipeline)
 
 `CMakeLists.txt` registers 27 headless CTest suites under `tests/` (Qt Test,
-no Ogre, display or GPU; measured 27/27 on the issue #100 tree); every matrix
-leg runs them and the sonar leg runs the gcov-instrumented set — unit tests
-**plus the `smoke_overlay_gl` run** — for coverage (see 2b). The harness arrived
-in this order:
+no Ogre, display or GPU; measured 27/27 on the issue #100 tree) plus the Python
+`test_clang_tidy_check` driver suite when Python 3 is found; every matrix leg
+runs them and the sonar leg runs the gcov-instrumented set — unit tests **plus
+the `smoke_overlay_gl` run** — for coverage (see 2b). The harness arrived in
+this order:
 
 1. **Pure-logic unit tests** — *shipped with issue #3*: a `tests/` subdir,
    `enable_testing()` + CTest + Qt Test (`Qt6::Test`), run in every build leg. The GPU-independent
@@ -464,7 +525,7 @@ Mechanics that make it gate PRs:
 - The action requires `SONAR_TOKEN` and **fails when it is missing** — no silent
   skip. Fork PRs are skipped because GitHub does not expose secrets to them.
 - `sonar.qualitygate.wait=true` makes the scan step fail on a red gate, so the
-  `sonar` job is the required check in branch protection.
+  `sonar` job is part of the required `ci-gate` check in branch protection.
 - Setup prerequisites (one time, in SonarCloud): create the public project
   `blakharaz_qmlogre` under org `blakharaz`, bind the org to the GitHub account so
   the SonarCloud GitHub App decorates PRs, and store a token as the repo secret
@@ -504,7 +565,7 @@ Variant if a paid self-hosted Server exists later: same workflow, point
 
 `main` requires the single aggregate **`ci-gate`** check, which covers every
 gating job (`validate`, `style`, `changes`, `deps`, `build` matrix, `mingw`,
-`smoke`, `sanitize`, `sonar`). Matrix job
+`smoke`, `sanitize`, `sonar`, `clang-tidy`). Matrix job
 names are dynamic, so one stable context is required instead. Settings:
 strict (base must be up to date), `enforce_admins=true`, force pushes and branch
 deletion disabled, squash-only merges.
@@ -525,6 +586,7 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
 | D3 | Smoke test in the PR gate, or nightly only? | **resolved: PR gate** — the `smoke` job (issue #4) is a `ci-gate` requirement; one leg, not four |
 | D4 | GHCR image or per-job cache (§1 A vs B)? | **resolved: versioned release tarballs (§2.3)**; the image remains a longer-term option |
 | D5 | `.clang-format` file — introduce one or skip format enforcement? | **resolved: Ogre-based config added; tree already conformed** |
+| D6 | Mandatory C++ static analysis? | **resolved: `clang-tidy` correctness gate in `ci-gate` (issue #102)**; selected ownership/lifetime/initialization/bug-pattern checks fail the build, broader style checks stay advisory |
 
 ## 8. Rollout phases (each independently shippable)
 
@@ -562,6 +624,12 @@ PRs get the small `ci/` labels so toolchain-bump PRs are distinguishable.
    Quality Gate badges. Nightly portion done: the lavapipe Vulkan track, the
    toolchain refresh and the tracking-issue report shipped with issue #8
    (`.github/workflows/nightly.yml`, PLAN.md §20).
+6. **Correctness analysis** — done (issue #102): `.clang-tidy` with the
+   mandatory correctness checks, `scripts/check-clang-tidy.py` with fake-tool
+   tests, and the path-filtered `clang-tidy` job wired into `ci-gate` (§2.4).
+   Acceptance: a first-party ownership/lifetime/initialization/bug-pattern
+   finding makes the job fail, while third-party/header-filter noise does not;
+   `ci-gate` rejects a skipped `clang-tidy` job when `changes.tidy` is true.
 
 ## 9. Open risks
 

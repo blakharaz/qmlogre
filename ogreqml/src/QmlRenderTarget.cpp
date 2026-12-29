@@ -312,7 +312,8 @@ bool QmlRenderTarget::createOgreTexture(int w, int h)
     // to be drawable: TU_RENDERTARGET is what gives a Vulkan image COLOR_ATTACHMENT
     // usage. It also has to be exactly the window - there is no readback into a corner
     // of a larger texture, so no UV sub-region either.
-    const Ogre::uint32 usage = isDirect() ? Ogre::TU_RENDERTARGET : Ogre::TU_DYNAMIC_WRITE_ONLY;
+    const int usage =
+        isDirect() ? static_cast<int>(Ogre::TU_RENDERTARGET) : static_cast<int>(Ogre::TU_DYNAMIC_WRITE_ONLY);
     auto texture = Ogre::TextureManager::getSingleton().createManual(name, "General", Ogre::TEX_TYPE_2D, w, h, 1, 0,
                                                                      Ogre::PF_A8R8G8B8, usage);
 
@@ -439,8 +440,8 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
     // The logical window size: the caller's when it knows one (the Qt host and
     // the Vulkan RS describe their window in physical pixels at DPR > 1), the
     // render window's own extent otherwise.
-    mWidth = winW > 0 ? winW : mWindow->getWidth();
-    mHeight = winH > 0 ? winH : mWindow->getHeight();
+    mWidth = winW > 0 ? winW : static_cast<int>(mWindow->getWidth());
+    mHeight = winH > 0 ? winH : static_cast<int>(mWindow->getHeight());
     const OverlayGeometry geom = overlayGeometry(mWidth, mHeight, mDpr);
     mPixelW = geom.pixelW;
     mPixelH = geom.pixelH;
@@ -1057,8 +1058,9 @@ void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr, bool deferredReplay)
 
 void QmlRenderTarget::replayPendingResize()
 {
-    if (!pendingResizeMayReplay(mPendingResize.has_value(), isDirect(), !mRetiredTextures.empty(),
-                                mPendingResizeFailures))
+    if (!mPendingResize.has_value())
+        return;
+    if (!pendingResizeMayReplay(true, isDirect(), !mRetiredTextures.empty(), mPendingResizeFailures))
         return;
 
     const PendingResize replay = *mPendingResize;

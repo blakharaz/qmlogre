@@ -121,6 +121,16 @@ private slots:
         QVERIFY(!isResetViewButton(0, true));  // no button
     }
 
+    void aDefaultLookStepHasNoPendingWarp() const
+    {
+        // Value-initializing a LookStep must not leave warpPending indeterminate
+        // (clang-tidy cppcoreguidelines-pro-type-member-init, issue #102).
+        const LookStep step{};
+        QCOMPARE(step.motion, QPointF(0.0, 0.0));
+        QCOMPARE(step.reference, QPointF(0.0, 0.0));
+        QVERIFY(!step.warpPending);
+    }
+
     void lookStepsComeFromDeliveredPositions() const
     {
         // A 1024x768 window, centre (512,384): the middle half is a trusted
