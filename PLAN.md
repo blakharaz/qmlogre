@@ -2768,6 +2768,70 @@ Review-round tightening (#92), each re-measured in the same container style:
   pre-merge path for later changes once `nightly.yml` is on `main`. First scheduled
   evidence run: 04:37 UTC after merge.
 
+### 21. CI: mandatory ASan/LSan/UBSan gate (issue #100, landed)
+
+Design: CMake option `OGREQML_SANITIZE=ON` instruments the component, demo and
+headless tests with `-fsanitize=address,undefined -fno-omit-frame-pointer -g` and
+links the sanitizer runtimes (`ogreqml` PUBLIC so the demo/consumers inherit;
+the headless targets in `tests/CMakeLists.txt` get the flags separately because
+they include inline seam headers directly and do not link `ogreqml`). The
+`.github/workflows/ci.yml` job `sanitize` builds one gcc/Debug configuration on
+the pinned Qt + Ogre toolchain, runs `ctest -LE smoke` (headless suite) and
+`ctest -R '^smoke_overlay_gl$'` (real GL overlay under Xvfb/llvmpipe) with
+`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`,
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` and the third-party
+LeakSanitizer suppressions in `tests/lsan.suppressions`, and is wired into
+`ci-gate` (`needs`, result loop and skipped-while-build-changed guard).
+ThreadSanitizer remains a separate build (issue #101) and is never combined
+with this flag set.
+
+Measured locally (gcc 16.2.1, Qt 6.12.1, Ogre 14.5.2, Mesa 26.3.3; x86-64
+Linux/X11, worktree `ci/100-asan-ubsan`):
+
+- Baseline before the change: `cmake -DOGREQML_SANITIZE=ON` reported
+  `Manually-specified variables were not used by any project`, and
+  `compile_commands.json` had no `-fsanitize=address,undefined` flags; the
+  acceptance probe failed on both counts. (The issue's recorded pre-change
+  baseline was 24/24 headless tests in 0.18 s with no sanitizer option.)
+- First sanitized link failed with `undefined reference to typeinfo for
+  Ogre::VulkanRenderSystem` and `Ogre::VulkanTextureGpu`: UBSan's vptr check
+  references typeinfo for Ogre's Vulkan plugin, which is dlopened by design and
+  exports no typeinfo. Fix: `-fno-sanitize=vptr` only on
+  `ogreqml/src/VulkanDirectBackend.cpp`; ASan and the remaining UBSan checks
+  stay active on that TU. Debug build then exited 0 and the verified
+  `compile_commands.json` carried the flag set on all 86 translation units.
+- Headless sanitized suite: `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
+  UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir build-asan
+  --output-on-failure -LE smoke` → **27/27 passed in 1.19 s**, exit 0
+  (0.74 s on the first post-fix run).
+- Real GL smoke, first sanitized run: `Smoke run PASSED : 60 composited frames,
+  4 overlay frames (budget 60)` and `Overlay path: readback`, but the process
+  exited 1 with `LeakSanitizer: detected memory leaks` — **584,103 byte(s)
+  leaked in 3,649 allocation(s)** (4 direct + 169 indirect reports). A
+  temporary destructor probe confirmed `QmlRenderTarget::~QmlRenderTarget()`
+  runs; the direct leak stack pointed at `QQmlComponent` created in
+  `QmlRenderTarget::createQmlRootObject` (`QQmlComponent(QQmlEngine*)` does not
+  parent the component, so the raw-pointer member was never deleted). Fixed by
+  making `mQmlComponent` a `std::unique_ptr<QQmlComponent>`; re-run leaked
+  579,599 bytes in 3,635 allocations, with **zero** allocation stacks touching
+  `ogreqml/` or `demo/` — all remaining reports were process-exit caches in Qt
+  QML/font/style globals, Mesa EGL/gallium and Ogre's render-system plugin
+  support objects. `tests/lsan.suppressions` lists only those third-party
+  modules; after adding it, the same run exited 0 with `Overlay path: readback`
+  and `Smoke run PASSED`. (The GPU overlay path is not unit-testable per the
+  repo rules; the destructor probe and LSan report are the measurement. Local
+  `xvfb-run` is absent, so the real GL smoke was run through `./run.sh` with the
+  same binary and sanitizer environment on the X11 display; CI runs the
+  registered CTest case under `xvfb-run`.)
+- Final acceptance check: configure with `-DOGREQML_SANITIZE=ON` exits 0 with
+  no unused-variable warning; `compile_commands.json` has all 86 translation
+  units carrying the ASan+UBSan flag set; the workflow has the `sanitize` job,
+  both sanitizer option lines, its `ci-gate` `needs` entry and result-loop
+  entry. `actionlint` 1.7.12 on `.github/workflows/*.yml`: exit 0. The normal
+  (non-sanitized) Release build and 27/27 headless tests exit 0 in 0.22 s, and
+  `scripts/verify-installed-package.sh` exits 0 (509 log lines, consumer check
+  passed).
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there

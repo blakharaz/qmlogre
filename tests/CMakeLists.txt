@@ -38,6 +38,16 @@ foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_hidpi_sc
         target_compile_options(${name} PRIVATE --coverage)
         target_link_options(${name} PRIVATE --coverage)
     endif()
+    if(OGREQML_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        # The headless suites include the component's inline seams directly and
+        # do not link ogreqml, so the sanitizer flags from the library target do
+        # not reach them (issue #100).
+        target_compile_options(${name} PRIVATE
+            -fsanitize=address,undefined
+            -fno-omit-frame-pointer
+            -g)
+        target_link_options(${name} PRIVATE -fsanitize=address,undefined)
+    endif()
     add_test(NAME ${name} COMMAND ${name})
 endforeach()
 
@@ -53,5 +63,12 @@ endif()
 if(OGREQML_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_input_mode_controls PRIVATE --coverage)
     target_link_options(test_input_mode_controls PRIVATE --coverage)
+endif()
+if(OGREQML_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_input_mode_controls PRIVATE
+        -fsanitize=address,undefined
+        -fno-omit-frame-pointer
+        -g)
+    target_link_options(test_input_mode_controls PRIVATE -fsanitize=address,undefined)
 endif()
 add_test(NAME test_input_mode_controls COMMAND test_input_mode_controls)

@@ -66,7 +66,8 @@ scripts/verify-mingw-compile.sh <qt-mingw> <ogre> <sdl2-root> <vulkan-include>
 ```
 
 CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_DEMO`,
-`OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`, `OGREQML_VULKAN_DIRECT` (ON default).
+`OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`, `OGREQML_SANITIZE` (ASan + LSan +
+UBSan, issue #100), `OGREQML_VULKAN_DIRECT` (ON default).
 Dependencies: Qt via `CMAKE_PREFIX_PATH`; Ogre/SDL2/X11 through CMake packages
 (`find_package(OGRE 14.5 …)`, `SDL2`, `FindX11`) first, pkg-config fallback
 (default `/usr/local/ogre/lib/pkgconfig`, recorded at configure time). The Ogre

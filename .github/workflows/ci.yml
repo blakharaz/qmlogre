@@ -791,6 +791,159 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Mandatory ASan/LSan/UBSan gate (issue #100): one gcc/Debug build with
+  # OGREQML_SANITIZE=ON. The headless CTest suite and the real GL smoke path both
+  # run with ASAN_OPTIONS/UBSAN_OPTIONS fatal, so a memory-safety, UB or leak
+  # finding turns the job red. ThreadSanitizer is a separate build (issue #101)
+  # and is never combined with these flags.
+  sanitize:
+    runs-on: ubuntu-26.04
+    needs: [deps, validate, changes]
+    if: >-
+      always() && (needs.deps.result == 'success' || needs.deps.result == 'skipped') &&
+      needs.validate.outputs.needs_ogre_qt == 'true' &&
+      needs.validate.outputs.has_sources == 'true' &&
+      needs.changes.outputs.build == 'true'
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.suppressions
+    steps:
+      - uses: actions/checkout@v5
+
+      # Same runtime closure as the smoke job: the unit tests only need the
+      # build set, but smoke_overlay_gl runs the real binary under Xvfb with
+      # Mesa llvmpipe and Qt's XCB plugin, so xvfb/RunTime/GL/XCB packages are
+      # installed before configure (find_program(xvfb-run) registers the case).
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config ccache python3 \
+            libglvnd-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxcb1-dev libxrandr2 \
+            libvulkan-dev \
+            libfreetype6-dev \
+            libsdl2-dev libpugixml1v5 \
+            xvfb \
+            libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xinput0 \
+            libxcb-xkb1 libx11-xcb1 libxkbcommon0 libxkbcommon-x11-0
+
+      - name: Prepare install directories
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
+
+      # Restore-only, like smoke: `deps` is the single producer of these keys.
+      - name: Cache Qt
+        id: cache-qt
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Cache Ogre
+        id: cache-ogre
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Fetch toolchain packages on a cache miss
+        run: |
+          tag="toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}"
+          if [ '${{ steps.cache-qt.outputs.cache-hit }}' != 'true' ]; then
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/${{ github.repository }}/releases/download/$tag/qt-${QT_VERSION}-gcc_64.tar.gz" \
+              -o "$RUNNER_TEMP/qt.tgz" \
+              || { echo "::error::no cached Qt and release package '$tag' is unavailable"; exit 1; }
+            tar -xzf "$RUNNER_TEMP/qt.tgz" -C /opt
+          fi
+          if [ '${{ steps.cache-ogre.outputs.cache-hit }}' != 'true' ]; then
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/${{ github.repository }}/releases/download/$tag/ogre-${OGRE_VERSION}.tar.gz" \
+              -o "$RUNNER_TEMP/ogre.tgz" \
+              || { echo "::error::no cached Ogre and release package '$tag' is unavailable"; exit 1; }
+            tar -xzf "$RUNNER_TEMP/ogre.tgz" -C /usr/local
+          fi
+
+      # A distinct key: sanitizer-instrumented objects differ from both the
+      # gcc/Debug and gcc/Release matrix legs, so they must never collide.
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-gcc-Debug-sanitize-v1
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
+          -DOGREQML_SANITIZE=ON
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      - name: Build
+        run: cmake --build build --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      # Fail closed if the option was silently dropped or a target missed the
+      # flags (the headless tests do not link ogreqml, so tests/CMakeLists.txt
+      # instruments them separately). Every translation unit must carry the
+      # issue #100 flag set; the Vulkan backend additionally carries
+      # -fno-sanitize=vptr, checked via the build itself.
+      - name: Verify sanitizer instrumentation
+        run: |
+          python3 - <<'PY'
+          import json
+          entries = json.load(open("build/compile_commands.json"))
+          flags = ("-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g")
+          missing = [e["file"] for e in entries
+                     if not all(f in e.get("command", "").split() for f in flags)]
+          if missing:
+              raise SystemExit("FAIL: uninstrumented translation units: " + ", ".join(missing))
+          print(f"OK: {len(entries)} translation units carry ASan+UBSan flags")
+          PY
+
+      - name: Headless unit tests (ASan/LSan/UBSan)
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure -LE smoke 2>&1 |
+            tee "$RUNNER_TEMP/sanitize-unit.log"
+          grep -q '100% tests passed' "$RUNNER_TEMP/sanitize-unit.log" ||
+            { echo "::error::the sanitized headless CTest suite did not run or did not pass"; exit 1; }
+
+      # The real GL path under Xvfb + llvmpipe, with the same fatal sanitizer
+      # environment. tests/lsan.suppressions only covers third-party process-
+      # exit caches (Qt/Mesa/Ogre plugin globals); the project's own leak found
+      # by issue #100 was fixed in QmlRenderTarget, not suppressed.
+      - name: Headless GL smoke run (ASan/LSan/UBSan)
+        run: |
+          set -o pipefail
+          ctest --test-dir build -R '^smoke_overlay_gl$' --output-on-failure 2>&1 |
+            tee "$RUNNER_TEMP/sanitize-smoke.log"
+          grep -q '100% tests passed' "$RUNNER_TEMP/sanitize-smoke.log" ||
+            { echo "::error::the sanitized smoke_overlay_gl case did not run or did not pass"; exit 1; }
+
+      - name: Upload sanitizer logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sanitize-run
+          path: |
+            ${{ runner.temp }}/sanitize-unit.log
+            ${{ runner.temp }}/sanitize-smoke.log
+          if-no-files-found: warn
+          retention-days: 14
+
   # SonarQube Cloud analysis runs on EVERY PR/push, independent of the source
   # path filter: it is a merge gate and must fail closed even on a docs-only PR.
   # It builds one configuration (gcc/Release/static) to get a compilation
@@ -987,7 +1140,7 @@ jobs:
   # is fragile. This gate aggregates every job's result under a fixed name.
   ci-gate:
     runs-on: ubuntu-26.04
-    needs: [validate, style, changes, deps, build, mingw, smoke, sonar]
+    needs: [validate, style, changes, deps, build, mingw, smoke, sanitize, sonar]
     if: always()
     env:
       VALIDATE: ${{ needs.validate.result }}
@@ -997,13 +1150,16 @@ jobs:
       BUILD: ${{ needs.build.result }}
       MINGW: ${{ needs.mingw.result }}
       CHANGES_OGREQML: ${{ needs.changes.outputs.ogreqml }}
+      CHANGES_BUILD: ${{ needs.changes.outputs.build }}
+      NEEDS_OGRE_QT: ${{ needs.validate.outputs.needs_ogre_qt }}
       SMOKE: ${{ needs.smoke.result }}
+      SANITIZE: ${{ needs.sanitize.result }}
       SONAR: ${{ needs.sonar.result }}
     steps:
       - name: Verify all required jobs passed or were skipped
         run: |
           failed=0
-          for job in VALIDATE STYLE CHANGES DEPS BUILD MINGW SMOKE SONAR; do
+          for job in VALIDATE STYLE CHANGES DEPS BUILD MINGW SMOKE SANITIZE SONAR; do
             result="${!job}"
             echo "$job=$result"
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
@@ -1015,5 +1171,12 @@ jobs:
             echo "::error::MINGW was skipped although the component changed"
             failed=1
           fi
+          if [ "$SANITIZE" = "skipped" ] && [ "$CHANGES_BUILD" = "true" ] &&
+             [ "$NEEDS_OGRE_QT" = "true" ]; then
+            echo "::error::SANITIZE was skipped although build inputs changed"
+            failed=1
+          fi
           echo "CHANGES_OGREQML=$CHANGES_OGREQML"
+          echo "CHANGES_BUILD=$CHANGES_BUILD"
+          echo "NEEDS_OGRE_QT=$NEEDS_OGRE_QT"
           exit "$failed"

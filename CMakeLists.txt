@@ -210,12 +210,37 @@ endif()
 option(OGREQML_BUILD_DEMO "Build the prototype demo application" ON)
 option(OGREQML_BUILD_TESTS "Build the headless CTest unit tests" ON)
 option(OGREQML_COVERAGE "Instrument the component and tests with gcov (CI coverage leg)" OFF)
+option(OGREQML_SANITIZE "Instrument the component, demo and tests with ASan + UBSan (issue #100)" OFF)
 
 if(OGREQML_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # PUBLIC: a static lib archives instrumented objects, and every consumer
     # link (the demo app, the tests) must therefore resolve the gcov runtime.
     target_compile_options(ogreqml PUBLIC --coverage)
     target_link_options(ogreqml PUBLIC --coverage)
+endif()
+
+if(OGREQML_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # One ASan/LSan/UBSan configuration (issue #100): leak detection and UB
+    # failures are fatal via ASAN_OPTIONS/UBSAN_OPTIONS at run time. PUBLIC so
+    # the demo and every consumer link the sanitizer runtimes; the headless
+    # tests do not link ogreqml and get the same flags in tests/CMakeLists.txt.
+    # ThreadSanitizer is a separate build (issue #101) and is never combined
+    # with this flag set.
+    target_compile_options(ogreqml PUBLIC
+        -fsanitize=address,undefined
+        -fno-omit-frame-pointer
+        -g)
+    target_link_options(ogreqml PUBLIC -fsanitize=address,undefined)
+
+    # UBSan's vptr check references typeinfo for Ogre's Vulkan classes; the
+    # plugin is dlopened (never linked by design) and does not export those
+    # symbols. Keep ASan and the rest of UBSan on this TU and disable only vptr
+    # so the instrumented link resolves (measured: unresolved typeinfo for
+    # Ogre::VulkanRenderSystem and Ogre::VulkanTextureGpu otherwise, issue #100).
+    if(OGREQML_VULKAN_DIRECT_ENABLED)
+        set_source_files_properties(ogreqml/src/VulkanDirectBackend.cpp PROPERTIES
+            COMPILE_OPTIONS "-fno-sanitize=vptr")
+    endif()
 endif()
 
 if(OGREQML_SHARED)

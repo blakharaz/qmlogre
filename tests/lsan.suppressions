@@ -1,0 +1,24 @@
+# LeakSanitizer suppressions for third-party process-exit caches (issue #100).
+#
+# Measured on the sanitized GL smoke run (gcc 16.2.1, Qt 6.12.1, Ogre 14.5.2,
+# Mesa 26.3.3): after fixing QmlRenderTarget's QQmlComponent ownership there
+# were no leak stacks from ogreqml/ or demo/ code; the remaining 579,599 bytes
+# in 3,635 allocations came from Qt's QML/font/style globals, Mesa's EGL /
+# gallium driver state, and the Ogre render-system plugins' EGL support objects.
+# The list below contains only the libraries that appeared in those stacks.
+#
+# Suppressions match any frame in the allocation stack, so they can hide a
+# project leak that is allocated inside a suppressed library (for example a
+# leaked QObject). Before adding a module here, verify that the stack is not
+# allocated by ogreqml/ or demo/ code; the project's own leak found in issue
+# #100 (QQmlComponent) was fixed, not suppressed. These patterns are for the
+# real GL smoke path only and must never name the project's own targets or the
+# system allocator.
+leak:libQt6
+leak:libKirigamiPlatform
+leak:libKF6ColorScheme
+leak:libBreeze
+leak:libEGL
+leak:libgallium
+leak:libdrm
+leak:RenderSystem_

@@ -185,6 +185,19 @@ Notes:
   `libvulkan-dev` are present), so `VulkanDirectBackend.cpp` gets *compile* coverage
   in every job. Running the Vulkan path on a runner would need lavapipe — §4 phase 3,
   not gating.
+- `sanitize` job (issue #100): one gcc/Debug configuration with
+  `-DOGREQML_SANITIZE=ON` (ASan + LSan + UBSan), job-level
+  `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`,
+  `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` and the third-party
+  suppression file `tests/lsan.suppressions`; runs the headless CTest suite
+  (`ctest -LE smoke`) and the real GL smoke case (`ctest -R '^smoke_overlay_gl$'`)
+  under Xvfb/llvmpipe. A leak, UB or memory-safety finding is fatal (non-zero
+  exit), and the job is in `ci-gate` (`needs`, result loop and skipped-while-
+  build-changed guard). `ci-gate` also fails if the job is skipped while
+  `changes.build` is true and the Ogre/Qt toolchain is needed. A distinct
+  ccache key (`ccache-gcc-Debug-sanitize-v1`) keeps instrumented objects out of
+  the normal matrix keys. ThreadSanitizer stays a separate build (issue #101)
+  and is never combined with ASan/UBSan.
 - `mingw` compile-only job (issue #68): required when the new `changes.ogreqml`
   output is true (and sources exist), independent of the root `CMakeLists.txt`
   dependency text probe; `ci-gate` fails if it is skipped while
@@ -264,10 +277,11 @@ PR wall time: ~5–8 min for the whole matrix in parallel.
 
 ## 4. Test infrastructure (grew with the pipeline)
 
-`CMakeLists.txt` registers 23 headless CTest suites under `tests/` (Qt Test,
-no Ogre, display or GPU); every matrix leg runs them and the sonar leg runs the
-gcov-instrumented set — unit tests **plus the `smoke_overlay_gl` run** — for
-coverage (see 2b). The harness arrived in this order:
+`CMakeLists.txt` registers 27 headless CTest suites under `tests/` (Qt Test,
+no Ogre, display or GPU; measured 27/27 on the issue #100 tree); every matrix
+leg runs them and the sonar leg runs the gcov-instrumented set — unit tests
+**plus the `smoke_overlay_gl` run** — for coverage (see 2b). The harness arrived
+in this order:
 
 1. **Pure-logic unit tests** — *shipped with issue #3*: a `tests/` subdir,
    `enable_testing()` + CTest + Qt Test (`Qt6::Test`), run in every build leg. The GPU-independent
@@ -370,6 +384,21 @@ coverage (see 2b). The harness arrived in this order:
    This item's package list (`xvfb libegl1-mesa libgl1-mesa-dri`) needs the same correction
    as §3: on 26.04 that trio is `libegl-mesa0`, `libglx-mesa0`, `libgl1-mesa-dri`.
 
+5. **Mandatory ASan/LSan/UBSan gate — shipped with issue #100.** `sanitize` builds
+   one gcc/Debug configuration with `-DOGREQML_SANITIZE=ON`
+   (`-fsanitize=address,undefined -fno-omit-frame-pointer -g` on `ogreqml`, the
+   demo and the headless test targets) and runs both `ctest -LE smoke` and
+   `ctest -R '^smoke_overlay_gl$'` with fatal `ASAN_OPTIONS`/`UBSAN_OPTIONS`.
+   Measured locally in the issue #100 worktree: 27/27 headless tests passed in
+   1.19 s; the first sanitized GL smoke found a real `QQmlComponent` ownership
+   leak in `QmlRenderTarget` (584,103 bytes / 3,649 allocations, fixed to
+   579,599 bytes / 3,635 allocations with no project frames); the remaining
+   Qt/Mesa/Ogre plugin process-exit caches are listed in
+   `tests/lsan.suppressions`, after which the smoke exited 0. `VulkanDirectBackend.cpp`
+   carries a source-only `-fno-sanitize=vptr` because Ogre's dlopened Vulkan
+   plugin exports no typeinfo. Section 6 includes `sanitize` in `ci-gate`;
+   ThreadSanitizer is a separate build (issue #101) and is never combined.
+
 Gate rule: a PR touching `ogreqml/src/OverlayBackend|Gl*|Vulkan*|QmlRenderTarget` gets the
 smoke log and the grabbed frame automatically — the `smoke` job uploads both as artifacts.
 
@@ -468,7 +497,7 @@ Variant if a paid self-hosted Server exists later: same workflow, point
 
 `main` requires the single aggregate **`ci-gate`** check, which covers every
 gating job (`validate`, `style`, `changes`, `deps`, `build` matrix, `mingw`,
-`smoke`, `sonar`). Matrix job
+`smoke`, `sanitize`, `sonar`). Matrix job
 names are dynamic, so one stable context is required instead. Settings:
 strict (base must be up to date), `enforce_admins=true`, force pushes and branch
 deletion disabled, squash-only merges.

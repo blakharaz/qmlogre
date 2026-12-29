@@ -6,3 +6,4 @@ Ogre.log
 
 .qtcreator/
 build-cov/
+build-asan/
