@@ -98,19 +98,86 @@ namespace
         }
     }
 
+    /// The fence/queue calls the gate makes, on this backend's handles: a thin
+    /// adapter so the lifecycle decisions (DirectFenceGate.h) stay free of driver
+    /// types and testable headless. Every failed call is logged with its VkResult.
+    class FenceQueueSource final : public IFenceQueue
+    {
+    public:
+        FenceQueueSource(QVulkanDeviceFunctions* fns, VkDevice device, VkFence* fence, VkQueue queue)
+            : mFns(fns), mDevice(device), mFence(fence), mQueue(queue)
+        {
+        }
+
+        bool waitForFence() override
+        {
+            const VkResult res = mFns->vkWaitForFences(mDevice, 1, mFence, VK_TRUE, UINT64_MAX);
+            if (res != VK_SUCCESS)
+            {
+                qWarning() << "VulkanDirectBackend: vkWaitForFences failed:" << vkResultName(res);
+                return false;
+            }
+            return true;
+        }
+
+        bool resetFence() override
+        {
+            // create() may have failed before the fence existed; there is
+            // nothing to reset then.
+            if (!mFence || !*mFence)
+                return true;
+            const VkResult res = mFns->vkResetFences(mDevice, 1, mFence);
+            if (res != VK_SUCCESS)
+            {
+                qWarning() << "VulkanDirectBackend: vkResetFences failed:" << vkResultName(res);
+                return false;
+            }
+            return true;
+        }
+
+        QueueDrain queueWaitIdle() override
+        {
+            const VkResult res = mFns->vkQueueWaitIdle(mQueue);
+            if (res == VK_SUCCESS)
+                return QueueDrain::Drained;
+            if (res == VK_ERROR_DEVICE_LOST)
+                return QueueDrain::DeviceLost; // no in-flight work can touch the image any more
+            qWarning() << "VulkanDirectBackend: vkQueueWaitIdle failed:" << vkResultName(res);
+            return QueueDrain::Failed;
+        }
+
+    private:
+        QVulkanDeviceFunctions* mFns;
+        VkDevice mDevice;
+        VkFence* mFence; // the backend's mFence member; the driver calls take its address
+        VkQueue mQueue;
+    };
+
 } // namespace
 
 VulkanDirectBackend::~VulkanDirectBackend()
 {
     // The scene graph may still be drawing into an image Ogre is about to free.
-    waitForPendingFrames();
+    const bool drained = waitForPendingFrames();
 
     if (mFns)
     {
-        if (mFence)
-            mFns->vkDestroyFence(mDevice, mFence, nullptr);
-        if (mCmdPool)
-            mFns->vkDestroyCommandPool(mDevice, mCmdPool, nullptr);
+        if (!drained)
+        {
+            // The queue did not drain: the barrier command buffer may still be in
+            // flight, and destroying its pool - or the fence the queue may still
+            // signal - while the queue works on them is undefined. Leave both
+            // handles to the process exit instead of risking that (issue #103).
+            qCritical() << "VulkanDirectBackend: the queue did not drain; keeping the"
+                        << "fence and command pool instead of destroying them";
+        }
+        else
+        {
+            if (mFence)
+                mFns->vkDestroyFence(mDevice, mFence, nullptr);
+            if (mCmdPool)
+                mFns->vkDestroyCommandPool(mDevice, mCmdPool, nullptr);
+        }
     }
 
     // Does not destroy Ogre's VkInstance: QVulkanInstance only owns instances it
@@ -175,6 +242,8 @@ bool VulkanDirectBackend::create(Ogre::RenderWindow* win, int w, int h)
         return false;
     }
 
+    // vkGetDeviceQueue returns void; the handle check below is the only failure
+    // signal the API gives.
     mFns->vkGetDeviceQueue(mDevice, mQueueFamily, mQueueIndex, &mQueue);
     if (!mQueue)
     {
@@ -394,117 +463,82 @@ bool VulkanDirectBackend::submitLayoutBarrier(VkImageLayout from, VkImageLayout 
 
     // The command buffer of the previous barrier has to be finished before it is recorded
     // again. Waiting here costs nothing: the barrier runs at the head of the queue, right
-    // behind the work the previous submit queued.
-    // mFenceInFlight is the fence's real state, not "a barrier was submitted": the fence
-    // starts unsignaled, the submit below signals it, and every path that drains the
-    // queue (here, waitForPendingFrames) resets it again. vkQueueSubmit with a signaled
-    // fence is undefined, which is what the reset here - and in waitForPendingFrames -
-    // guarantees. Clearing the flag only after the reset succeeds keeps the fence tracked
-    // for a retry instead of submitting on a fence that may still be signaled.
-    if (mFenceInFlight)
-    {
-        if (mFns->vkWaitForFences(mDevice, 1, &mFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
-        {
-            qWarning() << "VulkanDirectBackend: waiting for the layout barrier failed";
-            return false;
-        }
-        if (mFns->vkResetFences(mDevice, 1, &mFence) != VK_SUCCESS)
-        {
-            qWarning() << "VulkanDirectBackend: resetting the layout barrier fence failed";
-            return false;
-        }
-        mFenceInFlight = false;
-    }
+    // behind the work the previous submit queued. The wait/reset and the in-flight state
+    // around them are the gate's decision (DirectFenceGate.h, headless-tested): a failed
+    // wait or reset keeps the previous barrier tracked, and vkQueueSubmit - inside the
+    // record step below - only ever runs on an unsignaled fence.
+    FenceQueueSource source{mFns, mDevice, &mFence, mQueue};
+    return mFenceGate.submit(source,
+                             [&]
+                             {
+                                 if (mFns->vkResetCommandBuffer(mCmdBuffer, 0) != VK_SUCCESS)
+                                 {
+                                     qWarning() << "VulkanDirectBackend: vkResetCommandBuffer failed";
+                                     return false;
+                                 }
 
-    if (mFns->vkResetCommandBuffer(mCmdBuffer, 0) != VK_SUCCESS)
-    {
-        qWarning() << "VulkanDirectBackend: vkResetCommandBuffer failed";
-        return false;
-    }
+                                 VkCommandBufferBeginInfo beginInfo{};
+                                 beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+                                 beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+                                 if (mFns->vkBeginCommandBuffer(mCmdBuffer, &beginInfo) != VK_SUCCESS)
+                                 {
+                                     qWarning() << "VulkanDirectBackend: vkBeginCommandBuffer failed";
+                                     return false;
+                                 }
 
-    VkCommandBufferBeginInfo beginInfo{};
-    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (mFns->vkBeginCommandBuffer(mCmdBuffer, &beginInfo) != VK_SUCCESS)
-    {
-        qWarning() << "VulkanDirectBackend: vkBeginCommandBuffer failed";
-        return false;
-    }
+                                 VkImageMemoryBarrier barrier{};
+                                 barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                                 barrier.srcAccessMask = srcAccess;
+                                 // The layout transition only counts as a visibility operation for the accesses named
+                                 // here: with 0 the writes are ordered before the barrier but never made visible to the
+                                 // stage that reads next, i.e. Ogre may read stale pixels. Stage masks alone are
+                                 // execution ordering, not visibility.
+                                 barrier.dstAccessMask = dstAccess;
+                                 barrier.oldLayout = from;
+                                 barrier.newLayout = to;
+                                 barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                                 barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                                 barrier.image = mImage;
+                                 barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
-    VkImageMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.srcAccessMask = srcAccess;
-    // The layout transition only counts as a visibility operation for the accesses named
-    // here: with 0 the writes are ordered before the barrier but never made visible to the
-    // stage that reads next, i.e. Ogre may read stale pixels. Stage masks alone are
-    // execution ordering, not visibility.
-    barrier.dstAccessMask = dstAccess;
-    barrier.oldLayout = from;
-    barrier.newLayout = to;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = mImage;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                                 mFns->vkCmdPipelineBarrier(mCmdBuffer, srcStage, dstStage, 0, 0, nullptr, 0, nullptr,
+                                                            1, &barrier);
 
-    mFns->vkCmdPipelineBarrier(mCmdBuffer, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+                                 if (mFns->vkEndCommandBuffer(mCmdBuffer) != VK_SUCCESS)
+                                 {
+                                     qWarning() << "VulkanDirectBackend: vkEndCommandBuffer failed";
+                                     return false;
+                                 }
 
-    if (mFns->vkEndCommandBuffer(mCmdBuffer) != VK_SUCCESS)
-    {
-        qWarning() << "VulkanDirectBackend: vkEndCommandBuffer failed";
-        return false;
-    }
-
-    // Same queue as Ogre's graphics queue, which is also where the scene graph submits its
-    // frame: queue order alone puts this barrier after that frame and before Ogre's scene,
-    // so no semaphore has to cross the two APIs.
-    VkSubmitInfo submit{};
-    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &mCmdBuffer;
-    if (mFns->vkQueueSubmit(mQueue, 1, &submit, mFence) != VK_SUCCESS)
-    {
-        qWarning() << "VulkanDirectBackend: vkQueueSubmit of the layout barrier failed";
-        return false;
-    }
-
-    mFenceInFlight = true;
-    return true;
+                                 // Same queue as Ogre's graphics queue, which is also where the scene graph submits its
+                                 // frame: queue order alone puts this barrier after that frame and before Ogre's scene,
+                                 // so no semaphore has to cross the two APIs.
+                                 VkSubmitInfo submit{};
+                                 submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                                 submit.commandBufferCount = 1;
+                                 submit.pCommandBuffers = &mCmdBuffer;
+                                 if (mFns->vkQueueSubmit(mQueue, 1, &submit, mFence) != VK_SUCCESS)
+                                 {
+                                     qWarning() << "VulkanDirectBackend: vkQueueSubmit of the layout barrier failed";
+                                     return false;
+                                 }
+                                 return true;
+                             });
 }
 
 bool VulkanDirectBackend::waitForPendingFrames()
 {
-    VkResult result = VK_SUCCESS;
-    if (mFns && mQueue)
-        result = mFns->vkQueueWaitIdle(mQueue);
+    if (!mFns || !mQueue)
+        return true; // create() never got a queue: nothing can be in flight
 
-    // Device loss means no in-flight work can touch the image any more, so the
-    // release is as safe as after a successful drain. Any other failure leaves
-    // the queue state unknown and the caller must keep retired textures pending.
-    if (result == VK_ERROR_DEVICE_LOST)
-    {
-        mFenceInFlight = false;
-        return true;
-    }
-    if (result != VK_SUCCESS)
-    {
-        qWarning() << "VulkanDirectBackend: vkQueueWaitIdle failed:" << vkResultName(result);
-        return false;
-    }
-
-    // QueueWaitIdle drains the queue but leaves the fence signaled, and the submit
-    // in finalizeDirectFrame() requires an unsignaled one. If the reset fails, the
-    // fence stays signaled: keep mFenceInFlight true so the next submit waits and
-    // retries the reset rather than submitting on a signaled fence.
-    if (mFns && mFence)
-    {
-        if (const VkResult reset = mFns->vkResetFences(mDevice, 1, &mFence); reset != VK_SUCCESS)
-        {
-            qWarning() << "VulkanDirectBackend: vkResetFences failed:" << vkResultName(reset);
-            return true; // the queue itself is drained, so texture release is safe
-        }
-    }
-    mFenceInFlight = false;
-    return true;
+    // The drain policy is the gate's (DirectFenceGate.h): a failed vkQueueWaitIdle
+    // leaves the queue state unknown and reports not-drained, so callers keep
+    // retired textures pending and teardown keeps the fence and command pool
+    // alive; device loss counts as drained (no in-flight work can touch the
+    // image); a failed fence reset after a successful drain still reports
+    // drained, but the fence stays tracked for the next submit's retry.
+    FenceQueueSource source{mFns, mDevice, &mFence, mQueue};
+    return mFenceGate.drain(source);
 }
 
 QImage VulkanDirectBackend::readback()

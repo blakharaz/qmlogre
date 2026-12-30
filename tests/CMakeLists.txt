@@ -8,7 +8,7 @@
 find_package(Qt6 REQUIRED COMPONENTS Test Gui Quick)
 
 foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_hidpi_scaling test_sync_ack test_input_translation
-             test_input_ownership test_direct_handover test_input_focus test_held_press_events
+             test_input_ownership test_direct_handover test_direct_fence_gate test_input_focus test_held_press_events
              test_scene_input_rules test_camera_move_rules test_smoke_rules
              test_backend_selection test_swapchain_log_filter test_primary_window_watch
              test_panel_material_rules test_overlay_naming test_target_registry
