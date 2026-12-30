@@ -40,8 +40,10 @@ enum class FrameHandoverStage
 /// and the panel UV) is render-system agnostic and stays there.
 ///
 /// The synchronous CPU-readback implementations fuse `readbackInto()` with the
-/// texture upload (GL backends read straight into the locked Ogre buffer; the
-/// default keeps the portable `readback()` + `blitFromMemory` pair). A
+/// texture upload as a transaction (the frame lands in temporary CPU storage
+/// and reaches the Ogre buffer only when both the read and the Ogre context
+/// activation succeeded - issue #104; the default keeps the portable `readback()`
+/// + `blitFromMemory` pair). A
 /// dedicated-thread GL backend instead uses `readback()` on its worker to publish
 /// a CPU slot and `readbackInto()` on the scene thread to upload that slot.
 /// Direct texture sharing (PLAN.md §7 stretch) is the second implementation of this
@@ -182,10 +184,14 @@ public:
     /// and report success.
     virtual bool activateOgreContext() = 0;
 
-    /// Readback and upload in one entry point for synchronous backends: writes
-    /// the last create()/resize() frame straight into the Ogre texture buffer,
-    /// into its top-left `w x h` region (the texture may be a larger grow-only
-    /// allocation). A dedicated-thread backend is explicitly two-phase instead:
+    /// Readback and upload in one entry point for synchronous backends: copies
+    /// the last create()/resize() frame into the top-left `w x h` region of the
+    /// Ogre texture buffer (the texture may be a larger grow-only
+    /// allocation), publishing only when the GL read completed and the Ogre
+    /// context could be activated - a failed attempt writes nothing and the
+    /// texture keeps its last good frame (issue #104; the ordering policy lives
+    /// in FusedReadback.h). A dedicated-thread backend is explicitly two-phase
+    /// instead:
     /// its worker must first call readback() and publish a CPU slot, then this
     /// method uploads the newest published slot on the scene thread. Calling
     /// readbackInto() without that producer step is a false/no-frame result, not
@@ -199,8 +205,8 @@ public:
     /// default instead goes through `blitFromMemory()`, which uploads through
     /// Ogre's own buffer path and converts when the source format is not one the
     /// render system accepts for an upload. The backend owns the Ogre-context
-    /// handover around the write, since it alone knows where the pixels may go
-    /// without an intermediate copy. The default keeps the portable baseline for
+    /// handover around the publish, since it alone knows which context the
+    /// upload needs. The default keeps the portable baseline for
     /// backends without a fused path: `readback()` (converting to premultiplied
     /// if the backend returned straight alpha) plus one `blitFromMemory()` of its
     /// image. Returns whether the handover was completed with a usable

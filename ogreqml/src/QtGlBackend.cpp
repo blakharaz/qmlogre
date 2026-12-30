@@ -1,5 +1,6 @@
 #include "QtGlBackend.h"
 
+#include "FusedReadback.h"
 #include "PixelLayout.h"
 
 #include <QDebug>
@@ -32,6 +33,48 @@ namespace
             ++drained;
         return drained;
     }
+
+    /// Adapts Ogre::HardwarePixelBuffer onto IFusedDestination for the
+    /// transactional fused upload (FusedReadback.h, issue #104). lockFrame()
+    /// locks only the frame-sized region; writeFrame() copies the tight
+    /// temporary-storage rows into the destination's own pitch; unlockFrame()
+    /// is the publish itself (GL: texSubImage in Ogre's context; Vulkan: the
+    /// staging-buffer handover through Ogre's device).
+    class PixelBufferDestination : public IFusedDestination
+    {
+    public:
+        explicit PixelBufferDestination(Ogre::HardwarePixelBuffer& buf) : mBuf(buf)
+        {
+        }
+
+        bool lockFrame(int width, int height) override
+        {
+            const Ogre::PixelBox& box = mBuf.lock(Ogre::Box(0, 0, width, height), Ogre::HardwareBuffer::HBL_WRITE_ONLY);
+            if (!box.data)
+                return false;
+            // PixelBox::rowPitch counts PIXELS in Ogre 14 (measured: a 1920-wide
+            // locked region reports 1920, not 7680), so byte addressing needs the
+            // format size.
+            mDst = static_cast<unsigned char*>(box.data);
+            mDstRowBytes = box.rowPitch * Ogre::PixelUtil::getNumElemBytes(box.format);
+            return true;
+        }
+
+        void writeFrame(const unsigned char* staging, int width, int height) override
+        {
+            copyFrameRows(mDst, mDstRowBytes, staging, width, height);
+        }
+
+        void unlockFrame() override
+        {
+            mBuf.unlock();
+        }
+
+    private:
+        Ogre::HardwarePixelBuffer& mBuf;
+        unsigned char* mDst = nullptr;
+        std::size_t mDstRowBytes = 0;
+    };
 } // namespace
 
 QtGlBackend::~QtGlBackend()
@@ -372,8 +415,9 @@ bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
         return false;
     }
 
-    // A read form this context rejects would leave the destination half-written,
-    // and unlock() publishes whatever is there - so decide before locking.
+    // A read form this context rejects would leave the frame half-written: the
+    // probe decides once, before the transaction runs, so a rejected form never
+    // reaches the destination and the texture keeps its last good frame.
     if (!readFormatUsable())
         return false;
 
@@ -395,41 +439,48 @@ bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
         return false;
     }
 
-    // Fused single copy (PLAN.md §7c candidate 2, issue #19): glReadPixels writes
-    // directly into the locked texture buffer, so neither mPixelBuf nor
-    // blitFromMemory's staging copy ever sees the frame. lock(WRITE_ONLY) is
-    // CPU-side memory for both render systems here (GL: the default buffer
-    // uploaded on unlock, Vulkan: its staging buffer); the GPU-side handover is
-    // unlock() itself, which needs Ogre's side active - GL3Plus runs texSubImage
-    // in its context, Vulkan records on its device.
+    // Transactional upload (issue #104, FusedReadback.h): the read lands in a
+    // reused temporary CPU buffer, and the destination is locked, written and
+    // unlocked only after both the read and the Ogre context activation
+    // succeeded - a failed attempt publishes nothing, the texture keeps its last
+    // good frame, and the caller's pump retries. The old fused form read
+    // straight into the locked buffer and ran unlock() unconditionally: a
+    // rejected ES read went out mixed and a failed activation still attempted
+    // the upload without a usable context, because HardwarePixelBuffer offers
+    // no way to cancel a publish. Against PLAN.md §7c's zero-copy fused form
+    // this costs one full-frame memcpy per uploaded dirty frame - the price of
+    // a publish that can be refused.
     const int w = qMin(mWidth, int(buf.getWidth()));
     const int h = qMin(mHeight, int(buf.getHeight()));
 
-    // Lock only the frame-sized top-left region - not the whole grow-only texture.
-    const Ogre::PixelBox& dst = buf.lock(Ogre::Box(0, 0, w, h), Ogre::HardwareBuffer::HBL_WRITE_ONLY);
-    if (!dst.data)
+    // Temporary CPU storage: tight frame rows, reused across frames and resized
+    // only when the frame size changes - never per frame (the mPixelBuf pattern,
+    // issue #17). Separate from mPixelBuf because readback() hands a QImage view
+    // of that buffer to its caller, which must stay valid until the next readback.
+    const size_t stagingRowBytes = size_t(w) * 4;
+    if (const qsizetype bytes = qsizetype(stagingRowBytes) * h; mFusedReadBuf.size() != bytes)
+        mFusedReadBuf.resize(bytes);
+
+    PixelBufferDestination destination(buf);
+    const FusedReadbackResult result = runFusedReadback(
+        destination, reinterpret_cast<unsigned char*>(mFusedReadBuf.data()), w, h, [&](unsigned char* staging)
+        { return readFboRect(staging, w, h, stagingRowBytes); }, [&] { return activateOgreContext(); });
+
+    switch (result)
     {
+    case FusedReadbackResult::Published:
+        return true;
+    case FusedReadbackResult::ReadFailed:
+        // readFboRectEs() has already warned once; the desktop tier cannot
+        // detect a rejected read here. The destination was never touched - the
+        // texture keeps its last good frame and the caller retries.
+        break;
+    case FusedReadbackResult::ActivateFailed:
+        qWarning() << "QtGlBackend: no usable Ogre context for the texture upload";
+        break;
+    case FusedReadbackResult::LockFailed:
         qWarning() << "QtGlBackend: could not lock the overlay texture buffer";
-        buf.unlock();
-        return false;
+        break;
     }
-
-    // PixelBox::rowPitch counts PIXELS in Ogre 14 (measured: a 1920-wide locked
-    // region reports 1920, not 7680), so byte addressing needs the format size.
-    const size_t dstRowBytes = dst.rowPitch * Ogre::PixelUtil::getNumElemBytes(dst.format);
-    // A failed read (only the ES tier can detect one) leaves some rows new and
-    // some old. HardwarePixelBuffer offers no way to cancel the publish, so this
-    // frame goes out mixed - which is exactly what readFboRectEs()'s warn-once
-    // makes visible in the log.
-    const bool read = readFboRect(dst.data, w, h, dstRowBytes);
-
-    // unlock() pushes the pixels through Ogre's side (GL texture upload or
-    // Vulkan staging): the context handover belongs to the fused entry point.
-    const bool activated = activateOgreContext();
-    if (!activated)
-        qWarning() << "QtGlBackend: no usable Ogre context for the texture unlock";
-    buf.unlock();
-    // A rejected ES read leaves a mixed frame that unlock() still publishes;
-    // reporting false keeps that frame out of overlayFrames().
-    return read && activated;
+    return false;
 }

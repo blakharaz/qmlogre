@@ -23,10 +23,12 @@ namespace Ogre
 /// scene graph as render target, and the CPU readback of that FBO.
 ///
 /// The two render systems meet through the CPU frame: on the synchronous path
-/// readbackInto() writes it into an Ogre pixel buffer (fused: glReadPixels lands
-/// in the locked buffer), while readback() hands back the same pixels as a QImage
-/// for callers that upload themselves. The threaded subclass publishes readback()
-/// on its worker and overrides readbackInto() to upload that CPU slot instead.
+/// readbackInto() reads the frame into temporary CPU storage and publishes it
+/// into an Ogre pixel buffer only when both the read and the Ogre context
+/// activation succeeded (transactional, issue #104), while readback() hands back
+/// the same pixels as a QImage for callers that upload themselves. The threaded
+/// subclass publishes readback() on its worker and overrides readbackInto() to
+/// upload that CPU slot instead.
 /// What differs per render system is how (or whether) Ogre's own
 /// context has to be activated, so `activateOgreContext()` is left to the
 /// subclasses: GlBackend (GL3+/legacy GL) and VulkanBackend.
@@ -59,9 +61,12 @@ public:
 
     QImage readback() override;
 
-    /// The fused path: glReadPixels straight into the locked Ogre buffer, skipping
-    /// both the intermediate mPixelBuf and blitFromMemory's staging copy. Keeps
-    /// GL's bottom-up row order (readbackIsBottomUp()).
+    /// The synchronous fused path (issue #104): glReadPixels lands in a reused
+    /// temporary CPU buffer first, and the Ogre buffer is locked, written and
+    /// unlocked only after both the read and the context activation succeeded -
+    /// a failed attempt publishes nothing (FusedReadback.h, unit tested in
+    /// tests/test_fused_readback.cpp). Keeps GL's bottom-up row order
+    /// (readbackIsBottomUp()).
     bool readbackInto(Ogre::HardwarePixelBuffer& buf) override;
 
     /// readback()/readbackInto() keep the FBO's native bottom-up rows - the only
@@ -125,6 +130,13 @@ private:
     /// FBO, resized only when the FBO size changes - never per frame.
     QByteArray mPixelBuf;
 
+    /// Temporary storage of the transactional fused upload (issue #104): tight
+    /// frame rows, one allocation resized only when the frame size changes -
+    /// never per frame. Separate from mPixelBuf because readback() hands a
+    /// QImage view of that buffer to its caller, which must stay valid until
+    /// the next readback().
+    QByteArray mFusedReadBuf;
+
     /// Per-instance warning state. A function-static flag would be shared by
     /// every backend and could be touched concurrently by different workers.
     bool mEsReadbackWarningReported = false;
@@ -135,8 +147,9 @@ private:
     /// Desktop GL: one glReadPixels, pitched destinations via GL_PACK_ROW_LENGTH
     /// (probe-measured honoured on this Mesa). ES contexts delegate to
     /// readFboRectEs(). Restores the pixel-store state for QRhi, which renders
-    /// through this same context. False means the destination may be only
-    /// partially written (only the ES tier can detect that - see readFboRectEs).
+    /// through this same context. False means the frame may be only partially
+    /// written (only the ES tier can detect that - see readFboRectEs); the
+    /// transactional readbackInto() publishes nothing on that result.
     bool readFboRect(uchar* dst, int w, int h, size_t dstRowBytes);
 
     /// ES branch of readFboRect(): per-row reads in a format the ES spec
