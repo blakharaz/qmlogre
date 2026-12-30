@@ -109,6 +109,13 @@ private:
     bool submitLayoutBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess,
                              VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage);
 
+    /// The record step of submitLayoutBarrier(), run inside DirectFenceGate's
+    /// in-flight bookkeeping: re-records the single command buffer with the barrier
+    /// and submits it on Ogre's graphics queue. False when any step failed, so the
+    /// gate keeps the fence untracked (nothing was submitted).
+    bool recordAndSubmitBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+                                VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage);
+
     Ogre::RenderWindow* mWin = nullptr;
 
     /// Wraps Ogre's VkInstance; QVulkanInstance does not own that handle. Held by

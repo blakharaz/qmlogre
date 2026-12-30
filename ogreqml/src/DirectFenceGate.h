@@ -96,14 +96,15 @@ public:
     /// resources pending for a later attempt.
     bool drain(IFenceQueue& queue)
     {
+        using enum QueueDrain;
         switch (queue.queueWaitIdle())
         {
-        case QueueDrain::DeviceLost:
+        case DeviceLost:
             mInFlight = false; // no in-flight work can touch the image any more
             return true;
-        case QueueDrain::Failed:
+        case Failed:
             return false; // queue state unknown: keep tracking, keep resources pending
-        case QueueDrain::Drained:
+        case Drained:
             break;
         }
         if (!queue.resetFence())

@@ -58,7 +58,7 @@ private slots:
         FakeFenceQueue fake;
         DirectFenceGate gate;
         int recordCalls = 0;
-        const auto record = [&]()
+        const auto record = [&recordCalls]()
         {
             ++recordCalls;
             return true;
@@ -77,7 +77,7 @@ private slots:
         FakeFenceQueue fake;
         DirectFenceGate gate;
         int recordCalls = 0;
-        const auto record = [&]()
+        const auto record = [&recordCalls]()
         {
             ++recordCalls;
             return true;
@@ -100,7 +100,7 @@ private slots:
         FakeFenceQueue fake;
         DirectFenceGate gate;
         int recordCalls = 0;
-        const auto record = [&]()
+        const auto record = [&recordCalls]()
         {
             ++recordCalls;
             return true;
@@ -123,7 +123,7 @@ private slots:
         FakeFenceQueue fake;
         DirectFenceGate gate;
         int recordCalls = 0;
-        const auto record = [&]()
+        const auto record = [&recordCalls]()
         {
             ++recordCalls;
             return true;
@@ -134,7 +134,7 @@ private slots:
         // so a failing record cannot strand a tracked-but-unsignaled fence: the
         // next submit must not wait on a fence nobody will signal.
         bool sawInFlight = true;
-        const auto failingRecord = [&]()
+        const auto failingRecord = [&sawInFlight, &gate]()
         {
             sawInFlight = gate.inFlight();
             return false;
@@ -150,7 +150,7 @@ private slots:
         DirectFenceGate gate;
         int recordCalls = 0;
         bool recordSucceeds = false;
-        const auto record = [&]()
+        const auto record = [&recordCalls, &recordSucceeds]()
         {
             ++recordCalls;
             return recordSucceeds;
@@ -174,7 +174,7 @@ private slots:
         FakeFenceQueue fake;
         DirectFenceGate gate;
         int recordCalls = 0;
-        const auto record = [&]()
+        const auto record = [&recordCalls]()
         {
             ++recordCalls;
             return true;
@@ -192,7 +192,7 @@ private slots:
         FakeFenceQueue fake;
         DirectFenceGate gate;
         int recordCalls = 0;
-        const auto record = [&]()
+        const auto record = [&recordCalls]()
         {
             ++recordCalls;
             return true;
@@ -212,7 +212,7 @@ private slots:
         FakeFenceQueue fake;
         DirectFenceGate gate;
         int recordCalls = 0;
-        const auto record = [&]()
+        const auto record = [&recordCalls]()
         {
             ++recordCalls;
             return true;
@@ -232,7 +232,7 @@ private slots:
         FakeFenceQueue fake;
         DirectFenceGate gate;
         int recordCalls = 0;
-        const auto record = [&]()
+        const auto record = [&recordCalls]()
         {
             ++recordCalls;
             return true;
@@ -273,7 +273,7 @@ private slots:
         FakeFenceQueue fake;
         DirectFenceGate gate;
         int recordCalls = 0;
-        const auto record = [&]()
+        const auto record = [&recordCalls]()
         {
             ++recordCalls;
             return true;

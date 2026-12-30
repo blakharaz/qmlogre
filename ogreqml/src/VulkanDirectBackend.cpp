@@ -111,8 +111,7 @@ namespace
 
         bool waitForFence() override
         {
-            const VkResult res = mFns->vkWaitForFences(mDevice, 1, mFence, VK_TRUE, UINT64_MAX);
-            if (res != VK_SUCCESS)
+            if (const VkResult res = mFns->vkWaitForFences(mDevice, 1, mFence, VK_TRUE, UINT64_MAX); res != VK_SUCCESS)
             {
                 qWarning() << "VulkanDirectBackend: vkWaitForFences failed:" << vkResultName(res);
                 return false;
@@ -126,8 +125,7 @@ namespace
             // nothing to reset then.
             if (!mFence || !*mFence)
                 return true;
-            const VkResult res = mFns->vkResetFences(mDevice, 1, mFence);
-            if (res != VK_SUCCESS)
+            if (const VkResult res = mFns->vkResetFences(mDevice, 1, mFence); res != VK_SUCCESS)
             {
                 qWarning() << "VulkanDirectBackend: vkResetFences failed:" << vkResultName(res);
                 return false;
@@ -137,13 +135,14 @@ namespace
 
         QueueDrain queueWaitIdle() override
         {
+            using enum QueueDrain;
             const VkResult res = mFns->vkQueueWaitIdle(mQueue);
             if (res == VK_SUCCESS)
-                return QueueDrain::Drained;
+                return Drained;
             if (res == VK_ERROR_DEVICE_LOST)
-                return QueueDrain::DeviceLost; // no in-flight work can touch the image any more
+                return DeviceLost; // no in-flight work can touch the image any more
             qWarning() << "VulkanDirectBackend: vkQueueWaitIdle failed:" << vkResultName(res);
-            return QueueDrain::Failed;
+            return Failed;
         }
 
     private:
@@ -468,62 +467,65 @@ bool VulkanDirectBackend::submitLayoutBarrier(VkImageLayout from, VkImageLayout 
     // wait or reset keeps the previous barrier tracked, and vkQueueSubmit - inside the
     // record step below - only ever runs on an unsignaled fence.
     FenceQueueSource source{mFns, mDevice, &mFence, mQueue};
-    return mFenceGate.submit(source,
-                             [&]
-                             {
-                                 if (mFns->vkResetCommandBuffer(mCmdBuffer, 0) != VK_SUCCESS)
-                                 {
-                                     qWarning() << "VulkanDirectBackend: vkResetCommandBuffer failed";
-                                     return false;
-                                 }
+    return mFenceGate.submit(source, [this, from, to, srcAccess, dstAccess, srcStage, dstStage]
+                             { return recordAndSubmitBarrier(from, to, srcAccess, dstAccess, srcStage, dstStage); });
+}
 
-                                 VkCommandBufferBeginInfo beginInfo{};
-                                 beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-                                 beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-                                 if (mFns->vkBeginCommandBuffer(mCmdBuffer, &beginInfo) != VK_SUCCESS)
-                                 {
-                                     qWarning() << "VulkanDirectBackend: vkBeginCommandBuffer failed";
-                                     return false;
-                                 }
+bool VulkanDirectBackend::recordAndSubmitBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess,
+                                                 VkAccessFlags dstAccess, VkPipelineStageFlags srcStage,
+                                                 VkPipelineStageFlags dstStage)
+{
+    if (mFns->vkResetCommandBuffer(mCmdBuffer, 0) != VK_SUCCESS)
+    {
+        qWarning() << "VulkanDirectBackend: vkResetCommandBuffer failed";
+        return false;
+    }
 
-                                 VkImageMemoryBarrier barrier{};
-                                 barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-                                 barrier.srcAccessMask = srcAccess;
-                                 // The layout transition only counts as a visibility operation for the accesses named
-                                 // here: with 0 the writes are ordered before the barrier but never made visible to the
-                                 // stage that reads next, i.e. Ogre may read stale pixels. Stage masks alone are
-                                 // execution ordering, not visibility.
-                                 barrier.dstAccessMask = dstAccess;
-                                 barrier.oldLayout = from;
-                                 barrier.newLayout = to;
-                                 barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                                 barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                                 barrier.image = mImage;
-                                 barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (mFns->vkBeginCommandBuffer(mCmdBuffer, &beginInfo) != VK_SUCCESS)
+    {
+        qWarning() << "VulkanDirectBackend: vkBeginCommandBuffer failed";
+        return false;
+    }
 
-                                 mFns->vkCmdPipelineBarrier(mCmdBuffer, srcStage, dstStage, 0, 0, nullptr, 0, nullptr,
-                                                            1, &barrier);
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.srcAccessMask = srcAccess;
+    // The layout transition only counts as a visibility operation for the accesses named
+    // here: with 0 the writes are ordered before the barrier but never made visible to the
+    // stage that reads next, i.e. Ogre may read stale pixels. Stage masks alone are
+    // execution ordering, not visibility.
+    barrier.dstAccessMask = dstAccess;
+    barrier.oldLayout = from;
+    barrier.newLayout = to;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = mImage;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
-                                 if (mFns->vkEndCommandBuffer(mCmdBuffer) != VK_SUCCESS)
-                                 {
-                                     qWarning() << "VulkanDirectBackend: vkEndCommandBuffer failed";
-                                     return false;
-                                 }
+    mFns->vkCmdPipelineBarrier(mCmdBuffer, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 
-                                 // Same queue as Ogre's graphics queue, which is also where the scene graph submits its
-                                 // frame: queue order alone puts this barrier after that frame and before Ogre's scene,
-                                 // so no semaphore has to cross the two APIs.
-                                 VkSubmitInfo submit{};
-                                 submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-                                 submit.commandBufferCount = 1;
-                                 submit.pCommandBuffers = &mCmdBuffer;
-                                 if (mFns->vkQueueSubmit(mQueue, 1, &submit, mFence) != VK_SUCCESS)
-                                 {
-                                     qWarning() << "VulkanDirectBackend: vkQueueSubmit of the layout barrier failed";
-                                     return false;
-                                 }
-                                 return true;
-                             });
+    if (mFns->vkEndCommandBuffer(mCmdBuffer) != VK_SUCCESS)
+    {
+        qWarning() << "VulkanDirectBackend: vkEndCommandBuffer failed";
+        return false;
+    }
+
+    // Same queue as Ogre's graphics queue, which is also where the scene graph submits its
+    // frame: queue order alone puts this barrier after that frame and before Ogre's scene,
+    // so no semaphore has to cross the two APIs.
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &mCmdBuffer;
+    if (mFns->vkQueueSubmit(mQueue, 1, &submit, mFence) != VK_SUCCESS)
+    {
+        qWarning() << "VulkanDirectBackend: vkQueueSubmit of the layout barrier failed";
+        return false;
+    }
+    return true;
 }
 
 bool VulkanDirectBackend::waitForPendingFrames()
