@@ -132,9 +132,11 @@ Details, caveats and the measured numbers behind every row:
 
 Every PR runs a fast lane (workflow lint, clang-format, qmllint) and, for source
 changes, a 4-leg build matrix (gcc/clang × Release/Debug × static/shared) on a
-pinned Qt + Ogre toolchain, headless `ctest` in each leg, and a SonarQube Cloud
-analysis with gcov coverage as a merge gate. PRs touching the component
-(`ogreqml/**`, `CMakeLists.txt`, `cmake/**`) also run a compile-only Windows
+pinned Qt + Ogre toolchain, headless `ctest` in each leg, a mandatory
+ASan/LSan/UBSan job (headless suite plus the real GL smoke path, findings
+fatal), and a SonarQube Cloud analysis with gcov coverage as a merge gate.
+PRs touching the component (`ogreqml/**`, `CMakeLists.txt`, `cmake/**`) also
+run a compile-only Windows
 cross build with mingw-w64 + Qt6 to catch `#ifdef` rot and wrong API use (never
 port evidence). A single required check, `ci-gate`, aggregates them. A separate
 nightly workflow runs non-gating checks: the Vulkan render system with both

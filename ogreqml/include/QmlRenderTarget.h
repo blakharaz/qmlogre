@@ -382,8 +382,8 @@ private:
     std::unique_ptr<QQuickRenderControl> mRenderControl;
     std::unique_ptr<QQuickWindow> mQuickWindow;
     std::unique_ptr<QQmlEngine> mQmlEngine;
-    /// Owned by mQmlEngine (Qt parent); raw pointer for readability.
-    QQmlComponent* mQmlComponent = nullptr;
+    /// Explicitly owned: QQmlComponent(QQmlEngine*) does not parent it.
+    std::unique_ptr<QQmlComponent> mQmlComponent;
     std::unique_ptr<QObject> mRootObject;
 
     int mWidth = 0;

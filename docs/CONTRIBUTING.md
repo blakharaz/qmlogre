@@ -91,10 +91,39 @@ ctest --test-dir build --output-on-failure    # headless unit tests
 Useful CMake options: `OGREQML_SHARED=ON` (component as shared library),
 `OGREQML_BUILD_DEMO=OFF` (component only), `OGREQML_BUILD_TESTS=OFF`,
 `OGREQML_COVERAGE=ON` (gcov instrumentation — the CI coverage leg),
+`OGREQML_SANITIZE=ON` (ASan + LSan + UBSan instrumentation for the component,
+demo and headless tests — the CI `sanitize` gate, issue #100),
 `OGREQML_VULKAN_DIRECT` (ON by default; the zero-copy backend compiles only when
 Vulkan headers resolve). `CMAKE_PREFIX_PATH` must point at Qt; Ogre is found
 through its CMake package (`find_package(OGRE)`) with a pkg-config fallback
 (issue #68).
+
+Sanitizer build and run (the same environment as the CI `sanitize` job; leak
+detection and UB are fatal):
+
+```sh
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DOGREQML_SANITIZE=ON
+cmake --build build-asan -j
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  ctest --test-dir build-asan --output-on-failure -LE smoke
+# Real GL smoke path (registered only when xvfb-run exists):
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+LSAN_OPTIONS=suppressions=$PWD/tests/lsan.suppressions \
+  ctest --test-dir build-asan -R '^smoke_overlay_gl$' --output-on-failure
+```
+
+Without `xvfb-run`, build with `-B build -DOGREQML_SANITIZE=ON` and run
+`./run.sh --renderer=3+ --no-media --frames=60 --exit` with the same three
+environment variables. `tests/lsan.suppressions` is scoped to the GL smoke
+step and contains only the measured function-level third-party process-exit
+cache pattern (`Ogre::EGLSupport::getGLDisplay`, Mesa EGL display state); the
+headless suite runs without suppressions, and the project's own leaks are
+fixed, not suppressed. The pattern is measured against the pinned CI runtime
+(Ubuntu 26.04, Qt 6.12.1, Ogre 14.5.2, Mesa 26.2.4); local runs on a different
+Mesa build or desktop QML style can report additional third-party caches — do
+not turn those into module-wide patterns.
 
 ### Why `run.sh` is required
 
@@ -208,6 +237,14 @@ needs which environment.
   log + frame as artifacts (the capture never gates). Installs the runtime the app loads
   and the build legs never need: Qt's XCB set, `libpugixml1v5`, `libxrandr2`, the Mesa
   EGL/GLX vendor libraries, plus a non-gating GL probe whose log rides along.
+- `sanitize` — one gcc/Debug build with `OGREQML_SANITIZE=ON` (ASan + LSan +
+  UBSan), running both the headless `ctest -LE smoke` suite and the real GL
+  `smoke_overlay_gl` case with `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`
+  and `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`; a memory-safety,
+  UB or leak finding fails the job. Only the GL smoke step uses
+  `tests/lsan.suppressions`, which lists the measured third-party process-exit
+  cache call site only. ThreadSanitizer is a separate build (issue #101),
+  never combined with this job.
 - `sonar` — one gcc/Release build with `OGREQML_COVERAGE=ON`, gcovr → Sonar
   Cloud, quality gate waits. A merge gate on every same-repo PR or push.
   **Fork PRs are the exception**: GitHub hides the secrets, so the scan step is

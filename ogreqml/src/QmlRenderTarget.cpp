@@ -76,8 +76,8 @@ QmlRenderTarget::~QmlRenderTarget()
                 });
         }
 
-        mRootObject.reset();     // child of the window's content item
-        mQmlComponent = nullptr; // owned by the engine, released with it
+        mRootObject.reset(); // child of the window's content item
+        mQmlComponent.reset();
         if (mQuickWindow)
         {
             mQuickWindow->setGraphicsDevice({});
@@ -108,8 +108,8 @@ QmlRenderTarget::~QmlRenderTarget()
         if (mBackend)
             mBackend->makeCurrent();
 
-        mRootObject.reset();     // child of the window's content item
-        mQmlComponent = nullptr; // owned by the engine, released with it
+        mRootObject.reset(); // child of the window's content item
+        mQmlComponent.reset();
         mQmlEngine.reset();
         mQuickWindow.reset(); // releases its references to the render target
         mRenderControl.reset();
@@ -482,6 +482,9 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
 
 bool QmlRenderTarget::createQmlRootObject(const QString& qmlFile)
 {
+    // A retry after a failed initialize() replaces the engine; release its
+    // component first so the old component never outlives its engine.
+    mQmlComponent.reset();
     mQmlEngine = std::make_unique<QQmlEngine>();
     if (!mQmlEngine->incubationController())
         mQmlEngine->setIncubationController(mQuickWindow->incubationController());
@@ -492,7 +495,10 @@ bool QmlRenderTarget::createQmlRootObject(const QString& qmlFile)
                                                                    });
     for (auto it = mContextObjects.cbegin(); it != mContextObjects.cend(); ++it)
         mQmlEngine->rootContext()->setContextProperty(it.key(), it.value());
-    mQmlComponent = new QQmlComponent(mQmlEngine.get());
+    // Owned explicitly: QQmlComponent(QQmlEngine*) does not parent the component
+    // to the engine, so leaving it to the engine leaked it at teardown (measured
+    // under ASan/LSan, issue #100).
+    mQmlComponent = std::make_unique<QQmlComponent>(mQmlEngine.get());
 
     QUrl url = qmlUrlFor(
         qmlFile, [](const QString& path) { return QFile::exists(path); }, QCoreApplication::applicationDirPath());

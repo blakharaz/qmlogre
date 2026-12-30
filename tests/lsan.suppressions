@@ -1,0 +1,24 @@
+# LeakSanitizer suppressions for the real GL smoke run (issue #100).
+#
+# Measured in the pinned CI environment (Ubuntu 26.04, gcc 15.2.0, Qt 6.12.1,
+# Ogre 14.5.2, Mesa 26.2.4 llvmpipe) with the sanitized smoke_overlay_gl run
+# and no suppression file: 202 leak reports (6 direct, 196 indirect), 3,530,133
+# bytes in 2,308 allocations. All six direct leaks were Mesa EGL display state
+# allocated under Ogre::EGLSupport::getGLDisplay() (one init per loaded render
+# system plugin); the indirect reports were objects reachable from those
+# process-exit caches. With the single pattern below the run exits 0 and LSan
+# prints `Suppressions used: count 2222, bytes 344889`.
+#
+# Suppression patterns match any frame in an allocation stack, so module-wide
+# patterns (libQt6, libEGL, libgallium, RenderSystem_*, ...) also hide
+# project-owned objects allocated inside those libraries, for example losing
+# the owner of a QQmlComponent::create() result. Keep only the measured
+# third-party cache call sites here; do not add patterns for ogreqml/, demo/,
+# Qt/QML factories or the allocator. This file is passed via LSAN_OPTIONS only
+# to the GL smoke step; the headless CTest suite runs without suppressions.
+#
+# Validated with a temporary probe leaking a QQmlComponent::create() result:
+# the old module-wide list suppressed it (smoke passes; the isolated probe's 28
+# allocations matched `libQt6`), while this file reports it (smoke fails /
+# isolated probe exits 1) and the normal GL smoke still exits 0.
+leak:Ogre::EGLSupport::getGLDisplay
