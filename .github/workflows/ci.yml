@@ -124,6 +124,7 @@ jobs:
     outputs:
       build: ${{ steps.filter.outputs.build }}
       ogreqml: ${{ steps.filter.outputs.ogreqml }}
+      tidy: ${{ steps.filter.outputs.tidy }}
     steps:
       # On push events paths-filter resolves refs via git (PRs use the API);
       # a full checkout gives it the base/head history it needs.
@@ -159,6 +160,19 @@ jobs:
               - 'CMakeLists.txt'
               - 'cmake/**'
               - 'scripts/verify-mingw-compile.sh'
+            # Mandatory clang-tidy correctness gate (issue #102): first-party
+            # component/demo sources, its config and driver, and the driver's
+            # test script.
+            tidy:
+              - 'CMakeLists.txt'
+              - 'cmake/**'
+              - 'ogreqml/**'
+              - '!ogreqml/**/*.md'
+              - 'demo/**'
+              - '!demo/**/*.md'
+              - '.clang-tidy'
+              - 'scripts/check-clang-tidy.py'
+              - 'tests/test_clang_tidy_check.py'
 
   # Build Qt + Ogre once, so the four matrix legs only compile this repo.
   deps:
@@ -1140,12 +1154,140 @@ jobs:
             -Dsonar.coverage.exclusions=demo/**,tests/**
             -Dsonar.qualitygate.wait=true
 
+  # Mandatory clang-tidy correctness gate (issue #102). Configures and builds
+  # one clang++ Debug/shared configuration with compile_commands.json, then
+  # checks only first-party component/demo translation units using the selected
+  # correctness checks in .clang-tidy. Self-provisions the toolchain like sonar
+  # (cache/restore, else release package) so it is independent of `deps`.
+  clang-tidy:
+    runs-on: ubuntu-26.04
+    needs: [validate, changes]
+    if: >-
+      needs.validate.outputs.has_sources == 'true' &&
+      needs.validate.outputs.needs_ogre_qt == 'true' &&
+      needs.changes.outputs.tidy == 'true'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang clang-tidy python3 cmake ninja-build pkg-config \
+            libglvnd-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxcb1-dev \
+            libvulkan-dev \
+            libfreetype6-dev libsdl2-dev
+
+      - name: Verify clang and clang-tidy versions match
+        run: |
+          set -euo pipefail
+          clang++ --version
+          clang-tidy --version
+          clang_major=$(clang++ -dumpversion | cut -d. -f1)
+          tidy_version=$(clang-tidy --version | grep -m1 -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
+          tidy_major=${tidy_version%%.*}
+          if [ -z "$clang_major" ] || [ -z "$tidy_major" ]; then
+            echo "::error::could not determine clang/clang-tidy major versions"
+            exit 1
+          fi
+          if [ "$clang_major" != "$tidy_major" ]; then
+            echo "::error::clang++ major $clang_major does not match clang-tidy major $tidy_major"
+            exit 1
+          fi
+
+      - name: Prepare install directories
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
+
+      - name: Derive toolchain tag
+        run: echo "TOOLCHAIN_TAG=toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}" >> "$GITHUB_ENV"
+
+      # Consumer only: actions/cache/restore never saves, so deps stays the sole
+      # producer of the Qt/Ogre cache entries.
+      - name: Restore cached Qt
+        id: cache-qt
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Download Qt ${{ env.QT_VERSION }} (release package)
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          if ! curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/${{ github.repository }}/releases/download/$TOOLCHAIN_TAG/qt-${{ env.QT_VERSION }}-gcc_64.tar.gz" \
+            -o "$RUNNER_TEMP/qt.tgz"; then
+            echo "::error::No cached Qt and toolchain package '$TOOLCHAIN_TAG' is not published. Run the Toolchain workflow (toolchain.yml) for these versions, or clear the QT_VERSION/OGRE_VERSION/TOOLCHAIN_REVISION repo variables."
+            exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/qt.tgz" -C /opt
+
+      - name: Vendor ICU 73 runtime into the Qt tree
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          qtlib="$QT_DIR/$QT_VERSION/gcc_64/lib"
+          if [ -f "$qtlib/libicui18n.so.73" ]; then
+            echo "already vendored"
+            exit 0
+          fi
+          curl --proto '=https' --tlsv1.2 -fsSL "$ICU73_DEB_URL" -o "$RUNNER_TEMP/libicu73.deb"
+          echo "$ICU73_DEB_SHA256  $RUNNER_TEMP/libicu73.deb" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/icu" && (cd "$RUNNER_TEMP/icu" && ar x ../libicu73.deb)
+          tar -xf "$RUNNER_TEMP/icu/data.tar.xz" -C "$RUNNER_TEMP/icu"
+          cp -a "$RUNNER_TEMP/icu"/usr/lib/*/libicu{data,i18n,uc}.so.73* "$qtlib/"
+
+      - name: Restore cached Ogre
+        id: cache-ogre
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Download Ogre ${{ env.OGRE_VERSION }} (release package)
+        if: steps.cache-ogre.outputs.cache-hit != 'true'
+        run: |
+          if ! curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/${{ github.repository }}/releases/download/$TOOLCHAIN_TAG/ogre-${{ env.OGRE_VERSION }}.tar.gz" \
+            -o "$RUNNER_TEMP/ogre.tgz"; then
+            echo "::error::No cached Ogre and toolchain package '$TOOLCHAIN_TAG' is not published. Run the Toolchain workflow (toolchain.yml) for these versions, or clear the QT_VERSION/OGRE_VERSION/TOOLCHAIN_REVISION repo variables."
+            exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/ogre.tgz" -C /usr/local
+
+      - name: Verify the dependency trees
+        run: |
+          export PKG_CONFIG_PATH="$OGRE_PREFIX/lib/pkgconfig"
+          pkg-config --modversion OGRE OGRE-Bites OGRE-BitesQt \
+            OGRE-RTShaderSystem OGRE-Overlay
+          test -f "$QT_DIR/$QT_VERSION/gcc_64/lib/libicui18n.so.73"
+
+      - name: Configure (clang++ compile database)
+        run: >
+          cmake -S . -B build-tidy -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
+          -DOGREQML_SHARED=ON
+
+      - name: Build
+        run: cmake --build build-tidy --parallel
+
+      - name: Test the clang-tidy driver
+        run: python3 tests/test_clang_tidy_check.py
+
+      - name: Mandatory clang-tidy correctness check
+        run: python3 scripts/check-clang-tidy.py --build-dir build-tidy --jobs 2
+
   # One stable required check for branch protection: matrix job names are
   # dynamic (and render literally when skipped), so requiring them directly
   # is fragile. This gate aggregates every job's result under a fixed name.
   ci-gate:
     runs-on: ubuntu-26.04
-    needs: [validate, style, changes, deps, build, mingw, smoke, sanitize, sonar]
+    needs: [validate, style, changes, deps, build, mingw, smoke, sanitize, sonar, clang-tidy]
     if: always()
     env:
       VALIDATE: ${{ needs.validate.result }}
@@ -1160,11 +1302,13 @@ jobs:
       SMOKE: ${{ needs.smoke.result }}
       SANITIZE: ${{ needs.sanitize.result }}
       SONAR: ${{ needs.sonar.result }}
+      CLANG_TIDY: ${{ needs['clang-tidy'].result }}
+      CHANGES_TIDY: ${{ needs.changes.outputs.tidy }}
     steps:
       - name: Verify all required jobs passed or were skipped
         run: |
           failed=0
-          for job in VALIDATE STYLE CHANGES DEPS BUILD MINGW SMOKE SANITIZE SONAR; do
+          for job in VALIDATE STYLE CHANGES DEPS BUILD MINGW SMOKE SANITIZE SONAR CLANG_TIDY; do
             result="${!job}"
             echo "$job=$result"
             if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
@@ -1181,7 +1325,12 @@ jobs:
             echo "::error::SANITIZE was skipped although build inputs changed"
             failed=1
           fi
+          if [ "$CLANG_TIDY" = "skipped" ] && [ "$CHANGES_TIDY" = "true" ] && [ "$NEEDS_OGRE_QT" = "true" ]; then
+            echo "::error::CLANG_TIDY was skipped although the component/demo or tidy config changed"
+            failed=1
+          fi
           echo "CHANGES_OGREQML=$CHANGES_OGREQML"
           echo "CHANGES_BUILD=$CHANGES_BUILD"
           echo "NEEDS_OGRE_QT=$NEEDS_OGRE_QT"
+          echo "CHANGES_TIDY=$CHANGES_TIDY"
           exit "$failed"

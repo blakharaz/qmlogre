@@ -58,6 +58,8 @@ ctest --test-dir build -L smoke                          # gl + the two vulkan s
                                                          # (smoke_overlay_vulkan{,_direct}, label "vulkan",
                                                          # registered only with xvfb-run AND a Vulkan ICD
                                                          # manifest; CI legs run gl only, sonar leg: -LE vulkan)
+python3 scripts/check-clang-tidy.py --build-dir build    # mandatory clang-tidy correctness gate (#102);
+                                                         # needs a Clang compile_commands.json (see CONTRIBUTING)
 scripts/verify-installed-package.sh                      # install + external-consumer chain
                                                          # (export CMAKE_PREFIX_PATH when Qt is outside system paths)
 scripts/verify-dependency-paths.sh                       # both dependency paths + non-X11/imported-target probes

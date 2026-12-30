@@ -67,6 +67,7 @@ Demo options (also available as `OGREQML_*` env vars; the flag wins):
 | `scripts/verify-installed-package.sh` | build → install → build consumer → smoke run, end to end |
 | `scripts/verify-dependency-paths.sh` | CMake-package-first resolution, pkg-config fallback, non-X11 and imported-target probes |
 | `scripts/verify-mingw-compile.sh` | compile-only Windows cross build through mingw-w64 (not port evidence) |
+| `scripts/check-clang-tidy.py` | mandatory first-party clang-tidy correctness gate (Clang compile database; `.clang-tidy`) |
 | `docs/` | [architecture](docs/ARCHITECTURE.md) and [contributing](docs/CONTRIBUTING.md) guides |
 | `PLAN.md` | the working plan and the measured-facts log — the engineering memory of this repo |
 | `CI_PLAN.md` | the CI design (toolchain artifacts, matrix, Sonar) |
@@ -134,9 +135,11 @@ Every PR runs a fast lane (workflow lint, clang-format, qmllint) and, for source
 changes, a 4-leg build matrix (gcc/clang × Release/Debug × static/shared) on a
 pinned Qt + Ogre toolchain, headless `ctest` in each leg, a mandatory
 ASan/LSan/UBSan job (headless suite plus the real GL smoke path, findings
-fatal), and a SonarQube Cloud analysis with gcov coverage as a merge gate.
-PRs touching the component (`ogreqml/**`, `CMakeLists.txt`, `cmake/**`) also
-run a compile-only Windows
+fatal), a `clang-tidy` correctness gate over first-party component/demo sources
+(Clang compile database, selected ownership/lifetime/initialization/bug-pattern
+checks in `.clang-tidy`), and a SonarQube Cloud analysis with gcov coverage as a
+merge gate. PRs touching the component (`ogreqml/**`, `CMakeLists.txt`,
+`cmake/**`) also run a compile-only Windows
 cross build with mingw-w64 + Qt6 to catch `#ifdef` rot and wrong API use (never
 port evidence). A single required check, `ci-gate`, aggregates them. A separate
 nightly workflow runs non-gating checks: the Vulkan render system with both

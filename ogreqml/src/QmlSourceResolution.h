@@ -17,7 +17,7 @@
 ///
 /// `exists` and `appDir` are injected so the resolution order can be unit tested
 /// without touching the filesystem or a QCoreApplication.
-template <typename Exists> inline QUrl qmlUrlFor(const QString& qmlFile, Exists&& exists, const QString& appDir)
+template <typename Exists> inline QUrl qmlUrlFor(const QString& qmlFile, const Exists& exists, const QString& appDir)
 {
     if (const QUrl asUrl(qmlFile); !asUrl.scheme().isEmpty() && asUrl.isValid())
         return asUrl;

@@ -72,3 +72,12 @@ if(OGREQML_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_options(test_input_mode_controls PRIVATE -fsanitize=address,undefined)
 endif()
 add_test(NAME test_input_mode_controls COMMAND test_input_mode_controls)
+
+# The clang-tidy driver (issue #102) is pure Python: it selects first-party
+# translation units from a compile database and filters diagnostics by path.
+# Its tests use a fake clang-tidy, so they need no clang/Qt/Ogre toolchain.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME test_clang_tidy_check
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_clang_tidy_check.py)
+endif()

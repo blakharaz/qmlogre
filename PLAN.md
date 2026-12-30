@@ -2859,6 +2859,228 @@ Linux/X11, worktree `ci/100-asan-ubsan`):
   added `build/Testing/**` to the `sanitize-run` upload and moved `LSAN_OPTIONS`
   from job env to the GL smoke step.
 
+### 22. CI: mandatory clang-tidy correctness gate (issue #102, landed)
+
+Issue #102 requires a mandatory `clang-tidy` correctness job using a matching
+Clang compilation database, covering first-party component and demo sources,
+excluding vendored shims and third-party headers, failing on selected
+ownership/lifetime/initialization/bug-pattern diagnostics, and included in
+`ci-gate`. Broader Core Guidelines style checks stay advisory/outside the gate.
+
+**Local setup (measured).** Worktree at `/home/blakharaz/Projects/playground/ogreqml-102`
+on `issue-102-clang-tidy`, out-of-tree build `/tmp/opencode/ogreqml-102-build`;
+CachyOS with Clang/LLVM 23.1.7, CMake 4.5.2, Qt 6.12.1 system packages, Ogre
+14.5.2 in `/usr/local/ogre`, no `xvfb-run` (the smoke case is not registered
+locally). The compile database was produced by:
+
+```sh
+cmake -S . -B /tmp/opencode/ogreqml-102-build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER=clang \
+  -DCMAKE_CXX_COMPILER=clang++ -DOGREQML_SHARED=ON
+cmake --build /tmp/opencode/ogreqml-102-build -j
+```
+
+Both exited 0 and produced `/tmp/opencode/ogreqml-102-build/compile_commands.json`.
+The first run of the new driver over the then-current tree exited 1 with
+`19 first-party diagnostic(s) in 29 translation unit(s)` (29 included a demo
+source duplicated in the demo and test targets; the driver now dedupes to **28
+unique first-party translation units**):
+
+- `bugprone-narrowing-conversions` (7): `ogreqml/src/QmlRenderTarget.cpp:317`
+  (`Ogre::uint32 usage` passed to `createManual`'s `int` parameter), `:442`/`:443`
+  (`Ogre::RenderWindow::getWidth/getHeight()` `uint32` -> `int`), and
+  `demo/SceneClickInput.cpp:84,85,98` (window size `uint32` -> `int`).
+- `cppcoreguidelines-pro-type-member-init` (5): `demo/SceneInputRules.h:163`
+  `LookStep::warpPending` was uninitialized by `{}` in every including TU.
+- `clang-analyzer-optin.cplusplus.VirtualCall` (3):
+  `ogreqml/src/ThreadedGlBackend.cpp:134` (`releaseResources()` called from
+  `stopDedicatedThread()` reached from the destructor) and `:157`
+  (`runOnDedicatedThread()` and its `releaseResources()` lambda).
+- `cppcoreguidelines-owning-memory` (1): `ogreqml/src/QmlRenderTarget.cpp:495`
+  `mQmlComponent = new QQmlComponent(mQmlEngine.get())` assigned to a raw
+  pointer.
+- `cppcoreguidelines-missing-std-forward` (1):
+  `ogreqml/src/QmlSourceResolution.h:20` forwarding reference `Exists&& exists`
+  invoked twice and never forwarded.
+- `bugprone-unchecked-optional-access` (1):
+  `ogreqml/src/QmlRenderTarget.cpp:1058` dereferenced `mPendingResize` after a
+  non-guard predicate.
+- `bugprone-throwing-static-initialization` (1):
+  `ogreqml/src/QmlPanelOverlayElement.cpp:15` namespace-scope
+  `static const Ogre::String sTypeName = "QmlPanel"`.
+
+**Fixes landed (each measured by the build + tests + clang-tidy run below).**
+
+- `QmlRenderTarget`: the `QQmlComponent` ownership fix overlaps the
+  already-landed issue #100 fix; rebasing onto `main` keeps that
+  `std::unique_ptr<QQmlComponent>` implementation. This branch still adds the
+  two `createManual`/window-size conversions using `static_cast<int>` and the
+  `replayPendingResize()` early return unless `mPendingResize.has_value()`
+  before calling `pendingResizeMayReplay(true, ...)` and dereferencing it.
+- `QmlSourceResolution.h`: the injected predicate parameter is
+  `const Exists&` (it is called more than once, so forwarding is wrong); the
+  existing `test_qml_source_resolution` suite still passes.
+- `ThreadedGlBackend`: teardown calls are qualified
+  (`ThreadedGlBackend::releaseResources()` inside
+  `stopDedicatedThread()` and inside the dispatch lambda, and
+  `ThreadedGlBackend::runOnDedicatedThread(...)` in `releaseResources()`),
+  making the bypass of virtual dispatch explicit to the analyzer. No derived
+  class overrides either method further (`GlBackend`/`Gl3PlusBackend`/
+  `GlLegacyBackend` only add the context binding), so behavior is unchanged.
+- `SceneInputRules.h`: `LookStep::warpPending = false`; regression test
+  `aDefaultLookStepHasNoPendingWarp` added to `tests/test_scene_input_rules.cpp`.
+  Measured failure injection: removing `= false` from the member and running
+  `python3 scripts/check-clang-tidy.py --build-dir /tmp/opencode/ogreqml-102-build`
+  exited **1** with `5 first-party diagnostic(s) in 28 translation unit(s)`
+  (`cppcoreguidelines-pro-type-member-init` at `demo/SceneInputRules.h:163`,
+  once per including TU; wall 52.3 s). Restoring the initializer returned
+  **0** and `clang-tidy: 28 translation unit(s) clean`.
+- `SceneClickInput.cpp`: window dimensions from
+  `Ogre::RenderWindow::getWidth/getHeight()` are `static_cast<int>` before
+  `isInsideViewport` / `viewportFraction`.
+- `QmlPanelOverlayElement`: `sTypeName` became the private static
+  `typeName()` accessor returning a function-local static `Ogre::String`,
+  removing the namespace-scope dynamic initializer; `installFactory()`,
+  `getTypeName()` and the factory's `getTypeName()` use it.
+
+**Third-party header noise (measured, and why the driver filters paths).**
+Checking `demo/SceneFireInput.cpp` with `clang-analyzer-security.ArrayBound`
+emitted two diagnostics inside an `-isystem` Ogre header:
+`/usr/local/ogre/include/OGRE/OgreVector.h:427:24` and `:559:17` ("Out of bound
+access to memory after the end of 'ret.x'/'v.x'"). They still appeared with
+`--header-filter='^/home/blakharaz/Projects/playground/ogreqml-102/demo/'`,
+`--exclude-header-filter='/usr/'`, `--system-headers=false`,
+`--config='{SystemHeaders: false}'`, and `-extra-arg=-Wno-system-headers`
+(Clang 23.1.7). `.clang-tidy` therefore carries the header/exclude regexes as
+config hygiene, while `scripts/check-clang-tidy.py` authoritatively keeps only
+diagnostic blocks located in first-party `ogreqml/`/`demo/` paths (excluding
+`ogreqml/src/vulkan-shim/`); third-party-only findings still make clang-tidy
+exit 1 under `WarningsAsErrors: '*'`, which the driver accepts only when at
+least one diagnostic was dropped and the rest are clean. The driver also drops
+clang-tidy 23's `[1/1] (1/2) Processing file …` progress lines (which
+`--quiet` does not suppress when a source matches multiple compile commands).
+
+**First CI run and follow-up fixes (measured on PR #110).** GitHub run
+`52582942437` (`clang-tidy` job `162704432333`, Ubuntu 26.04 apt clang-tidy)
+failed with exit 1 despite `clang-tidy: 0 first-party diagnostic(s) in 28
+translation unit(s)`: the packaged clang-tidy emitted a per-TU compiler summary
+line even with `--quiet` (for example `demo/CameraMoveInput.cpp: 874 warnings
+generated.` and `ogreqml/src/XcbSyncAck.cpp: 675 warnings generated.`), and the
+driver's fail-closed path treated those lines as unclassified tool output. The
+driver now ignores `^\d+ warnings? generated\.$`; fake-tool test
+`test_ignores_warnings_generated_summary` covers both plural and singular forms.
+SonarCloud's first PR #110 analysis reported 3 new issues in the same script:
+`python:S8786` on `DIAGNOSTIC_RE` (super-linear backtracking, line 38) and
+`python:S3776` for `filter_output` (cognitive complexity 25) and `main` (28),
+both above the 15 limit. The regex path is now `[^:]+` (linear), output parsing
+moved into the `OutputFilter` state machine, and `main` was split into
+`validate_args`, `validate_config_and_tool`, `run_checks`, `report_one` and
+`report_results`; the behavior and existing error messages are unchanged.
+
+**Gate/test checks measured after the follow-up fixes.**
+
+- `scripts/check-clang-tidy.py --build-dir /tmp/opencode/ogreqml-102-build`:
+  exit 0, `clang-tidy: 28 translation unit(s) clean` (wall 54.7 s).
+- `tests/test_clang_tidy_check.py` (fake clang-tidy): **10 tests pass**; covers
+  first-party selection/dedupe, non-Clang database rejection, third-party
+  header filtering, shim filtering, first-party source and header failures,
+  tool error, unclassified tool output, progress-noise suppression and
+  warnings-summary suppression. Registered as CTest `test_clang_tidy_check`
+  when Python 3 is found.
+- `ctest --test-dir /tmp/opencode/ogreqml-102-build --output-on-failure -LE smoke`:
+  **28/28 passed** (1.35 s; 27 Qt Test suites + `test_clang_tidy_check`; smoke
+  not registered locally without `xvfb-run`).
+- `actionlint` on `.github/workflows/` and `git diff --check`: exit 0. The
+  workflow provisions `clang`+`clang-tidy` from apt, verifies their major
+  versions match, builds `build-tidy` with clang++ and runs the driver with
+  `--jobs 2`. The driver fails closed on unclassified clang-tidy output (not
+  just diagnostics/tool-error lines), pinned by
+  `test_fails_on_unclassified_clang_tidy_output`; the follow-up CI run had not
+  completed at entry time.
+
+**CodeRabbit review findings and fixes (measured after the rebase).** The
+CodeRabbit `CHANGES_REQUESTED` review of PR #110 (filed against the pre-rebase
+head) raised two Major findings in `scripts/check-clang-tidy.py`; both were
+reproduced against the rebased tree with clang-tidy 23.1.7 / the fake-tool
+harness and fixed:
+
+1. *Relative diagnostic paths resolved against the repo root.* clang-tidy
+   echoes the compile command's file token: with a relative-path database
+   entry (`directory=<repo>/build`, `file=../ogreqml/src/Bad.cpp`) clang-tidy
+   emits `../ogreqml/src/Bad.cpp:2:9: error: ...` (measured). Resolving that
+   against the repo root landed outside the repository, so the finding was
+   dropped as third-party. Reproduced on `int f() { int x; return x; }`:
+   relative entry → `1 translation unit(s) clean`, exit **0**; absolute entry →
+   exit **1** with 2 first-party diagnostics. Fix: `select_entries` records
+   each entry's `directory` and diagnostic paths resolve against it
+   (`normalize_repo_path` now takes the base explicitly). After the fix,
+   relative and absolute entries both exit **1** with `2 first-party
+   diagnostic(s) in 1 translation unit(s)`.
+2. *Unparsed output while a diagnostic block was open was swallowed.*
+   `consume_continuation` appended every non-matching line to the open block,
+   including blocks that are dropped, defeating the fail-closed contract.
+   Reproduced with the fake tool: `clang-tidy: warning: unrecognized tool
+   output` alone → exit **1**; prepending one third-party diagnostic → exit
+   **0** "clean". Fix: only indented (excerpt/caret/fix-it) lines continue a
+   block; any other unexpected non-empty output is recorded as a tool error
+   even while a block is open.
+
+Both fixes are pinned by new fake-tool regression tests
+(`test_classifies_relative_diagnostic_paths_against_the_compile_directory`,
+`test_fails_on_unclassified_output_after_a_dropped_diagnostic`); each failed
+before the fix with `0 == 0` (driver reported clean) and passes after:
+`tests/test_clang_tidy_check.py` **12/12**. Re-gate after the fixes:
+`scripts/check-clang-tidy.py --build-dir /tmp/opencode/ogreqml-102-build`
+exit 0, `clang-tidy: 28 translation unit(s) clean` (wall 53.9 s) — the
+stricter continuation rule produced no false tool errors on real clang-tidy
+output; `ctest --test-dir /tmp/opencode/ogreqml-102-build --output-on-failure
+-LE smoke` **28/28 passed**. CI run `52841041769` on the rebased head
+`cf8e552` (before the CodeRabbit fixes): all 14 jobs passed, including
+`sanitize` and `clang-tidy` side by side for the first time.
+
+The first CI run on the CodeRabbit-fix head `035a93f` (run `52842804946`)
+failed only the Sonar quality gate: `python:S3776` — the directory-recording
+block pushed `select_entries` to cognitive complexity 16 (limit 15). Extracted
+`entry_compile_directory()` (resolves the entry's `directory` to an absolute
+path); `select_entries` is back within the limit. Behavior unchanged: driver
+tests **12/12**; `--list-files` over the 28-TU database identical (28 entries);
+the relative-entry repro still exits **1** with `2 first-party diagnostic(s)`.
+
+**Follow-up CodeRabbit finding: multi-directory compile databases (measured
+after the rebase).** A new review comment claimed `select_entries` keeps only
+the first database entry per source, so findings enabled only by a later
+entry's compile command are lost. Verification split the claim:
+
+- *Coverage claim — not valid.* clang-tidy analyses every compile command
+  matching a source in one invocation: on a two-entry database whose second
+  command adds `-DUSE_BAD=1`, clang-tidy 23.1.7 emitted `[1/1] (1/2)`/`(2/2)`
+  progress lines and the second-command-only finding, and the driver (first-
+  entry dedup) exited **1** with both diagnostics. The repo's own database has
+  exactly one such source (`demo/InputModeControls.cpp`, demo + test targets);
+  both entries share the build directory.
+- *Drop claim — valid for multi-directory relative tokens.* When one source
+  has entries in different directories whose commands use relative file
+  tokens, clang-tidy echoes each command's token verbatim; resolving every
+  token against the first entry's directory can land the other directories'
+  findings outside the repo and drop them as third-party. Reproduced with
+  clang-tidy 23.1.7: entries in `<repo>/sub1` (`../ogreqml/src/Cond.cpp`) and
+  `<repo>/sub1/deep` (`-DUSE_BAD=1`, `../../ogreqml/src/Cond.cpp`) → driver
+  reported `1 translation unit(s) clean`, exit **0**, dropping the
+  second-entry finding.
+- Fix: `record_selected()` keeps every distinct entry directory per source as
+  a resolution candidate; `OutputFilter.resolve_diagnostic_path()` resolves a
+  relative token against each candidate and takes the first that lands inside
+  a first-party root (otherwise the first candidate, preserving the
+  third-party drop). Pinned by
+  `test_reports_a_finding_echoed_with_the_second_directorys_relative_token`
+  (two entries, different directories, finding token relative to the second;
+  failed with `0 == 0` before the fix): driver tests **13/13**. After the
+  fix the repro exits **1** with `2 first-party diagnostic(s)`; the
+  single-entry relative repro and the multi-entry absolute-token repro are
+  unchanged (exit 1, 2 diagnostics); `--list-files` identical (28 TUs);
+  real 28-TU run exit 0 `28 translation unit(s) clean` (wall 51.5 s).
+
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there

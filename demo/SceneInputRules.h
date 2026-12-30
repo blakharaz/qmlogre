@@ -162,9 +162,9 @@ constexpr LookTurn lookTurnFor(double dxPx, double dyPx)
 ///     again anyway.
 struct LookStep
 {
-    QPointF motion;    ///< px to turn the camera by
-    QPointF reference; ///< where the next event is measured from
-    bool warpPending;  ///< still waiting for a position delivered after the warp
+    QPointF motion;           ///< px to turn the camera by
+    QPointF reference;        ///< where the next event is measured from
+    bool warpPending = false; ///< still waiting for a position delivered after the warp
 
     friend bool operator==(const LookStep&, const LookStep&) = default;
 };

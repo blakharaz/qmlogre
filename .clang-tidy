@@ -1,0 +1,52 @@
+# Mandatory correctness gate for first-party component/demo C++ (issue #102).
+#
+# The selected checks cover ownership, lifetime, initialization and concrete
+# bug patterns. They are warnings-as-errors and run through
+# scripts/check-clang-tidy.py in CI; broader Core Guidelines style checks are
+# intentionally not part of the gate. Vendored shims and third-party headers
+# are outside the header filter, and the driver additionally drops diagnostics
+# reported inside third-party headers (Clang's analyzer can emit those despite
+# the header filter).
+Checks: >
+  -*,
+  clang-analyzer-*,
+  clang-diagnostic-*,
+  bugprone-copy-constructor-init,
+  bugprone-dangling-handle,
+  bugprone-forwarding-reference-overload,
+  bugprone-infinite-loop,
+  bugprone-invalid-enum-default-initialization,
+  bugprone-move-forwarding-reference,
+  bugprone-narrowing-conversions,
+  bugprone-not-null-terminated-result,
+  bugprone-optional-value-conversion,
+  bugprone-sizeof-container,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-memory-comparison,
+  bugprone-suspicious-memset-usage,
+  bugprone-suspicious-missing-comma,
+  bugprone-suspicious-realloc-usage,
+  bugprone-suspicious-semicolon,
+  bugprone-suspicious-string-compare,
+  bugprone-suspicious-stringview-data-usage,
+  bugprone-swapped-arguments,
+  bugprone-throwing-static-initialization,
+  bugprone-throw-keyword-missing,
+  bugprone-unchecked-optional-access,
+  bugprone-unchecked-string-to-number-conversion,
+  bugprone-undefined-memory-manipulation,
+  bugprone-unhandled-self-assignment,
+  bugprone-unique-ptr-array-mismatch,
+  bugprone-unused-raii,
+  bugprone-use-after-move,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-missing-std-forward,
+  cppcoreguidelines-no-malloc,
+  cppcoreguidelines-owning-memory,
+  cppcoreguidelines-pro-type-member-init,
+  cppcoreguidelines-rvalue-reference-param-not-moved
+
+WarningsAsErrors: '*'
+
+HeaderFilterRegex: '(^|/)(ogreqml|demo)/'
+ExcludeHeaderFilterRegex: '(^|/)vulkan-shim/'

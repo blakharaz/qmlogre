@@ -130,9 +130,12 @@ void ThreadedGlBackend::stopDedicatedThread()
             // Release GL handles before the event loop goes away. QmlRenderTarget
             // normally does this after destroying its render control; this second
             // call is intentionally idempotent and also covers direct backend users.
+            // Qualified so the destructor path is not a virtual call; no derived
+            // class overrides these hooks (issue #102 analyzer finding).
             if (QThread::currentThread() == &mThread)
-                releaseResources();
-            else if (!QMetaObject::invokeMethod(mWorker, [this] { releaseResources(); }, Qt::BlockingQueuedConnection))
+                ThreadedGlBackend::releaseResources();
+            else if (!QMetaObject::invokeMethod(
+                         mWorker, [this] { ThreadedGlBackend::releaseResources(); }, Qt::BlockingQueuedConnection))
                 qWarning() << "ThreadedGlBackend: could not release GL resources on the worker";
         }
 
@@ -154,7 +157,8 @@ void ThreadedGlBackend::releaseResources()
     // only for a worker that never started or has already stopped.
     if (mThread.isRunning() && mWorker && QThread::currentThread() != &mThread)
     {
-        if (!runOnDedicatedThread([this] { releaseResources(); }))
+        // Qualified for the same destructor-path reason as stopDedicatedThread().
+        if (!ThreadedGlBackend::runOnDedicatedThread([this] { ThreadedGlBackend::releaseResources(); }))
             qWarning() << "ThreadedGlBackend: could not dispatch GL resource release to the worker";
         return;
     }

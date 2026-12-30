@@ -180,7 +180,10 @@ The GPU-independent logic lives in small inline headers
 counter layout in `XcbSyncAck.h`) and is covered by headless **Qt Test**
 suites under `tests/` — Qt only, no Ogre, no display, no GPU, run by `ctest`
 in every CI matrix leg. **When you add or change logic in that category, add a
-test.** Beyond those, one CTest case drives the real binary —
+test.** The `clang-tidy` driver has its own pure-Python suite
+(`tests/test_clang_tidy_check.py`, fake `clang-tidy`, no toolchain/Qt), added
+to `ctest` as `test_clang_tidy_check` when Python 3 is found. Beyond those, one
+CTest case drives the real binary —
 `smoke_overlay_gl`, registered only when `xvfb-run` exists (see the CI `smoke`
 job below; on a machine without a virtual display `ctest` simply does not list
 it). Under `xvfb-run` it runs the binary with
@@ -205,6 +208,20 @@ needs which environment.
   two additions). Run `clang-format -i` on your files; CI checks
   `clang-format --dry-run --Werror`.
 - QML: `qmllint` over every `*.qml` (CI installs the lint plugins + modules).
+- C++ correctness: `clang-tidy` with `.clang-tidy`'s selected ownership,
+  lifetime, initialization and bug-pattern checks is a mandatory gate over
+  first-party `ogreqml/` + `demo/` sources. It needs a Clang compilation
+  database and the driver filters out third-party headers and `vulkan-shim/`
+  by path:
+  ```sh
+  cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_BUILD_TYPE=Debug -DOGREQML_SHARED=ON
+  cmake --build build -j
+  python3 scripts/check-clang-tidy.py --build-dir build
+  ```
+  `--list-files` prints the selected translation units. Broader Core
+  Guidelines style checks are advisory and not part of the gate.
 - Comments and docs in this repo **record measured facts** ("measured: 768
   calls per frame", "re-probed: `GL_PACK_ROW_LENGTH` is honoured") — when you
   measure something, write the number and the setup down, in the code comment
@@ -219,8 +236,9 @@ needs which environment.
 - `style` — clang-format + qmllint, always.
 - `changes` — path filter; **docs/plan-only PRs skip the build matrix** (the
   Sonar leg's build/test still runs, failing closed — but see the fork-PR
-  exception under `sonar`). Markdown under `ogreqml/` counts as docs, not
-  build input.
+  exception under `sonar`; `clang-tidy` is skipped on docs-only too). Markdown
+  under `ogreqml/` counts as docs, not build input; `changes.tidy` tracks
+  component/demo sources, `.clang-tidy`, the clang-tidy driver and its test.
 - `deps` — restores (or builds, or downloads from `toolchain.yml` releases)
   the pinned Qt + Ogre trees, cached per `TOOLCHAIN_REVISION`.
 - `build` — 4-leg matrix (gcc/clang × Release/Debug × static/shared) + `ctest -LE smoke`
@@ -251,8 +269,18 @@ needs which environment.
   skipped — the job still builds and runs `ctest`, and `ci-gate` counts the
   skipped scan as ok. A green gate on a fork PR therefore does **not** mean a
   quality-gate result exists; check the Sonar comment before merging one.
+- `clang-tidy` — required when `changes.tidy` is true: installs matching
+  `clang`/`clang-tidy`, configures and builds one clang++ Debug/shared
+  `build-tidy` compile database (self-provisioning the Qt/Ogre toolchain like
+  `sonar`), runs `tests/test_clang_tidy_check.py`, then runs
+  `scripts/check-clang-tidy.py` over first-party component/demo sources with
+  the mandatory correctness checks in `.clang-tidy`. Vendored shims and
+  third-party header diagnostics are excluded; any first-party finding fails
+  the job.
 - `ci-gate` — the single required check for branch protection; aggregates all
-  jobs (skipped counts as ok).
+  jobs. Skipped jobs count as ok, except the required-job guards: `mingw` must
+  not be skipped when `changes.ogreqml` is true, and `clang-tidy` must not be
+  skipped when `changes.tidy` is true (with the full toolchain).
 
 `toolchain.yml` builds and publishes the prebuilt Qt/Ogre tarballs as GitHub
 releases (`toolchain-ogre-…-qt-…-<revision>`); bump `TOOLCHAIN_REVISION` when

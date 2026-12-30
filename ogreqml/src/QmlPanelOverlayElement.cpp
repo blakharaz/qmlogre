@@ -12,7 +12,11 @@
 #include <atomic>
 #include <memory>
 
-const Ogre::String QmlPanelOverlayElement::sTypeName = "QmlPanel";
+const Ogre::String& QmlPanelOverlayElement::typeName()
+{
+    static const Ogre::String name("QmlPanel");
+    return name;
+}
 
 namespace
 {
@@ -95,7 +99,7 @@ QmlRenderTarget* QmlPanelOverlayElement::findTarget(const Ogre::String& name)
 void QmlPanelOverlayElement::installFactory()
 {
     Ogre::OverlayManager& om = Ogre::OverlayManager::getSingleton();
-    if (om.getOverlayElementFactoryMap().contains(sTypeName))
+    if (om.getOverlayElementFactoryMap().contains(typeName()))
         return;
     // Ogre takes ownership of the factory from here on.
     om.addOverlayElementFactory(std::make_unique<QmlPanelOverlayElementFactory>().release());
@@ -185,7 +189,7 @@ void QmlPanelOverlayElement::_updateRenderQueue(Ogre::RenderQueue* queue)
 
 const Ogre::String& QmlPanelOverlayElement::getTypeName() const
 {
-    return sTypeName;
+    return typeName();
 }
 
 Ogre::OverlayElement* QmlPanelOverlayElementFactory::createOverlayElement(const Ogre::String& instanceName)
@@ -196,5 +200,5 @@ Ogre::OverlayElement* QmlPanelOverlayElementFactory::createOverlayElement(const 
 
 const Ogre::String& QmlPanelOverlayElementFactory::getTypeName() const
 {
-    return QmlPanelOverlayElement::sTypeName;
+    return QmlPanelOverlayElement::typeName();
 }

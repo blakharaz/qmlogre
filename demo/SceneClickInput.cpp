@@ -81,8 +81,8 @@ bool SceneClickInput::mouseReleased(const OgreBites::MouseButtonEvent& evt)
     const int px = qRound(pixel.x());
     const int py = qRound(pixel.y());
 
-    const int w = mWindow ? mWindow->getWidth() : 0;
-    if (const int h = mWindow ? mWindow->getHeight() : 0; !isInsideViewport(px, py, w, h))
+    const int w = mWindow ? static_cast<int>(mWindow->getWidth()) : 0;
+    if (const int h = mWindow ? static_cast<int>(mWindow->getHeight()) : 0; !isInsideViewport(px, py, w, h))
         return false;
 
     if (mOnClick)
@@ -95,7 +95,8 @@ bool SceneClickInput::hitsHead(int x, int y) const
     if (!mScene.smgr || !mScene.camera || !mScene.headEntity || !mWindow)
         return false;
 
-    const QPointF uv = viewportFraction(x, y, mWindow->getWidth(), mWindow->getHeight());
+    const QPointF uv =
+        viewportFraction(x, y, static_cast<int>(mWindow->getWidth()), static_cast<int>(mWindow->getHeight()));
     // getCameraToViewportRay takes Ogre's own float type, so the viewport
     // fractions are converted rather than silently narrowed.
     Ogre::RaySceneQuery* query =
