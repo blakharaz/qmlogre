@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DirectFenceGate.h"
 #include "DirectHandover.h"
 #include "OverlayBackend.h"
 
@@ -108,6 +109,13 @@ private:
     bool submitLayoutBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess,
                              VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage);
 
+    /// The record step of submitLayoutBarrier(), run inside DirectFenceGate's
+    /// in-flight bookkeeping: re-records the single command buffer with the barrier
+    /// and submits it on Ogre's graphics queue. False when any step failed, so the
+    /// gate keeps the fence untracked (nothing was submitted).
+    bool recordAndSubmitBarrier(VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+                                VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage);
+
     Ogre::RenderWindow* mWin = nullptr;
 
     /// Wraps Ogre's VkInstance; QVulkanInstance does not own that handle. Held by
@@ -134,11 +142,14 @@ private:
     VkCommandPool mCmdPool = VK_NULL_HANDLE;
     VkCommandBuffer mCmdBuffer = VK_NULL_HANDLE;
     VkFence mFence = VK_NULL_HANDLE;
-    /// Exactly the state of mFence: true while a barrier submit has not been waited and
-    /// reset yet. The submit below requires an unsignaled fence, so the flag may only
-    /// flip back to false together with a vkResetFences (see finalizeDirectFrame and
-    /// waitForPendingFrames).
-    bool mFenceInFlight = false;
+    /// Tracks mFence's state - in flight while a barrier submit has not been waited and
+    /// reset yet - and the failure policy around it (issue #103): the bit may only flip
+    /// back to false together with a successful vkResetFences, and a failed drain is
+    /// reported as not drained, so callers keep their retired resources pending and
+    /// teardown does not destroy the fence or command pool while the queue may still
+    /// work on them. The decisions are a tested helper (DirectFenceGate.h,
+    /// tests/test_direct_fence_gate.cpp); this class only adapts the driver calls.
+    DirectFenceGate mFenceGate;
 
     /// The image the scene graph is currently drawing into (null until the first
     /// accepted renderTargetForOgreTexture()). A rejected candidate leaves it alone,
