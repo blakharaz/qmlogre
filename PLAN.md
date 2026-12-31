@@ -757,7 +757,9 @@ Xe Graphics (TGL GT2)`, GL 4.6 core over EGL.
       upload) when activation failed; the check now runs before the lock so the failure path
       leaves no lock open. The synchronous `QtGlBackend::readbackInto()` keeps its pre-existing
       fused ordering (read under Qt's context, then activate Ogre for `unlock()`) - not
-      changed here.
+      changed here. (Superseded by §24, issue #104: the synchronous path is now
+      transactional - the read lands in temporary CPU storage and the publish runs
+      only after read and activation both succeeded.)
 
 ### 8. Portability seam: `OverlayBackend`  (done; no behaviour change)
 - [x] `OverlayBackend.h` — the driver-specific contract: `graphicsApi()`,
@@ -3245,6 +3247,107 @@ Measured after implementation on the dev machine:
 Docs updated to the 1.0 matrix: README and `ogreqml/README.md` support tables,
 `CI_PLAN.md`, `docs/CONTRIBUTING.md` smoke/CI/options sections, `AGENTS.md`
 commands and the nightly workflow comments.
+
+### 24. Transactional fused readback upload (issue #104, review pending)
+
+Issue #104 (source-inspection finding, driver behaviour explicitly not
+reproduced there): `QtGlBackend::readbackInto()` locked the destination texture
+buffer, read the FBO **straight into it**, then called `activateOgreContext()`
+and `buf.unlock()` unconditionally, computing `read && activated` only after
+the publication had already happened. `unlock()` is the publish (GL3+/legacy:
+texSubImage in Ogre's context; Vulkan: the staging copy-back) and
+`HardwarePixelBuffer` offers no cancel, so a driver-rejected ES read published a
+mixture of new and stale rows, and a failed activation still attempted the
+upload without a usable context. The same ordering in
+`ThreadedGlBackend::readbackInto()` was fixed in the §7d review round; the
+synchronous path deliberately kept its pre-existing fused ordering there - this
+section closes that gap.
+
+**Change:** new `ogreqml/src/FusedReadback.h` seam - `FusedReadbackResult`,
+`IFusedDestination` (lockFrame/writeFrame/unlockFrame), the pure `copyFrameRows()`
+(pitch-aware row copy) and `runFusedReadback()`, which enforces the order
+read → activate → lock → write → unlock and stops at the first failed stage, so
+a failed attempt performs no destination operation at all (a failed lock keeps
+the pre-existing balancing-unlock behaviour). `QtGlBackend::readbackInto()` now
+reads into a reused tight CPU staging buffer (`mFusedReadBuf`, resized only when
+the frame size changes - the `mPixelBuf` pattern of issue #17; separate from
+`mPixelBuf` because `readback()` hands its QImage view to the caller), then
+publishes through an anonymous-namespace `PixelBufferDestination` adapter that
+maps `Ogre::HardwarePixelBuffer` onto the interface. The pre-checks (destination
+size, read-format probe, `PF_A8R8G8B8`) stay before the transaction; their
+comments now describe the transactional contract. Who runs the synchronous path:
+`VulkanBackend` - the only backend inheriting the fused `readbackInto()` (GL3+/
+legacy go through `ThreadedGlBackend`'s slot upload). Docs corrected where they
+claimed "reads straight into the locked buffer": the public `OverlayBackend.h`
+contract, `docs/ARCHITECTURE.md` §"Fused readback and the split pump" and
+`QtGlBackend.h`; the "fused entry point" wording stays (one call still does both
+halves). §23 (issue #99, PR #108) landed ahead of this branch, so this section
+is numbered §24 to avoid a collision.
+
+**Cost (measured, synthetic):** one full-frame `memcpy` per uploaded dirty
+frame - 200-iteration `std::memcpy` loop, g++ 16.2.1 `-O2`, this machine:
+1920x1080x4 → **0.474 ms** per 7 MiB copy; 1024x768x4 → **0.135 ms** per 3 MiB
+copy. Against §7c's zero-copy fused form this is the price of a publish that can
+be refused. No in-app frame-time A/B was run (the demo's bounded runs log frame
+counts, not timings; HUD rates are user-read, §7d style), so the end-to-end cost
+is not measured here.
+
+**Tests (TDD, headless):** `tests/test_fused_readback.cpp` - 8 cases driving the
+policy with a fake destination that records every operation and keeps
+sentinel-filled "texture" memory: success publishes the complete frame in the
+exact order read < activate < lock < write < unlock; a failed read leaves the
+destination untouched (all-sentinel memory) even though the staging carries one
+row of garbage; a failed activation never touches or unlocks the destination
+(the regression the issue is about); a failed lock unlocks again but writes
+nothing; each of the three failures is retryable on a second attempt over the
+same objects; `copyFrameRows()` stops at the frame width on a wider destination
+(grow-only texture: tail bytes untouched, no row bleed). Red run: the test
+target build failed with `fatal error: FusedReadback.h: No such file or
+directory` before the seam existed. Green: **10/10 passed** (8 cases +
+init/cleanup); full `ctest --test-dir build --output-on-failure`: **29/29
+passed** (1.01 s) - the 28 existing suites plus the new one; gcc 16.2.1,
+Release, static, build exit 0, no warnings on the changed translation units.
+
+**Runtime smoke (this box, real display `:0`, Mesa Iris Xe TGL GT2, GL 4.6.0 /
+EGL 1.5; Vulkan via the Intel ICD), through `./run.sh --no-media --frames=60
+--exit`:**
+- `--renderer='3+'`: exit 0 - `Using render system OpenGL 3+ Rendering
+  Subsystem with Qt windowing`, `Overlay path: readback (frame copied through
+  memory)`, `Smoke run PASSED : 60 composited frames, 4 overlay frames (budget
+  60)`, no `failed to initialize the QML overlay`. The threaded path - a
+  regression check only; the changed code does not run here.
+- `--renderer=vulkan`: exit 0 - `Using render system Vulkan Rendering Subsystem
+  with Qt windowing`, `Overlay path: readback (frame copied through memory)`,
+  `Smoke run PASSED : 60 composited frames, 2 overlay frames (budget 60)`, no
+  `QtGlBackend` warning lines. This is the run that exercises the changed path:
+  both published overlay frames went through `readbackInto()` →
+  `runFusedReadback()` → `PixelBufferDestination`.
+
+**Not measured:** real GL driver read failure / the ES tier at runtime (the
+issue records that it was not reproduced; the failure paths are covered by the
+headless suite); the in-app performance A/B above; the legacy-GL and SDL-host
+smoke legs (the 8-case matrix of §23 is on main since PR #108, but not run
+locally - no `xvfb-run` on this box - and neither leg runs the changed fused
+path).
+
+**Rebase on main and first CI round (PR #112):** CI passed every
+build/smoke/sanitize/clang-tidy job but failed the Sonar gate on `10 New issues`
+- all style findings in the new code: S6177 (`using enum`) in
+`runFusedReadback`, S3608/S5019 (default `[&]` lambda captures) and S6004
+(switch init-statement) in `QtGlBackend::readbackInto()`, S5414 (mixed
+public/private data in `FakeDestination`) and S6003 (`push_back`) in the test.
+Fixed with `using enum FusedReadbackResult`, explicit captures
+(`[this, w, h, stagingRowBytes]`, `[this]`), a switch init-statement, an
+all-public `FakeDestination` (matching `FakeFenceQueue` in
+test_direct_fence_gate.cpp) and `emplace_back`. Rebased on main (PRs #108/#111
+landed; the only conflict was the appended PLAN.md section - §23 kept, §24
+renumbered/updated). Post-rebase measurements: `ctest` **30/30 passed** (1.15 s -
+#111's direct fence-gate suite joined); smoke `--renderer='3+'` and
+`--renderer=vulkan` both exit 0 with `Smoke run PASSED : 60 composited frames, 4
+overlay frames (budget 60)`, `Overlay path:` logged, no `failed to initialize
+the QML overlay`; `clang-format --dry-run --Werror` clean under the CI-pinned
+21.1.8 (`ubuntu:26.04` container); clang-tidy **28 translation unit(s) clean**
+(clang 23.1.7, Debug shared, after the fixes).
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).

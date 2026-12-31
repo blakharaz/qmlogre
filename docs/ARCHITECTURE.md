@@ -64,14 +64,19 @@ logged at startup as `Overlay path: direct (…)` or
 
 The naive pipeline did a `glReadPixels` per row (to undo bottom-up order), a
 QImage view, then `blitFromMemory` into the texture's staging buffer — several
-full-buffer copies per dirty frame. The synchronous GL path fuses these:
-`OverlayBackend::readbackInto(HardwarePixelBuffer&)` reads **once, pitched,
-straight into the locked Ogre buffer**; the vertical flip lives in the panel's
-inverted UV rect instead of in the copy. The dedicated-thread GL path instead
-reads into a CPU buffer on its worker, copies through flow-controlled frame
-slots, and then `readbackInto()` uploads the newest slot into Ogre's buffer on
-the scene thread. Both paths keep GL's bottom-up row order, reported by
-`readbackIsBottomUp()`. The whole seam has one agreed pixel format:
+full-buffer copies per dirty frame. The synchronous path reads **once, pitched**
+into a reused temporary CPU buffer and publishes it into the locked Ogre buffer
+only when both the read and the Ogre context activation succeeded — a
+transaction (issue #104), which costs one extra full-frame copy per dirty
+frame but can refuse to publish: `HardwarePixelBuffer` has no cancel, so the
+old form that read straight into the locked buffer went out mixed on a
+rejected ES read and unlocked anyway on a failed activation. The vertical flip
+lives in the panel's inverted UV rect instead of in the copy. The dedicated-
+thread GL path instead reads into a CPU buffer on its worker, copies through
+flow-controlled frame slots, and then `readbackInto()` uploads the newest slot
+into Ogre's buffer on the scene thread. Both paths keep GL's bottom-up row
+order, reported by `readbackIsBottomUp()`. The whole seam has one agreed pixel
+format:
 premultiplied A8R8G8B8 (`QImage::Format_ARGB32_Premultiplied` on the Qt side,
 `PF_A8R8G8B8` on the Ogre side). A backend that does not override the fused
 method automatically gets the portable two-step form.
