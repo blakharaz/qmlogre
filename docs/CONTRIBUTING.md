@@ -232,6 +232,14 @@ needs which environment.
   two additions). Run `clang-format -i` on your files; CI checks
   `clang-format --dry-run --Werror`.
 - QML: `qmllint` over every `*.qml` (CI installs the lint plugins + modules).
+- Python: `ruff` over the repo with `.ruff.toml` — pyflakes/pycodestyle/
+  bugbear plus the rules that mirror the Sonar checks which caught the real
+  issues in PR #115 (`max-complexity = 15` = Sonar S3776, `ARG` = S1172,
+  `max-args = 7` = S107). CI pins ruff 0.17.8 + SHA-256 in the always-on
+  `style` job; locally run `ruff check .` (install via `pipx install ruff` or
+  the pinned GitHub release tarball). Sonar's LLM-taint security rules
+  (S8701/S8707) have no local equivalent; `scripts/check-safe-cxx.py` carries
+  `# NOSONAR` suppressions with the reason recorded, like the C++ gates.
 - C++ correctness: `clang-tidy` with `.clang-tidy`'s selected ownership,
   lifetime, initialization and bug-pattern checks is a mandatory gate over
   first-party `ogreqml/` + `demo/` sources. It needs a Clang compilation
@@ -257,7 +265,7 @@ needs which environment.
 
 - `validate` — actionlint + a source gate that decides whether the heavy
   dependency lane is needed at all.
-- `style` — clang-format + qmllint, always.
+- `style` — clang-format + qmllint + ruff (Python), always.
 - `changes` — path filter; **docs/plan-only PRs skip the build matrix** (the
   Sonar leg's build/test still runs, failing closed — but see the fork-PR
   exception under `sonar`; `clang-tidy` is skipped on docs-only too). Markdown

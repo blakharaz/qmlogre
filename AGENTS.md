@@ -97,7 +97,8 @@ an Ogre install tree, the extracted SDL2 MinGW package and a directory holding
 Vulkan's `vulkan/` + `vk_video/` headers; `MINGW_CXX` overrides the compiler.
 
 Before pushing: `clang-format -i` on changed C++ (repo `.clang-format`; CI
-enforces `--dry-run --Werror`) and `qmllint` on changed `*.qml`.
+enforces `--dry-run --Werror`), `qmllint` on changed `*.qml` and `ruff check`
+on changed Python (`.ruff.toml`; CI enforces it in the `style` job).
 
 ## Repo map
 

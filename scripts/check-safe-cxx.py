@@ -31,7 +31,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -59,7 +58,7 @@ SAFE_CXX_FLAGS = (
 DIAGNOSTIC_RE = re.compile(
     r"^(?P<path>[^:]+):(?P<line>\d+):(?P<column>\d+): (?P<severity>fatal error|error|warning): (?P<message>.*)$"
 )
-CODE_RE = re.compile(r"\[([A-Z]+[0-9]+)\]\s*$")
+CODE_RE = re.compile(r"\[([A-Z]+\d+)\]\s*$")
 UNSAFE_RE = re.compile(r"\b__unsafe\b")
 
 
@@ -93,44 +92,63 @@ def strip_comments(text):
     """Blank out C++ comments and literal bodies, preserving newlines.
 
     Blanking literals (not just comments) keeps `__unsafe` inside a string or
-    character literal from being mistaken for a real escape hatch.
+    character literal from being mistaken for a real escape hatch. Line numbers
+    must survive too, so newlines inside blanks are kept. The scanner is split
+    into one small step per token kind to stay readable (Sonar S3776).
     """
     out = []
     i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == '"' or (ch == "'" and not is_digit_separator(text, i)):
-            quote = ch
-            out.append(" ")
-            i += 1
-            while i < n and text[i] != quote:
-                if text[i] == "\\" and i + 1 < n:
-                    out.append("\n" if text[i + 1] == "\n" else " ")
-                    out.append(" ")
-                    i += 2
-                    continue
-                out.append("\n" if text[i] == "\n" else " ")
-                i += 1
-            if i < n:
-                out.append(" ")
-                i += 1
-        elif text.startswith("//", i):
-            end = text.find("\n", i)
-            if end == -1:
-                break
-            out.append("\n")
-            i = end + 1
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            if end == -1:
-                break
-            out.append(re.sub(r"[^\n]", " ", text[i : end + 2]))
-            i = end + 2
-        else:
-            out.append(ch)
-            i += 1
+    while i < len(text):
+        i = _scan_one(text, i, out)
     return "".join(out)
+
+
+def _scan_one(text, i, out):
+    """Consume the token starting at text[i] (line comment, block comment,
+    literal or plain character), appending its blanked stand-in to `out`;
+    return the index to continue scanning at."""
+    if text.startswith("//", i):
+        return _skip_line_comment(text, i, out)
+    if text.startswith("/*", i):
+        return _skip_block_comment(text, i, out)
+    if text[i] == '"' or (text[i] == "'" and not is_digit_separator(text, i)):
+        return _skip_literal(text, i, out)
+    out.append(text[i])
+    return i + 1
+
+
+def _skip_line_comment(text, i, out):
+    end = text.find("\n", i)
+    if end == -1:
+        return len(text)  # a line comment runs to EOF
+    out.append("\n")
+    return end + 1
+
+
+def _skip_block_comment(text, i, out):
+    end = text.find("*/", i + 2)
+    if end == -1:
+        return len(text)  # an unterminated block comment swallows the rest
+    out.append(re.sub(r"[^\n]", " ", text[i : end + 2]))
+    return end + 2
+
+
+def _skip_literal(text, i, out):
+    quote = text[i]
+    out.append(" ")
+    i += 1
+    while i < len(text) and text[i] != quote:
+        if text[i] == "\\" and i + 1 < len(text):
+            out.append("\n" if text[i + 1] == "\n" else " ")
+            out.append(" ")
+            i += 2
+        else:
+            out.append("\n" if text[i] == "\n" else " ")
+            i += 1
+    if i < len(text):
+        out.append(" ")  # the closing quote
+        i += 1
+    return i
 
 
 def contains_unsafe(text):
@@ -173,23 +191,36 @@ def tu_for(header_rel):
     return f'#include "{Path(header_rel).name}"\n'
 
 
-def build_command(compiler, header_rel, repo_root):
+def build_command(compiler, repo_root):
+    # The header reaches the compiler on stdin, so the command does not depend
+    # on which file is checked (no unused parameter - Sonar S1172).
     include_dir = Path(repo_root).resolve() / "ogreqml" / "src"
     return [str(compiler), *SAFE_CXX_FLAGS, f"-I{include_dir}", "-x", "c++", "-"]
 
 
 def verify_version(compiler):
-    result = subprocess.run([str(compiler), "--version"], capture_output=True, text=True, check=False)
+    """Reject anything that is not the pinned Safe C++ release.
+
+    The compiler path is operator-supplied (SAFECXX env or --install-dir) and
+    argv is a list, so no shell is involved; this version gate runs before any
+    check uses the compiler. Sonar's S8701 taint source is the CLI arguments,
+    which is exactly what the gate is meant to run - hence the suppression.
+    """
+    result = subprocess.run([str(compiler), "--version"], capture_output=True, text=True, check=False)  # NOSONAR
     output = result.stdout + result.stderr
     if result.returncode != 0 or f"Safe C {EXPECTED_VERSION}" not in output:
         raise DriverError(
-            f"{compiler} is not the pinned Safe C++ release ({RELEASE_TAG}, Safe C {EXPECTED_VERSION}):\n{output.strip()}"
+            f"{compiler} is not the pinned Safe C++ release "
+            f"({RELEASE_TAG}, Safe C {EXPECTED_VERSION}):\n{output.strip()}"
         )
 
 
 def check_one(compiler, header_rel, repo_root):
-    cmd = build_command(compiler, header_rel, repo_root)
-    result = subprocess.run(cmd, input=tu_for(header_rel), capture_output=True, text=True, check=False)
+    cmd = build_command(compiler, repo_root)
+    tu = tu_for(header_rel)
+    # List argv, no shell; the taint source is again the operator's CLI
+    # arguments (Sonar S8701) - the driver exists to run that toolchain.
+    result = subprocess.run(cmd, input=tu, capture_output=True, text=True, check=False)  # NOSONAR
     return result.returncode, parse_diagnostics(result.stdout + result.stderr), result.stdout + result.stderr, cmd
 
 
@@ -206,7 +237,9 @@ def download_asset(name, expected_sha256, dest):
     try:
         with urllib.request.urlopen(url, timeout=600) as response, open(dest, "wb") as handle:
             shutil.copyfileobj(response, handle)
-    except (urllib.error.URLError, OSError) as exc:
+    except OSError as exc:
+        # URLError is an OSError subclass, so one catch covers transport and
+        # file errors alike (Sonar S5713).
         raise DriverError(f"could not download {url}: {exc}") from exc
     actual = sha256_of(dest)
     if actual != expected_sha256:
@@ -249,6 +282,40 @@ def install_toolchain(install_dir):
     return compiler
 
 
+def check_file(compiler, rel, repo_root):
+    """Gate-check one checked file and print its report.
+
+    Returns (errors, warnings, failed). The per-file verdicts used to live
+    inline in main(); keeping them here keeps main() under the complexity
+    limit (Sonar S3776) and each file's report together.
+    """
+    path = Path(repo_root) / rel
+    # `rel` is one of the CHECKED_FILES entries that checked_files() resolved
+    # and confined to ogreqml/src; Sonar's S8707 taint source is the CLI
+    # --repo-root argument, which is the operator's own checkout.
+    text = path.read_text(encoding="utf-8")  # NOSONAR
+    if contains_unsafe(text):
+        print(f"FAIL {rel}: __unsafe escape hatch in a checked file")
+        return 0, 0, True
+    rc, diags, output, cmd = check_one(compiler, rel, repo_root)
+    errors = error_count(diags)
+    warnings = warning_count(diags)
+    print(f"CHECK {rel}")
+    # Display only - the command list is never handed to a shell (Sonar S8701
+    # flags the tainted `cmd` flowing into any command-string construction).
+    print(f"  command: {shlex.join(cmd)}")  # NOSONAR
+    print(f"  exit status: {rc}")
+    print(f"  {errors} error(s), {warnings} warning(s)")
+    if output.strip():
+        for line in output.splitlines():
+            print(f"  | {line}")
+    if rc != 0 or errors:
+        if rc != 0 and not errors:
+            print(f"  FAIL {rel}: tool error (exit {rc}) with no parsed diagnostics")
+        return errors, warnings, True
+    return errors, warnings, False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--safec++", dest="safecxx", default=os.environ.get("SAFECXX"))
@@ -271,27 +338,10 @@ def main(argv=None):
         print(f"toolchain: {RELEASE_TAG} (Safe C {EXPECTED_VERSION})")
         print(f"checked files: {len(files)}")
         for rel in files:
-            path = Path(args.repo_root) / rel
-            if contains_unsafe(path.read_text(encoding="utf-8")):
-                print(f"FAIL {rel}: __unsafe escape hatch in a checked file")
-                failure = True
-                continue
-            rc, diags, output, cmd = check_one(compiler, rel, args.repo_root)
-            errors = error_count(diags)
-            warnings = warning_count(diags)
+            errors, warnings, file_failed = check_file(compiler, rel, args.repo_root)
             total_errors += errors
             total_warnings += warnings
-            print(f"CHECK {rel}")
-            print(f"  command: {shlex.join(cmd)}")
-            print(f"  exit status: {rc}")
-            print(f"  {errors} error(s), {warnings} warning(s)")
-            if output.strip():
-                for line in output.splitlines():
-                    print(f"  | {line}")
-            if rc != 0 or errors:
-                failure = True
-                if rc != 0 and not errors:
-                    print(f"  FAIL {rel}: tool error (exit {rc}) with no parsed diagnostics")
+            failure = failure or file_failed
         print(f"summary: {len(files)} checked file(s), {total_errors} error(s), {total_warnings} warning(s)")
         if failure:
             print("Safe C++ check FAILED")

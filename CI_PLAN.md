@@ -150,6 +150,8 @@ jobs:
         qt6-qmllint-plugins, qml6-module-qtquick[-controls]
       - clang-format --dry-run --Werror on tracked C++ (excluding vendored shims)
       - qmllint on tracked .qml files
+      - ruff check . (pinned release tarball, SHA-256 verified; .ruff.toml
+        mirrors the Sonar python rules: complexity/unused-args/bug patterns)
 
 `.clang-format` mirrors Ogre's `_clang-format` (LLVM base, Allman, 120 cols,
 4 spaces) plus two settings from Rastullahs' `rl/.clang-format`

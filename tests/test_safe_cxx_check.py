@@ -103,7 +103,9 @@ class SafeCxxCheckTests(unittest.TestCase):
             self.assertFalse(check_safe_cxx.contains_unsafe(text))
 
     def test_command_uses_pinned_check_only_flags(self):
-        cmd = check_safe_cxx.build_command(str(self.fake_bin), check_safe_cxx.CHECKED_FILES[0], REPO_ROOT)
+        # The command does not depend on which header is checked (the TU comes
+        # in on stdin), so build_command takes no file argument (Sonar S1172).
+        cmd = check_safe_cxx.build_command(str(self.fake_bin), REPO_ROOT)
         self.assertEqual(cmd[0], str(self.fake_bin))
         for flag in ("-fsafe-cxx", "-fsyntax-only", "-fsafe-c-bounds=proven", "-std=c++20", "-ferror-limit=0"):
             self.assertIn(flag, cmd)
@@ -177,7 +179,8 @@ class SafeCxxCheckTests(unittest.TestCase):
         (repo / "ogreqml" / "src").mkdir(parents=True)
         shutil.copy(REPO_ROOT / check_safe_cxx.CHECKED_FILES[0], repo / check_safe_cxx.CHECKED_FILES[0])
         unsafe = repo / check_safe_cxx.CHECKED_FILES[0]
-        unsafe.write_text(unsafe.read_text(encoding="utf-8") + "\n__unsafe int escape() { return 0; }\n", encoding="utf-8")
+        escape = "\n__unsafe int escape() { return 0; }\n"
+        unsafe.write_text(unsafe.read_text(encoding="utf-8") + escape, encoding="utf-8")
         result = self.run_driver("--repo-root", str(repo))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("__unsafe", result.stdout + result.stderr)

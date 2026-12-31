@@ -1,0 +1,32 @@
+# Local mirror of the Sonar python rules that caught real issues in
+# scripts/check-safe-cxx.py (PR #115): complexity (S3776's cognitive-complexity
+# threshold approximated by the mccabe/branch limits below), unused arguments
+# (S1172) via ARG, plus the pyflakes/pycodestyle/bugbear correctness sets.
+# Sonar's LLM-taint security rules (S8701/S8707) have no local equivalent -
+# they stay suppressed with reasons in the driver itself.
+#
+# Run locally:  ruff check .        (CI: the `style` job, pinned version)
+line-length = 120
+
+[lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes
+  "B",   # flake8-bugbear (likely bugs)
+  "ARG", # unused arguments (Sonar S1172)
+  "C901",           # mccabe complexity (Sonar S3776 analogue)
+  "PLR0911",        # too many return statements
+  "PLR0912",        # too many branches
+  "PLR0913",        # too many arguments
+  "PLR0915",        # too many statements
+]
+
+[lint.mccabe]
+max-complexity = 15 # same threshold as Sonar S3776
+
+[lint.pylint]
+max-branches = 12
+max-returns = 8
+max-statements = 60
+max-args = 7 # Sonar S107 parity: it flags functions with more than 7 parameters

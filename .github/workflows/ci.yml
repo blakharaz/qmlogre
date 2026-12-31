@@ -28,6 +28,11 @@ permissions:
 # annotated with the version variable it corresponds to.
 env:
   ACTIONLINT_VERSION: "1.7.12"       # used in the actionlint download URL
+  # Python linter (style job): release + content hash pinned like the ICU and
+  # SDL2 pins below. .ruff.toml mirrors the Sonar python rules that caught the
+  # real issues in PR #115 (complexity, unused arguments, bug patterns).
+  RUFF_VERSION: "0.17.8"
+  RUFF_SHA256: fdd7fac9ac7658db5c045c6683438e08e3f524f9bad68ed7e898b96e3915b96e
   # Third-party actions are pinned by literal SHA in `uses:` (GitHub does not
   # allow expressions there); the trailing comments record their versions.
   # The release tag is derived from these versions + revision at runtime
@@ -84,7 +89,7 @@ jobs:
             echo "needs_ogre_qt=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Formatting + QML lint. Fast, always runs, and part of ci-gate.
+  # Formatting + QML/Python lint. Fast, always runs, and part of ci-gate.
   style:
     runs-on: ubuntu-26.04
     steps:
@@ -112,6 +117,18 @@ jobs:
           if [ -n "$files" ]; then
             printf '%s\n' "$files" | xargs /usr/lib/qt6/bin/qmllint
           fi
+      - name: Install ruff (TLS-only download, content-hash pinned)
+        run: |
+          # Same TLS-only download pattern as the validate job's actionlint;
+          # the release publishes a .sha256 asset, so the tarball is verified
+          # against the pinned hash before unpacking.
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/ruff.tar.gz" \
+            "https://github.com/astral-sh/ruff/releases/download/${{ env.RUFF_VERSION }}/ruff-x86_64-unknown-linux-musl.tar.gz"
+          echo "${{ env.RUFF_SHA256 }}  $RUNNER_TEMP/ruff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ruff.tar.gz" -C "$RUNNER_TEMP" "ruff-x86_64-unknown-linux-musl/ruff"
+      - name: Python lint (ruff, .ruff.toml)
+        run: |
+          "$RUNNER_TEMP/ruff-x86_64-unknown-linux-musl/ruff" check .
 
   # Doc-, plan- and workflow-only PRs stay in the fast lane. Skipped jobs
   # count as successful for required checks.

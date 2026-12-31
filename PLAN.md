@@ -3491,6 +3491,35 @@ cmake --build build -j` exit 0, `ctest --test-dir build --output-on-failure`
 (#101) and the smoke matrix (#99) remain required and untouched.
 Full report: `docs/SAFE_CXX_PILOT.md`.
 
+PR #115's Sonar leg then failed on **9 open findings, all in
+`scripts/check-safe-cxx.py`** (queried via the public issues API): 2× S3776
+(cognitive complexity 35/20 > 15: `strip_comments`, `main`), S1172 (unused
+`header_rel` parameter of `build_command`), S6353 (`[0-9]` instead of `\d`),
+S5713 (`urllib.error.URLError` listed beside its own `OSError` base in the
+download except tuple) and 4× S8701/S8707 LLM-taint findings whose only source
+is the CLI arguments the gate exists to run (the pinned toolchain path and the
+operator's repo root). Fixes: `strip_comments` split into one small step per
+token kind, the per-file gate moved out of `main` into `check_file()`, the
+unused parameter dropped, the regex and except tuple corrected, and the four
+taint sinks carry `# NOSONAR` with the reason in the docstring/comment (same
+pattern as the C++ NOSONARs). Behaviour is pinned by the unchanged 15-test
+suite (re-run: **15/15**) and the fail-closed probe (still **exit 1, 4
+error(s)** on `PixelLayout.h`).
+
+To keep this class of finding local instead of late: a **ruff gate** now runs
+in the always-on `style` job (pinned 0.17.8 + SHA-256
+`fdd7fac9…b96e`, `.ruff.toml`: pyflakes/pycodestyle/bugbear/ARG + mccabe 15 +
+PLR091x, thresholds aligned to Sonar S3776/S1172/S107). It flagged **5
+pre-existing findings** across the Python files (3 in
+`scripts/check-clang-tidy.py`: one 123-char line, `zip()` without `strict=`,
+`report_one`'s 7 parameters — the last aligned to S107's >7 threshold rather
+than suppressed; 2 long lines in the Safe C++ driver/test), all fixed;
+`ruff check .` is now clean over all four Python files. C++ already has the
+equivalent local gate: `scripts/check-clang-tidy.py` (#102). One workflow bug
+found by actionlint while wiring this: a `run:` value starting with a double
+quote and trailing text (`run: "$X" check .`) is invalid YAML and the parser
+reported it at a neighbouring line — the step now uses a block scalar.
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there
