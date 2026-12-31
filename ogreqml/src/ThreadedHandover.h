@@ -114,7 +114,14 @@ public:
         refreshIndexes();
     }
 
-    ~ThreadedHandover() = default;
+    /// The slot records and the mutex are RAII-managed, so there is no resource to
+    /// release here; the body still participates in resource management by taking the
+    /// slot mutex, so member destruction starts only after any critical section that
+    /// was in flight at teardown time has finished (cpp:S3624, issue #101).
+    ~ThreadedHandover()
+    {
+        std::scoped_lock lock(mutex_);
+    }
 
     /// Not copyable: a copy would duplicate the `Producing` records - stamps included -
     /// and then accept the original's tokens. Moving relocates the machine instead, under
