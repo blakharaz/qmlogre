@@ -141,6 +141,9 @@ class SafeCxxCheckTests(unittest.TestCase):
             )
         )
         self.assertFalse(check_safe_cxx.contains_unsafe("char c = '\\'';\n"))
+        # An escaped quote does not end a string literal early.
+        self.assertFalse(check_safe_cxx.contains_unsafe('const char* s = "a\\"__unsafe\\"b";\n'))
+        self.assertTrue(check_safe_cxx.contains_unsafe('const char* s = "a\\"b";\n__unsafe int f() { return 0; }\n'))
         self.assertTrue(check_safe_cxx.contains_unsafe("__unsafe int f() { return 0; }\n"))
         self.assertTrue(check_safe_cxx.contains_unsafe("int x = 1'000;\n__unsafe int f() { return 0; }\n"))
 

@@ -134,21 +134,25 @@ def _skip_block_comment(text, i, out):
 
 
 def _skip_literal(text, i, out):
+    # The loop is bounded by len(text) only and returns early at the closing
+    # quote: Sonar S6680 flags loop *conditions* that compare against file
+    # content (the quote char), so the quote check lives in the body.
     quote = text[i]
     out.append(" ")
     i += 1
-    while i < len(text) and text[i] != quote:
+    while i < len(text):
         if text[i] == "\\" and i + 1 < len(text):
+            # Escape sequence: blank both characters, keep a newline.
             out.append("\n" if text[i + 1] == "\n" else " ")
             out.append(" ")
             i += 2
+        elif text[i] == quote:
+            out.append(" ")  # the closing quote
+            return i + 1
         else:
             out.append("\n" if text[i] == "\n" else " ")
             i += 1
-    if i < len(text):
-        out.append(" ")  # the closing quote
-        i += 1
-    return i
+    return len(text)  # an unterminated literal blanks to EOF
 
 
 def contains_unsafe(text):
