@@ -3648,7 +3648,7 @@ confirm — that the S8705 taint engine treats the regex whitelist as a
 sanitizer — was answered by the round-3 measurement: **no**, not in the
 void-validator shape used here (§25d).
 
-### 25d. Sonar round 3 on PR #113 — four of five fixed; S8705 needs the return-value sanitizer shape (issue #101, review pending)
+### 25d. Sonar round 3 on PR #113 — four of five fixed; S8705 cleared by the return-value sanitizer shape (issue #101, review pending)
 
 The third scan (head `44ecfbe`) confirmed four of the five round-2 fixes and
 left exactly **one issue**: pythonsecurity:S8705 still flagged at the `git()`
@@ -3693,11 +3693,15 @@ sink (`check-sonar-parity.py` L332).
   holds ~9 incrementing constructs (5 `if`, 2 `except`, 1 `for`, 1
   comprehension) against the 15 budget, this round's only addition being
   one `except` clause.
-- Fallback if the next scan still flags it (the return-value shape is the
-  best-evidenced guess, not a documented contract): either an explicit
-  `sonar.issue.ignore.multicriteria` exclusion for the file with the evidence
-  above recorded, or a false-positive mark in SonarCloud (needs a logged-in
-  session; the in-app browser here is not authenticated).
+- Confirmed by the scan of `b04f1e7` (run 53004575124): **S8705 cleared** -
+  the return-value sanitizer shape is accepted by the taint analysis. PR
+  #113 then carries **0 open issues** and the quality gate is **OK** (all six
+  conditions: new reliability/security/maintainability ratings,
+  new duplicated-lines density, new security hotspots reviewed, new
+  violations); the CI rollup is 17 SUCCESS / 1 SKIPPED including `sonar` and
+  `ci-gate`. The fallbacks kept in reserve and not needed: an explicit
+  `sonar.issue.ignore.multicriteria` exclusion for the file, or a
+  false-positive mark in SonarCloud (needs a logged-in session).
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
