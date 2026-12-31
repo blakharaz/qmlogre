@@ -197,6 +197,53 @@ class ParityScriptTest(unittest.TestCase):
         ranges = self.parity.parse_diff_ranges(diff)
         self.assertEqual(ranges["tests/test_new.cpp"], [(1, 5)])
 
+    # -- base-ref validation (cpp:S8705 argument-injection shape) --------------
+
+    def test_base_ref_validation_accepts_plain_ref_names(self):
+        for ref in (
+            "origin/main",
+            "main",
+            "HEAD",
+            "v1.2.3",
+            "feature/x",
+            "a-b_c.d",
+            "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0",
+        ):
+            self.assertIsNone(self.parity.validate_base_ref(ref), ref)
+
+    def test_base_ref_validation_rejects_injection_shapes(self):
+        for ref in (
+            "-upload-pack=evil",
+            "--help",
+            "-c",
+            "foo bar",
+            "a;rm -rf /",
+            "$(id)",
+            "a|b",
+            "",
+        ):
+            error = self.parity.validate_base_ref(ref)
+            self.assertIsNotNone(error, ref)
+            self.assertIn("--base", error)
+
+    def test_malicious_base_ref_never_reaches_clang_tidy(self):
+        self.write("ogreqml/src/A.cpp", "int a() { return 0; }\n")
+        self.add_db_entries("ogreqml/src/A.cpp")
+        base = self.commit_all()
+        self.write("ogreqml/src/A.cpp", "int a() { return 1; }\n")
+        # A value that is not ref-shaped (here: contains a space) must be
+        # rejected by the script itself, before any git or clang-tidy call.
+        result, lines = self.run_checker(base="foo bar")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("--base", result.stderr)
+        self.assertEqual([line for line in lines if line.startswith("INVOKED ")], [])
+        # A leading-dash value never reaches the script's value slot at all
+        # (argparse refuses it as a missing argument); the run must still end
+        # non-zero without a single clang-tidy invocation.
+        result, lines = self.run_checker(base="-upload-pack=evil")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual([line for line in lines if line.startswith("INVOKED ")], [])
+
     # -- driver seam ----------------------------------------------------------
 
     def test_set_first_party_roots_seam_widens_scope_to_tests(self):
@@ -362,6 +409,24 @@ class ParityScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([line for line in lines if line.startswith("INVOKED ")], [])
         self.assertIn("A.cpp", result.stderr)
+
+    def test_generated_config_text_is_pinned(self):
+        # Pins the exact generated config so refactors of generate_tidy_config
+        # (e.g. append -> extend) cannot drift the check selection silently.
+        self.assertEqual(
+            self.parity.generate_tidy_config(),
+            "Checks: >\n"
+            "  -*,\n"
+            "  cppcoreguidelines-prefer-member-initializer,\n"
+            "  cppcoreguidelines-pro-type-reinterpret-cast,\n"
+            "  readability-function-cognitive-complexity\n"
+            "CheckOptions:\n"
+            "  - key: readability-function-cognitive-complexity.Threshold\n"
+            "    value: 25\n"
+            "HeaderFilterRegex: '(^|/)(ogreqml|demo|tests)/'\n"
+            "ExcludeHeaderFilterRegex: '(^|/)vulkan-shim/'\n"
+            "WarningsAsErrors: ''\n",
+        )
 
     def test_generated_config_enables_only_the_existing_parity_checks(self):
         self.write("ogreqml/src/A.cpp", "int a() { return 0; }\n")

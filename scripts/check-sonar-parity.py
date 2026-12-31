@@ -92,6 +92,11 @@ COVERAGE_NOTE = (
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 GIT_OCTAL_RE = re.compile(r"\\([0-7]{3})")
 INCLUDE_RE = re.compile(r'#include\s*"([^"\n]+)"')
+# --base whitelist (cpp:S8705, CWE-88): a value git could parse as an option -
+# a leading '-' is the injection shape - or carrying shell/path metacharacters
+# is rejected before any subprocess call sees it. Ref-shaped names only:
+# origin/main, main, HEAD, v1.2.3, feature/x, full commit SHAs.
+SAFE_BASE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 
 class ParityError(Exception):
@@ -111,6 +116,24 @@ def _unquote_git_path(path):
     return path
 
 
+def _new_side_path(raw):
+    """The new-side path of a '+++ ' diff line, or None for a deleted file."""
+    path = _unquote_git_path(raw[4:].strip())
+    if path == "/dev/null":
+        return None
+    return path[2:] if path.startswith("b/") else path
+
+
+def _hunk_new_lines(raw):
+    """(start, count) of a '@@ ... @@' line, or None when it adds no lines."""
+    match = HUNK_RE.match(raw)
+    if match is None:
+        return None
+    start = int(match.group(1))
+    count = int(match.group(2)) if match.group(2) is not None else 1
+    return (start, count) if count > 0 else None
+
+
 def parse_diff_ranges(diff_text):
     """Map repo-relative paths to their new-side changed line ranges.
 
@@ -122,25 +145,19 @@ def parse_diff_ranges(diff_text):
     for raw in diff_text.splitlines():
         if raw.startswith("diff --git "):
             current = None
-        elif raw.startswith("+++ "):
-            path = _unquote_git_path(raw[4:].strip())
-            if path == "/dev/null":
-                current = None
-            else:
-                if path.startswith("b/"):
-                    path = path[2:]
-                current = path
-                ranges.setdefault(current, [])
-        elif raw.startswith("--- "):
             continue
-        elif raw.startswith("@@") and current is not None:
-            match = HUNK_RE.match(raw)
-            if match is None:
-                continue
-            start = int(match.group(1))
-            count = int(match.group(2)) if match.group(2) is not None else 1
-            if count > 0:
-                ranges[current].append((start, start + count - 1))
+        if raw.startswith("+++ "):
+            current = _new_side_path(raw)
+            if current is not None:
+                ranges.setdefault(current, [])
+            continue
+        if raw.startswith("--- ") or not raw.startswith("@@") or current is None:
+            continue
+        hunk = _hunk_new_lines(raw)
+        if hunk is None:
+            continue
+        start, count = hunk
+        ranges[current].append((start, start + count - 1))
     return {path: hunks for path, hunks in ranges.items() if hunks}
 
 
@@ -193,15 +210,20 @@ def generate_tidy_config():
     written here.
     """
     lines = ["Checks: >", "  -*,"]
-    for index, check in enumerate(PARITY_CHECKS):
-        suffix = "," if index < len(PARITY_CHECKS) - 1 else ""
-        lines.append(f"  {check}{suffix}")
-    lines.append("CheckOptions:")
-    lines.append("  - key: readability-function-cognitive-complexity.Threshold")
-    lines.append(f"    value: {COGNITIVE_COMPLEXITY_THRESHOLD}")
-    lines.append("HeaderFilterRegex: '(^|/)(ogreqml|demo|tests)/'")
-    lines.append("ExcludeHeaderFilterRegex: '(^|/)vulkan-shim/'")
-    lines.append("WarningsAsErrors: ''")
+    lines.extend(
+        f"  {check}{',' if index < len(PARITY_CHECKS) - 1 else ''}"
+        for index, check in enumerate(PARITY_CHECKS)
+    )
+    lines.extend(
+        [
+            "CheckOptions:",
+            "  - key: readability-function-cognitive-complexity.Threshold",
+            f"    value: {COGNITIVE_COMPLEXITY_THRESHOLD}",
+            "HeaderFilterRegex: '(^|/)(ogreqml|demo|tests)/'",
+            "ExcludeHeaderFilterRegex: '(^|/)vulkan-shim/'",
+            "WarningsAsErrors: ''",
+        ]
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -310,27 +332,40 @@ def git(repo_root, *args):
     return subprocess.run(["git", *args], cwd=repo_root, capture_output=True, text=True, check=False)
 
 
-def main(argv=None):
-    args = make_parser().parse_args(argv)
-    repo_root = Path(args.repo_root).resolve()
-    build_dir = Path(args.build_dir).resolve()
-    if not repo_root.is_dir():
-        print(f"error: repo root does not exist: {repo_root}", file=sys.stderr)
-        return 2
-    if args.jobs < 1:
-        print("error: --jobs must be >= 1", file=sys.stderr)
-        return 2
-    if shutil.which(args.clang_tidy) is None and not Path(args.clang_tidy).is_file():
-        print(f"error: clang-tidy executable not found: {args.clang_tidy}", file=sys.stderr)
-        return 2
+def validate_base_ref(ref):
+    """Reject a --base value git could parse as an option or shell text.
 
-    merge_base = git(repo_root, "merge-base", args.base, "HEAD")
+    Returns an error message, or None when the value is ref-shaped and safe to
+    hand to git (see SAFE_BASE_REF; the check runs before any subprocess call).
+    """
+    if SAFE_BASE_REF.fullmatch(ref) is None:
+        return f"--base '{ref}' is not a ref name (expected [A-Za-z0-9][A-Za-z0-9._/-]*)"
+    return None
+
+
+def validate_args(args, repo_root):
+    """CLI sanity in the driver's validate_args shape: error message or None."""
+    if not repo_root.is_dir():
+        return f"repo root does not exist: {repo_root}"
+    ref_error = validate_base_ref(args.base)
+    if ref_error is not None:
+        return ref_error
+    if args.jobs < 1:
+        return "--jobs must be >= 1"
+    return None
+
+
+def validate_tool(clang_tidy):
+    if shutil.which(clang_tidy) is None and not Path(clang_tidy).is_file():
+        return f"clang-tidy executable not found: {clang_tidy}"
+    return None
+
+
+def changed_ranges(repo_root, base):
+    """(changed new-side line ranges, error) from merge-base(base, HEAD) to the worktree."""
+    merge_base = git(repo_root, "merge-base", base, "HEAD")
     if merge_base.returncode != 0:
-        print(
-            f"error: cannot merge-base '{args.base}' against HEAD: {merge_base.stderr.strip()}",
-            file=sys.stderr,
-        )
-        return 2
+        return None, f"cannot merge-base '{base}' against HEAD: {merge_base.stderr.strip()}"
     diff = git(
         repo_root,
         "diff",
@@ -341,10 +376,103 @@ def main(argv=None):
         merge_base.stdout.strip(),
     )
     if diff.returncode != 0:
-        print(f"error: git diff failed: {diff.stderr.strip()}", file=sys.stderr)
+        return None, f"git diff failed: {diff.stderr.strip()}"
+    return parse_diff_ranges(diff.stdout), None
+
+
+def _source_entries(rel, path, selected_by_path, warnings):
+    """(tu, compile-dir) entries for a changed source; warns when the DB lacks it."""
+    if path not in selected_by_path:
+        warnings.append(
+            f"{rel}: changed but absent from the compile database; clang-tidy pass skipped"
+        )
+        return []
+    return [(path, selected_by_path[path][1])]
+
+
+def _header_entries(rel, header_map, selected_by_path, warnings):
+    """(tu, compile-dir) entries for a changed header; warns when no TU includes it."""
+    includers = header_map.get(Path(rel).name, ())
+    if not includers:
+        warnings.append(
+            f"{rel}: changed but no compile-database translation unit includes it; "
+            "clang-tidy pass skipped"
+        )
+        return []
+    return [(tu, selected_by_path[tu][1]) for tu in includers]
+
+
+def collect_tu_dirs(parity_changed, selected_by_path, header_map, repo_root):
+    """(tu_dirs, warnings): changed files mapped to the TUs that compile them."""
+    tu_dirs = {}
+    warnings = []
+    for rel in sorted(parity_changed):
+        # The database keys are normalized absolute strings (normalize_repo_path);
+        # a pathlib PurePath would never match them as a dict key.
+        path = _driver.normalize_repo_path(repo_root / rel, repo_root)
+        if Path(rel).suffix in SOURCE_SUFFIXES:
+            entries = _source_entries(rel, path, selected_by_path, warnings)
+        else:
+            entries = _header_entries(rel, header_map, selected_by_path, warnings)
+        for tu, dirs in entries:
+            tu_dirs[tu] = dirs
+    return tu_dirs, warnings
+
+
+def run_parity_pass(parity_changed, tu_dirs, clang_tidy, build_dir, repo_root, jobs):
+    """(failed, kept_total): the clang-tidy parity pass over tu_dirs, gated to changed lines."""
+    line_gate = build_line_gate(parity_changed, repo_root)
+    with tempfile.NamedTemporaryFile("w", suffix=".clang-tidy", delete=False, encoding="utf-8") as handle:
+        handle.write(generate_tidy_config())
+        config_path = Path(handle.name)
+    failed = False
+    kept_total = 0
+    try:
+        items = sorted(tu_dirs.items())
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = [
+                pool.submit(
+                    run_one_file,
+                    clang_tidy,
+                    config_path,
+                    build_dir,
+                    source,
+                    dirs,
+                    repo_root,
+                    line_gate,
+                )
+                for source, dirs in items
+            ]
+            for (source, _dirs), future in zip(items, futures):
+                try:
+                    result = future.result()
+                except Exception as error:  # pragma: no cover - defensive harness error
+                    result = (2, "", 0, 0, [str(error)])
+                result_failed, kept = _driver.report_one(source, *result, repo_root)
+                failed = failed or result_failed
+                kept_total += kept
+    finally:
+        config_path.unlink(missing_ok=True)
+    return failed, kept_total
+
+
+def main(argv=None):
+    args = make_parser().parse_args(argv)
+    repo_root = Path(args.repo_root).resolve()
+    build_dir = Path(args.build_dir).resolve()
+
+    error = validate_args(args, repo_root)
+    if error is None:
+        error = validate_tool(args.clang_tidy)
+    if error:
+        print(f"error: {error}", file=sys.stderr)
         return 2
 
-    changed = parse_diff_ranges(diff.stdout)
+    changed, diff_error = changed_ranges(repo_root, args.base)
+    if diff_error:
+        print(f"error: {diff_error}", file=sys.stderr)
+        return 2
+
     parity_changed = {
         rel: ranges
         for rel, ranges in changed.items()
@@ -358,69 +486,18 @@ def main(argv=None):
 
     try:
         selected = collect_entries(build_dir, repo_root)
-    except ParityError as error:
-        print(f"error: {error}", file=sys.stderr)
+    except ParityError as problem:
+        print(f"error: {problem}", file=sys.stderr)
         return 2
     selected_by_path = dict(selected)
     header_map = map_headers_to_tus(selected)
 
-    warnings = []
-    tu_dirs = {}
-    for rel in sorted(parity_changed):
-        # The database keys are normalized absolute strings (normalize_repo_path);
-        # a pathlib PurePath would never match them as a dict key.
-        path = _driver.normalize_repo_path(repo_root / rel, repo_root)
-        if Path(rel).suffix in SOURCE_SUFFIXES:
-            if path in selected_by_path:
-                tu_dirs[path] = selected_by_path[path][1]
-            else:
-                warnings.append(
-                    f"{rel}: changed but absent from the compile database; clang-tidy pass skipped"
-                )
-        else:
-            includers = header_map.get(Path(rel).name, ())
-            if includers:
-                for tu in includers:
-                    tu_dirs[tu] = selected_by_path[tu][1]
-            else:
-                warnings.append(
-                    f"{rel}: changed but no compile-database translation unit includes it; "
-                    "clang-tidy pass skipped"
-                )
-
-    kept_total = 0
-    failed = False
+    tu_dirs, warnings = collect_tu_dirs(parity_changed, selected_by_path, header_map, repo_root)
+    failed = kept_total = 0
     if tu_dirs:
-        line_gate = build_line_gate(parity_changed, repo_root)
-        with tempfile.NamedTemporaryFile("w", suffix=".clang-tidy", delete=False, encoding="utf-8") as handle:
-            handle.write(generate_tidy_config())
-            config_path = Path(handle.name)
-        try:
-            items = sorted(tu_dirs.items())
-            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-                futures = [
-                    pool.submit(
-                        run_one_file,
-                        args.clang_tidy,
-                        config_path,
-                        build_dir,
-                        source,
-                        dirs,
-                        repo_root,
-                        line_gate,
-                    )
-                    for source, dirs in items
-                ]
-                for (source, _dirs), future in zip(items, futures):
-                    try:
-                        result = future.result()
-                    except Exception as error:  # pragma: no cover - defensive harness error
-                        result = (2, "", 0, 0, [str(error)])
-                    result_failed, kept = _driver.report_one(source, *result, repo_root)
-                    failed = failed or result_failed
-                    kept_total += kept
-        finally:
-            config_path.unlink(missing_ok=True)
+        failed, kept_total = run_parity_pass(
+            parity_changed, tu_dirs, args.clang_tidy, build_dir, repo_root, args.jobs
+        )
 
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)

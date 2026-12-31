@@ -3524,7 +3524,8 @@ cpp:S6004 ×2 and cpp:S3630 ×1 across the two new concurrent test files. All
   `slots_`/`lastSequence_`/`dropped_` in its body; it now delegates to a
   private `MoveState` struct via `takeMoveState(other)` (locks `other.mutex_`
   once, initializes through the member-init list), and the destructor is
-  declared `= default` so the rule-of-five family is explicit.
+  declared `= default` so the rule-of-five family is explicit (round 2 found
+  `= default` insufficient for cpp:S3624 — see §25c).
 - cpp:S3776: the two 50+/57-complexity test bodies were split into named
   private helper functions per thread role.
 - cpp:S3608: every `[&]`/`[=]` lambda in the two tests names its captures
@@ -3589,6 +3590,62 @@ compile DB `/tmp/opencode/ogreqml-101-tidy`, 90 TUs):
   (Python3 block, runs under `ctest`) and in the CI `clang-tidy` job
   ("Test the Sonar-parity gate" step); the `tidy` changes filter now includes
   both parity paths. `actionlint` 1.7.12 clean on the edited workflow.
+
+### 25c. Sonar round 2 on PR #113 — the scan's own Python and the surviving C++ (issue #101, review pending)
+
+The second scan (head `83ffa98`) cleared the original 17 C++ findings, but the
+quality gate still failed with **5 new issues**: four in the new parity script
+itself, one in `ThreadedHandover.h`.
+
+- **cpp:S3624 again (`ThreadedHandover.h:90`)**: `~ThreadedHandover() = default;`
+  did not satisfy it. The rule is external with no public docs (old name
+  "Classes should have regular copy and move semantic"); measured context:
+  clang-tidy's rule-of-five analogue `cppcoreguidelines-special-member-functions`
+  is silent on the class (all five special members are declared), and the
+  `origin/main` version (no mutex, `= default` moves, no destructor) is clean —
+  the trigger is the new `std::mutex` member plus user-defined move ops with a
+  destructor that is not customized. The message ("Customize this class'
+  destructor to participate in resource management") is answered with a
+  user-provided destructor that takes the slot mutex, so member destruction
+  starts only after any critical section in flight at teardown time; the
+  comment records that the members themselves are RAII-managed and the body
+  exists for participation (cpp:S3624) — no invented cleanup. No member
+  function self-destructs or calls out under the lock, so no deadlock path.
+- **pythonsecurity:S8705 (`check-sonar-parity.py`, VULNERABILITY/HIGH,
+  CWE-20/88)**: "Command Argument Injection via faulty LLM-supplied CLI
+  arguments"; taint flow `args.base` → `git()` → `subprocess.run(["git", *args])`.
+  A `--base` value starting with `-` would be parsed by git as an option.
+  Fixed with a ref-shaped whitelist (`SAFE_BASE_REF = [A-Za-z0-9][A-Za-z0-9._/-]*`;
+  the alphanumeric first character also excludes every leading-dash value),
+  checked by `validate_base_ref` before any subprocess call; argparse itself
+  refuses leading-dash values as missing arguments (defence in depth).
+- **Python S3776 ×2**: `parse_diff_ranges` (complexity 24) and `main` (36)
+  over the 15 budget. Both decomposed into named helpers
+  (`_new_side_path`, `_hunk_new_lines`; `validate_args`, `validate_tool`,
+  `changed_ranges`, `collect_tu_dirs`, `_source_entries`, `_header_entries`,
+  `run_parity_pass`) in the same named-helper style as the C++ fixes; `main`
+  is orchestration only.
+- **Python consecutive `append()`** in `generate_tidy_config`: replaced with
+  `list.extend()`; the new `test_generated_config_text_is_pinned` pins the
+  generated config byte-for-byte so the refactor cannot drift the check
+  selection silently.
+
+Measured (TDD, red→green): the new tests failed first for the right reasons —
+`validate_base_ref` missing (2 errors) and a malicious `--base` reaching
+`git merge-base` (1 failure); after implementation **23/23 parity tests pass**
+(the original 19 pin behaviour through the refactor), driver tests 13/13,
+normal ctest **31/31**, TSan ctest **31/31**, live parity gate on the
+refactored tree exit 0 ("clean - 2 translation unit(s), 3 changed first-party
+file(s)"), `clang-format --dry-run --Werror` and `git diff --check` clean.
+
+Documentation dead ends recorded for the next round: SonarCloud exposes
+cpp:S3624 as "This is external rule ... No details are available";
+pythonsecurity:S8705 has no public docs (anonymous `api/rules/show`: created
+2026-06-17, CWE-20/88, HIGH security impact); the analyzer source is private
+(no SonarSource/sonar-cpp repo); neither the new S3624 message nor the rule
+has forum or archive coverage. The one assumption only the next scan can
+confirm: that the S8705 taint engine treats the regex whitelist as a
+sanitizer.
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
