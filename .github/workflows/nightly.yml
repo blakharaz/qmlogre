@@ -450,31 +450,8 @@ jobs:
         if: env.VULKAN != 'success' || env.REFRESH != 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          title="Nightly CI failure tracking"
-          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          # in:title is substring matching, so filter for the exact title
-          # before writing: a similarly named open issue must not absorb
-          # nightly reports instead of the intended tracker being created.
-          # Standalone jq (not gh's --jq) so --arg can bind the title as data;
-          # gh has no --arg flag (measured: "unknown flag: --arg").
-          existing=$(gh issue list -R "$GITHUB_REPOSITORY" \
-            --search "state:open in:title \"$title\"" --json number,title |
-            jq -r --arg t "$title" '.[] | select(.title == $t) | .number' |
-            head -n 1)
-          {
-            echo "Nightly run $run_url ended red."
-            echo ""
-            echo "| category | result |"
-            echo "|---|---|"
-            echo "| vulkan-lavapipe | $VULKAN |"
-            echo "| toolchain-refresh | $REFRESH |"
-            echo ""
-            echo "Nightly jobs never gate PRs (CI_PLAN.md §4.3); artifacts are on the run page: \`nightly-vulkan\`, \`nightly-toolchain-refresh\`."
-          } > "$RUNNER_TEMP/issue-body.md"
-          if [ -n "$existing" ]; then
-            gh issue comment "$existing" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/issue-body.md"
-          else
-            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" \
-              --label ci --label infrastructure --body-file "$RUNNER_TEMP/issue-body.md"
-          fi
+        # scripts/nightly-tracker.sh is the testable seam for this logic
+        # (tests/test_nightly_tracker.py drives it against a fake gh): it
+        # retries transient gh failures, matches the tracker by exact title
+        # AND its labels, and fails closed instead of splitting the queue.
+        run: scripts/nightly-tracker.sh "$VULKAN" "$REFRESH"

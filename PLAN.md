@@ -2775,6 +2775,49 @@ Review-round tightening (#92), each re-measured in the same container style:
   pre-merge path for later changes once `nightly.yml` is on `main`. First scheduled
   evidence run: 04:37 UTC after merge.
 
+Tracker hardening (issue #8 follow-up, `ci/8-nightly-tracker-hardening`). The
+nightly track landed and ran green, but the inline `report` step's tracker
+lookup had three failure modes on #8's acceptance rule ("a red is triaged via
+a tracked issue"), measured against a fake `gh` under GitHub's default run
+shell (`bash --noprofile --norc -eo pipefail`) before the change:
+
+- one transient `gh issue list` failure killed the step with **no tracker and
+  no comment** (single attempt, no retry) — that red nightly was silently
+  untracked;
+- an open issue carrying the exact tracker title but *without* the
+  `ci`/`infrastructure` labels **absorbed the report** (the step commented on
+  the unrelated issue, exit 0);
+- the search carried **no `--limit`**, so gh's default 30-result window could
+  hide the existing tracker behind `in:title` substring matches.
+
+The logic moved to `scripts/nightly-tracker.sh` (POSIX sh, matching
+`smoke-wrapper.sh`) so `tests/test_nightly_tracker.py` can drive it against a
+fake `gh` — the same seam pattern as `tests/test_clang_tidy_check.py`, and
+registered as CTest `test_nightly_tracker` beside `test_clang_tidy_check`.
+Hardened behaviour, each pinned by a test:
+
+- every `gh` call retried `NIGHTLY_TRACKER_ATTEMPTS` (default 3) with
+  `NIGHTLY_TRACKER_RETRY_DELAY_S` between (default 5; tests set 0). A lookup
+  that still fails exits non-zero **without creating** a tracker — a blind
+  create after a failed lookup is what splits the queue, so a red nightly
+  stays visibly untracked instead. The retry count is honored (measured:
+  `NIGHTLY_TRACKER_ATTEMPTS=2` → exactly 2 list calls).
+- the tracker is matched by exact title **and** both labels. A same-titled
+  issue lacking the labels is a collision: the step exits non-zero naming the
+  oldest colliding issue and neither comments on it nor files a duplicate.
+  When a real owned tracker exists alongside a foreign one, it comments on the
+  owned tracker and emits a `::warning::` about the foreign.
+- duplicate owned trackers report on the oldest (lowest number) with a
+  `::warning::`.
+- the search carries `--limit` (default 200) so the 30-result window cannot
+  hide the tracker.
+
+Measured: the 14-case suite passes on the dev box and inside an
+`ubuntu:26.04` podman container where `/bin/sh` is dash (0.73 s, confirming
+POSIX-sh compliance — the runner's `/bin/sh` is dash, not bash); actionlint
+1.7.12 (the fast-lane pin) green on all workflows. The fake-`gh` probe that
+demonstrated the three pre-change failures is the same harness the suite uses.
+
 ### 21. CI: mandatory ASan/LSan/UBSan gate (issue #100, landed)
 
 Design: CMake option `OGREQML_SANITIZE=ON` instruments the component, demo and
