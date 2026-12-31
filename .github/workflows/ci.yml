@@ -411,12 +411,13 @@ jobs:
       # scaling math, renderer-name matching, sync-ack parsing. No display, no
       # GPU - they run in every matrix leg (ctest is CMake's runner; the suites
       # are Qt Test executables registered via add_test).
-      # `-LE smoke` excludes the smoke_overlay_* cases (gl + the two vulkan ones),
-      # which are not unit tests: they are registered here too (the runner image
-      # has xvfb-run), but these legs install
-      # no display/GL runtime - the `smoke` job owns it, and running the case in four
-      # legs would only repeat it and fail it for missing libraries (measured on the
-      # first run of this PR: "no Qt platform plugin could be initialized" in every leg).
+      # `-LE smoke` excludes the smoke-matrix cases (GL3Plus/legacy/Vulkan readback/
+      # Vulkan direct x Qt/SDL), which are not unit tests: they are registered here
+      # too (the runner image has xvfb-run), but these legs install no display/GL/
+      # Vulkan runtime - the `smoke` job owns the mandatory matrix (issue #99), and
+      # running the cases in four legs would only repeat them and fail them for
+      # missing libraries (measured on the first run: "no Qt platform plugin could
+      # be initialized" in every leg).
       - name: Unit tests (CTest)
         if: needs.validate.outputs.needs_ogre_qt == 'true'
         run: ctest --test-dir build --output-on-failure -LE smoke
@@ -550,14 +551,19 @@ jobs:
             "$RUNNER_TEMP/sdl2/SDL2-${SDL2_MINGW_VERSION}" \
             "$RUNNER_TEMP/vulkan/include"
 
-  # Headless smoke run (issue #4): the real binary on a virtual X server with Mesa
-  # software GL (llvmpipe), so the thing no unit test can reach - the QML overlay pump
-  # compositing into an Ogre texture (PLAN.md §7c) - is asserted automatically. The
-  # case itself is registered by CMake (`smoke_overlay_gl`: xvfb-run + `--frames 60
-  # --exit`, exit 0 only when the overlay produced a frame); this job supplies what the
-  # build legs deliberately do not: xvfb, the software GL stack, Qt's XCB runtime libs.
-  # A separate job rather than a step in the matrix: software GL has no place in four
-  # legs, and the log + frame artifacts belong to one run.
+  # Headless smoke matrix (issue #4; mandatory 1.0 renderer/host gate issue #99):
+  # the real binary on a virtual X server with Mesa software GL (llvmpipe) and
+  # software Vulkan (lavapipe), so the thing no unit test can reach - the QML
+  # overlay pump compositing into an Ogre texture (PLAN.md §7c) - is asserted
+  # automatically for every renderer/host combination the support matrix declares
+  # required: GL3Plus, legacy GL, Vulkan readback and Vulkan --direct, each with
+  # the Qt and SDL hosts (8 CTest cases). CMake registers the cases under
+  # xvfb-run and this job configures with OGREQML_REQUIRE_SMOKE_MATRIX=ON, so a
+  # missing xvfb/Vulkan/ICD/direct-backend dependency fails configure instead of
+  # shrinking the gate. This job supplies what the build legs deliberately do
+  # not: xvfb, the software GL/Vulkan stacks, Qt's XCB runtime libs and SDL's X11
+  # runtime. A separate job rather than a step in the matrix: software GL/Vulkan
+  # has no place in four legs, and the log + frame artifacts belong to one run.
   smoke:
     runs-on: ubuntu-26.04
     needs: [deps, validate, changes]
@@ -584,7 +590,10 @@ jobs:
       # - libegl-mesa0 + libglx-mesa0 + libgl1-mesa-dri: the EGL/GLX vendor libraries
       #   and the llvmpipe driver (`swrast_dri.so`). Ubuntu 26.04 has no
       #   `libegl1-mesa` (dropped after 22.04); `libegl-mesa0` is the replacement
-      #   (CI_PLAN §4).
+      #   (CI_PLAN §4),
+      # - mesa-vulkan-drivers + vulkan-tools: lavapipe (`lvp_icd.json`, pinned by
+      #   VK_ICD_FILENAMES below) for the Vulkan readback/direct matrix cases, and
+      #   the vulkaninfo probe. The package also ships hardware ICDs, hence the pin.
       - name: Install system packages
         run: |
           sudo apt-get update
@@ -596,6 +605,7 @@ jobs:
             libfreetype6-dev \
             libsdl2-dev libpugixml1v5 \
             xvfb x11-utils imagemagick mesa-utils \
+            mesa-vulkan-drivers vulkan-tools \
             libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
@@ -663,6 +673,7 @@ jobs:
           -DCMAKE_CXX_COMPILER=g++
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
+          -DOGREQML_REQUIRE_SMOKE_MATRIX=ON
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
 
@@ -678,12 +689,14 @@ jobs:
       # the leg's main external risk; the first CI run showed the DRI3 warning from every
       # render-system plugin load). The output is kept as an artifact next to the smoke
       # log so a red gate can be read without re-running anything.
-      - name: Probe the software GL stack (non-gating)
+      - name: Probe the software GL and Vulkan stacks (non-gating)
         run: |
           probe="$RUNNER_TEMP/probe.log"
           {
             echo "--- GLX: xvfb-run glxinfo -B ---"
             env LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a glxinfo -B
+            echo "--- Vulkan: vulkaninfo --summary (lavapipe) ---"
+            env VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json vulkaninfo --summary
             echo "--- EGL: init + pbuffer + core context ---"
             cat > "$RUNNER_TEMP/eglprobe.c" <<'EOS'
             #include <EGL/egl.h>
@@ -717,16 +730,44 @@ jobs:
           } > "$probe" 2>&1 || true
           cat "$probe"
 
-      # The gate. ctest's exit status is the app's verdict (`--exit` makes the process
-      # exit 0 only when the overlay pumped a frame), and the grep below guards the
-      # other way this could silently go green: a regex matching no test at all.
-      - name: Headless smoke run (CTest)
+      # The gate. Each case's exit status is the app's verdict (`--exit` makes the
+      # process exit 0 only when the overlay pumped a frame), its CTest PASS regex
+      # pins renderer + host + overlay path, and this step additionally checks the
+      # exact 8-case matrix before and after the run: a regex matching no test, a
+      # missing renderer/host combination, or a skipped case cannot go green.
+      - name: Headless smoke matrix (CTest)
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           set -o pipefail
-          ctest --test-dir build -R '^smoke_overlay_gl$' --output-on-failure 2>&1 |
+          expected="smoke_overlay_gl3plus_qt smoke_overlay_gl3plus_sdl
+                    smoke_overlay_legacy_gl_qt smoke_overlay_legacy_gl_sdl
+                    smoke_overlay_vulkan_readback_qt smoke_overlay_vulkan_readback_sdl
+                    smoke_overlay_vulkan_direct_qt smoke_overlay_vulkan_direct_sdl"
+          listed=$(ctest --test-dir build -N -L smoke |
+                   sed -n 's/^[[:space:]]*Test #[0-9][0-9]*:[[:space:]]*//p')
+          missing=0
+          for name in $expected; do
+            if ! printf '%s\n' "$listed" | grep -Fqx "$name"; then
+              echo "::error::mandatory smoke case $name is not registered"
+              missing=1
+            fi
+          done
+          count=$(printf '%s\n' "$listed" | grep -c . || true)
+          if [ "$count" -ne 8 ]; then
+            echo "::error::expected 8 smoke-matrix cases, found $count"
+            missing=1
+          fi
+          [ "$missing" -eq 0 ] || exit 1
+          ctest --test-dir build -L smoke --output-on-failure 2>&1 |
             tee "$RUNNER_TEMP/smoke.log"
-          grep -q '100% tests passed' "$RUNNER_TEMP/smoke.log" ||
-            { echo "::error::the smoke_overlay_gl case did not run or did not pass"; exit 1; }
+          grep -Eq '100% tests passed(, 0 tests failed)? out of 8' "$RUNNER_TEMP/smoke.log" ||
+            { echo "::error::the smoke matrix did not run or did not pass all 8 cases"; exit 1; }
+          if grep -Eq '\*\*\*Skipped|tests? skipped' "$RUNNER_TEMP/smoke.log"; then
+            echo "::error::a smoke-matrix case was skipped; skipped coverage does not pass the gate"
+            exit 1
+          fi
 
       # One frame with the overlay up, as an artifact for a human to look at - no
       # automated check ever reads it, and it is not the gate (the step above is), so a
@@ -826,9 +867,10 @@ jobs:
       - uses: actions/checkout@v5
 
       # Same runtime closure as the smoke job: the unit tests only need the
-      # build set, but smoke_overlay_gl runs the real binary under Xvfb with
-      # Mesa llvmpipe and Qt's XCB plugin, so xvfb/RunTime/GL/XCB packages are
-      # installed before configure (find_program(xvfb-run) registers the case).
+      # build set, but smoke_overlay_gl3plus_qt runs the real binary under
+      # Xvfb with Mesa llvmpipe and Qt's XCB plugin, so xvfb/RunTime/GL/XCB
+      # packages are installed before configure (find_program(xvfb-run)
+      # registers the case).
       - name: Install system packages
         run: |
           sudo apt-get update
@@ -940,14 +982,16 @@ jobs:
       # only the measured third-party process-exit cache (Ogre's EGL display
       # initialization in Mesa); the headless suite above runs without
       # suppressions, and the project's own leak found by issue #100 was fixed
-      # in QmlRenderTarget, not suppressed.
+      # in QmlRenderTarget, not suppressed. The case name is the GL3Plus+Qt
+      # member of the issue #99 renderer/host matrix (`smoke_overlay_gl`
+      # before that rename).
       - name: Headless GL smoke run (ASan/LSan/UBSan)
         run: |
           set -o pipefail
-          ctest --test-dir build -R '^smoke_overlay_gl$' --output-on-failure 2>&1 |
+          ctest --test-dir build -R '^smoke_overlay_gl3plus_qt$' --output-on-failure 2>&1 |
             tee "$RUNNER_TEMP/sanitize-smoke.log"
           grep -q '100% tests passed' "$RUNNER_TEMP/sanitize-smoke.log" ||
-            { echo "::error::the sanitized smoke_overlay_gl case did not run or did not pass"; exit 1; }
+            { echo "::error::the sanitized smoke_overlay_gl3plus_qt case did not run or did not pass"; exit 1; }
         env:
           LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.suppressions
 
@@ -1003,9 +1047,9 @@ jobs:
             libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xinput0 \
             libxcb-xkb1 libx11-xcb1 libxkbcommon0 libxkbcommon-x11-0
           # Beyond the build set: xvfb + the mesa EGL/GLX runtimes + Qt's xcb
-          # plugin runtime closure, so the smoke_overlay_gl CTest case is both
+          # plugin runtime closure, so the GL smoke-matrix cases are both
           # REGISTERED (find_program(xvfb-run) at configure) and runnable here -
-          # its gcda is what covers the component's GPU glue (see the coverage
+          # their gcda is what covers the component's GPU glue (see the coverage
           # step below; the runtime-set rationale is the smoke job's comment).
 
       # /opt/Qt and /usr/local/ogre must exist and be runner-owned BEFORE the
@@ -1112,12 +1156,13 @@ jobs:
 
       # Issue #3 coverage wiring: this is the one leg built with gcov
       # instrumentation, so its ctest run emits the .gcda data; gcovr turns it
-      # into Sonar's generic coverage format. This run includes the headless
-      # smoke case (only the `vulkan`-labelled cases stay out): the smoke run's
-      # gcda is what covers the component's GPU glue above the seam - the unit
-      # tests alone execute only the inline seam headers, the rest of the
-      # compiled component shows blank in the report (measurement setup and
-      # findings: PLAN.md §18). The smoke run EXECUTES demo/ code as the
+      # into Sonar's generic coverage format. This run includes the four GL
+      # smoke-matrix cases (only the `vulkan`-labelled cases stay out, since this
+      # leg installs no Vulkan driver): the smoke runs' gcda is what covers the
+      # component's GPU glue above the seam - the unit tests alone execute only
+      # the inline seam headers, the rest of the compiled component shows blank
+      # in the report (measurement setup and findings: PLAN.md §18). The smoke
+      # runs EXECUTE demo/ code as the
       # vehicle, but gcovr's filter and Sonar's coverage.exclusions keep the
       # demo itself out of the metric; uninstrumented Ogre/Qt code stays out
       # of the data altogether. negative_hits.warn_once_per_file: the threaded
@@ -1308,25 +1353,32 @@ jobs:
       - name: Verify all required jobs passed or were skipped
         run: |
           failed=0
+          # Sonar githubactions:S1192: the literal below is used five times.
+          SKIPPED=skipped
           for job in VALIDATE STYLE CHANGES DEPS BUILD MINGW SMOKE SANITIZE SONAR CLANG_TIDY; do
             result="${!job}"
             echo "$job=$result"
-            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+            if [ "$result" != "success" ] && [ "$result" != "$SKIPPED" ]; then
               echo "::error::$job did not pass ($result)"
               failed=1
             fi
           done
-          if [ "$MINGW" = "skipped" ] && [ "$CHANGES_OGREQML" = "true" ]; then
+          if [ "$MINGW" = "$SKIPPED" ] && [ "$CHANGES_OGREQML" = "true" ]; then
             echo "::error::MINGW was skipped although the component changed"
             failed=1
           fi
-          if [ "$SANITIZE" = "skipped" ] && [ "$CHANGES_BUILD" = "true" ] &&
+          if [ "$SANITIZE" = "$SKIPPED" ] && [ "$CHANGES_BUILD" = "true" ] &&
              [ "$NEEDS_OGRE_QT" = "true" ]; then
             echo "::error::SANITIZE was skipped although build inputs changed"
             failed=1
           fi
-          if [ "$CLANG_TIDY" = "skipped" ] && [ "$CHANGES_TIDY" = "true" ] && [ "$NEEDS_OGRE_QT" = "true" ]; then
+          if [ "$CLANG_TIDY" = "$SKIPPED" ] && [ "$CHANGES_TIDY" = "true" ] && [ "$NEEDS_OGRE_QT" = "true" ]; then
             echo "::error::CLANG_TIDY was skipped although the component/demo or tidy config changed"
+            failed=1
+          fi
+          if [ "$SMOKE" = "$SKIPPED" ] && [ "$CHANGES_BUILD" = "true" ] &&
+             [ "$NEEDS_OGRE_QT" = "true" ]; then
+            echo "::error::SMOKE was skipped although build inputs changed"
             failed=1
           fi
           echo "CHANGES_OGREQML=$CHANGES_OGREQML"

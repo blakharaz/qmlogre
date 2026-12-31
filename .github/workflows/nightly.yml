@@ -6,9 +6,12 @@
 #                          software Vulkan (lavapipe): readback path and the
 #                          opt-in --direct zero-copy path, each one run carrying
 #                          both the verdict (--frames/--exit) and a screenshot
-#                          artifact. Measured on the runner image in a container
-#                          before this workflow existed (PLAN.md §20): 60-frame
-#                          run 2 s, 600-frame run + grab 10 s, both paths PASSED.
+#                          artifact. The same paths are gated in ci.yml's smoke
+#                          matrix since issue #99; this nightly job keeps the
+#                          600-frame capture runs and the vulkaninfo probe.
+#                          Measured on the runner image in a container before
+#                          this workflow existed (PLAN.md §20): 60-frame run 2 s,
+#                          600-frame run + grab 10 s, both paths PASSED.
 #   2. toolchain-refresh - rebuild the frozen Qt + Ogre recipe (the toolchain.yml
 #                          one) against the *current* base image, with no caches,
 #                          then configure/build this repo and the unit tests
@@ -50,11 +53,10 @@ env:
   ICU73_DEB_SHA256: 2ae3e9cb9ff6999c856177c1c49473c4b0d45a41672aca62ed07bf52a2fb0c1d
 
 jobs:
-  # The software-Vulkan smoke: what the gating `smoke` job does for GL3Plus +
-  # llvmpipe, here for the Vulkan render system + lavapipe, both overlay paths.
-  # CI_PLAN §4: "software Vulkan on runners is flakier than software GL, so it
-  # earns coverage without blocking PRs" — that is why this job lives here and
-  # not in ci.yml.
+  # Software-Vulkan verdict + screenshot capture. The gating `smoke` matrix in
+  # ci.yml now runs Vulkan readback/direct under lavapipe too (issue #99); this
+  # job keeps the longer 600-frame capture runs, per-path log assertions and the
+  # vulkaninfo probe as nightly evidence. It stays non-gating by design (#8).
   vulkan-lavapipe:
     runs-on: ubuntu-26.04
     timeout-minutes: 30

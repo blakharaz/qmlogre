@@ -61,6 +61,12 @@ endif()
 # VK_NO_PROTOTYPES anyway), so libvulkan is needed for its headers only.
 # ---------------------------------------------------------------------------
 option(OGREQML_VULKAN_DIRECT "Build the zero-copy overlay path (Vulkan render system only)" ON)
+# The 1.0 smoke matrix is mandatory in CI, where every dependency the runs need is
+# installed. Locally the default (OFF) keeps a machine without xvfb-run or a Vulkan
+# driver able to configure; CI sets this ON so a missing dependency fails configure
+# instead of silently shrinking the matrix (PLAN.md §23).
+option(OGREQML_REQUIRE_SMOKE_MATRIX
+       "Fail configure when a mandatory renderer/host smoke dependency is unavailable" OFF)
 set(OGREQML_VULKAN_DIRECT_ENABLED OFF)
 if(OGREQML_VULKAN_DIRECT)
     # Optional dependency: pkg-config (when available) or CMake's FindVulkan
@@ -352,110 +358,171 @@ qt_add_resources(${PROJECT_NAME} "qml_overlay"
 endif() # OGREQML_BUILD_DEMO
 
 # ---------------------------------------------------------------------------
-# Headless smoke run (issue #4): the one thing the Qt-only suites in tests/ cannot
-# cover - that the QML overlay pump really composites into an Ogre texture - asserted
-# automatically by running the real binary on a virtual X server with Mesa software GL
-# (llvmpipe). `--frames 60 --exit` ends the run at the frame budget and its exit status
-# is the verdict: 0 only when the overlay produced at least one frame, 1 when the
-# render loop drew and the overlay never did (PLAN.md §7c's silent breakage).
-# `--no-media` because the CI toolchain installs no `Media/models` (measured from the
-# toolchain release tarball - `ogrehead.mesh` is simply not there) and the overlay needs
-# no Ogre media at all.
+# Headless smoke matrix (issue #4, mandatory 1.0 gate issue #99): the one thing
+# the Qt-only suites in tests/ cannot cover - that the QML overlay pump really
+# composites into an Ogre texture - asserted automatically by running the real
+# binary on a virtual X server with Mesa software GL (llvmpipe) and software
+# Vulkan where the renderer needs it. `--frames 60 --exit` ends the run at the
+# frame budget and its exit status is the verdict: 0 only when the overlay
+# produced at least one frame, 1 when the render loop drew and the overlay never
+# did (PLAN.md §7c's silent breakage). `--no-media` because the CI toolchain
+# installs no `Media/models` (measured from the toolchain release tarball -
+# `ogrehead.mesh` is simply not there) and the overlay needs no Ogre media.
 #
-# Registered only when xvfb-run exists: without a virtual display the case would fail
-# for the wrong reason, and on such a machine the GPU path is checked by hand through
-# ./run.sh. CI installs xvfb in a dedicated smoke job (which also captures a
-# screenshot artifact); the dev machine's ctest run does not include this case.
+# Every renderer/host combination the 1.0 support matrix declares required is a
+# separate CTest case: GL3Plus, legacy GL, Vulkan readback and Vulkan --direct,
+# each with the Qt xcb and SDL hosts (8 cases). Each case's PASS regex pins the
+# renderer, the window host and the overlay path from the run's own log, so a
+# wrong host, a silent renderer fallback or a --direct fallback to readback
+# fails the case even if the process exits 0. CTest ignores the exit status once
+# the PASS regex matches, so each case also runs through
+# scripts/smoke-wrapper.sh, which prints the command and appends
+# "smoke-wrapper: exit status N"; a second FAIL regex fails the case on any
+# nonzero N (the demo prints its verdict marker before teardown, so an
+# exit-time sanitizer report or a teardown crash would otherwise pass). There is
+# intentionally no SKIP_REGULAR_EXPRESSION: a case whose dependency is present
+# at configure time but cannot run fails instead of counting as skipped coverage.
+#
+# Registered when xvfb-run exists; the Vulkan cases add the ICD-manifest check
+# (Vulkan-Loader's DriverLoaderInterface: sysconf dir, each XDG_DATA_DIRS entry
+# and the per-user dir, plus /usr/local/share - covering what packages like CI's
+# mesa-vulkan-drivers install). A machine without xvfb-run or a Vulkan driver
+# keeps configuring locally (run ./run.sh by hand there); CI sets
+# OGREQML_REQUIRE_SMOKE_MATRIX=ON so a missing dependency fails configure and
+# cannot silently shrink the release gate.
 # ---------------------------------------------------------------------------
+if(OGREQML_REQUIRE_SMOKE_MATRIX AND NOT (OGREQML_BUILD_TESTS AND OGREQML_BUILD_DEMO))
+    message(FATAL_ERROR "ogreqml: OGREQML_REQUIRE_SMOKE_MATRIX=ON requires "
+                        "OGREQML_BUILD_TESTS=ON and OGREQML_BUILD_DEMO=ON")
+endif()
 if(OGREQML_BUILD_TESTS AND OGREQML_BUILD_DEMO)
     find_program(OGREQML_XVFB_RUN xvfb-run)
-    if(OGREQML_XVFB_RUN)
-        add_test(NAME smoke_overlay_gl
-                 COMMAND ${OGREQML_XVFB_RUN} -a
-                         $<TARGET_FILE:${PROJECT_NAME}>
-                         --renderer=3+ --no-media --frames=60 --exit)
-        # The GL combination run.sh exports: Ogre's GL3+ uses EGL, so Qt has to be
-        # forced onto EGL too, over X11 (see run.sh and PLAN.md §12).
-        # LIBGL_ALWAYS_SOFTWARE pins Mesa to llvmpipe: the case always runs on a
-        # virtual display, and without it Mesa first tries the DRI3 path the
-        # renderer's EGL support needs (measured in CI: every render-system plugin
-        # load logs "MESA-EGL: warning: DRI3 error: Could not get DRI3 device").
-        set_tests_properties(smoke_overlay_gl PROPERTIES
-            # OGREQML_DIRECT=0: the demo takes the zero-copy request from that
-            # environment variable too, so pin the readback path the case is
-            # about (the verdict counts pumped frames, not the path).
-            ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1;LIBGL_ALWAYS_SOFTWARE=1;OGREQML_DIRECT=0"
-            # Software GL draws this run in seconds; the ceiling only catches a run
-            # that hangs (a config dialog waiting for input, a dead windowing host).
-            TIMEOUT 180
-            LABELS "smoke")
 
-        # The same verdict on the two Vulkan paths (readback = VulkanBackend.cpp,
-        # --direct = VulkanDirectBackend.cpp). These runs are the only thing that
-        # ever executes those translation units (measured with a gcov-instrumented
-        # build on the dev machine; setup recorded in PLAN.md §18).
-        # Runtime gate: xvfb-run says nothing about Vulkan drivers, and the
-        # default local ctest run would turn a GL-only machine red at
-        # vkCreateInstance ("Found no drivers!", PLAN.md §18). Register only when
-        # an ICD manifest sits in a loader search location (Vulkan-Loader's
-        # DriverLoaderInterface: the sysconf dir, each XDG_DATA_DIRS entry and
-        # the per-user dir; the defaults cover what system packages like CI's
-        # mesa-vulkan-drivers install). A manifest still does not prove the ICD
-        # library loads, so the cases additionally SKIP (not fail) on the
-        # loader's "Found no drivers!" output - the environment missing, not
-        # the overlay failing; the smoke verdicts (exit 1 without a pumped
-        # frame, crash codes) stay untouched. The extra "vulkan" label keeps
-        # the cases out of the gating CI legs regardless: software Vulkan is
-        # proven on runners only by the non-gating nightly track (PLAN.md §20),
-        # and that build is not gcov-instrumented. OGREQML_DIRECT=0 on the
-        # readback case pins the path: the demo honours that variable, so an
-        # inherited OGREQML_DIRECT=1 would otherwise make this case run direct
-        # (the --direct sibling's CLI flag outranks the environment).
-        set(OGREQML_VULKAN_ICD_DIRS /etc/vulkan/icd.d /usr/local/share/vulkan/icd.d
-                                    /usr/share/vulkan/icd.d)
-        string(REPLACE ":" ";" _ogreqml_xdg_data_dirs "$ENV{XDG_DATA_DIRS}")
-        foreach(_ogreqml_xdg_dir IN LISTS _ogreqml_xdg_data_dirs)
-            if(_ogreqml_xdg_dir)
-                list(APPEND OGREQML_VULKAN_ICD_DIRS "${_ogreqml_xdg_dir}/vulkan/icd.d")
-            endif()
-        endforeach()
-        if(DEFINED ENV{HOME})
-            list(APPEND OGREQML_VULKAN_ICD_DIRS "$ENV{HOME}/.local/share/vulkan/icd.d")
+    set(OGREQML_VULKAN_ICD_DIRS /etc/vulkan/icd.d /usr/local/share/vulkan/icd.d
+                                /usr/share/vulkan/icd.d)
+    string(REPLACE ":" ";" _ogreqml_xdg_data_dirs "$ENV{XDG_DATA_DIRS}")
+    foreach(_ogreqml_xdg_dir IN LISTS _ogreqml_xdg_data_dirs)
+        if(_ogreqml_xdg_dir)
+            list(APPEND OGREQML_VULKAN_ICD_DIRS "${_ogreqml_xdg_dir}/vulkan/icd.d")
         endif()
-        set(OGREQML_VULKAN_ICD_MANIFESTS "")
-        foreach(_ogreqml_icd_dir IN LISTS OGREQML_VULKAN_ICD_DIRS)
-            file(GLOB _ogreqml_icd_manifests "${_ogreqml_icd_dir}/*.json")
-            list(APPEND OGREQML_VULKAN_ICD_MANIFESTS ${_ogreqml_icd_manifests})
-        endforeach()
-        if(OGREQML_VULKAN_ICD_MANIFESTS)
-            add_test(NAME smoke_overlay_vulkan
-                     COMMAND ${OGREQML_XVFB_RUN} -a
-                             $<TARGET_FILE:${PROJECT_NAME}>
-                             --renderer=Vulkan --no-media --frames=60 --exit)
-            set_tests_properties(smoke_overlay_vulkan PROPERTIES
-                ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1;OGREQML_DIRECT=0"
-                SKIP_REGULAR_EXPRESSION "Found no drivers"
-                TIMEOUT 180
-                LABELS "smoke;vulkan")
-            if(OGREQML_VULKAN_DIRECT_ENABLED)
-                add_test(NAME smoke_overlay_vulkan_direct
-                         COMMAND ${OGREQML_XVFB_RUN} -a
-                                 $<TARGET_FILE:${PROJECT_NAME}>
-                                 --renderer=Vulkan --direct --no-media --frames=60 --exit)
-                set_tests_properties(smoke_overlay_vulkan_direct PROPERTIES
-                    ENVIRONMENT "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;QT_ASSUME_STDERR_HAS_CONSOLE=1"
-                    SKIP_REGULAR_EXPRESSION "Found no drivers"
-                    TIMEOUT 180
-                    LABELS "smoke;vulkan")
+    endforeach()
+    if(DEFINED ENV{HOME})
+        list(APPEND OGREQML_VULKAN_ICD_DIRS "$ENV{HOME}/.local/share/vulkan/icd.d")
+    endif()
+    set(OGREQML_VULKAN_ICD_MANIFESTS "")
+    foreach(_ogreqml_icd_dir IN LISTS OGREQML_VULKAN_ICD_DIRS)
+        file(GLOB _ogreqml_icd_manifests "${_ogreqml_icd_dir}/*.json")
+        list(APPEND OGREQML_VULKAN_ICD_MANIFESTS ${_ogreqml_icd_manifests})
+    endforeach()
+
+    if(OGREQML_REQUIRE_SMOKE_MATRIX)
+        set(_ogreqml_missing_smoke_deps "")
+        if(NOT OGREQML_XVFB_RUN)
+            list(APPEND _ogreqml_missing_smoke_deps "xvfb-run was not found")
+        endif()
+        if(NOT OGREQML_VULKAN_ICD_MANIFESTS)
+            list(APPEND _ogreqml_missing_smoke_deps
+                 "no Vulkan ICD manifest was found (install a Vulkan driver, e.g. mesa-vulkan-drivers)")
+        endif()
+        if(NOT OGREQML_VULKAN_DIRECT_ENABLED)
+            list(APPEND _ogreqml_missing_smoke_deps "OGREQML_VULKAN_DIRECT is disabled or the Vulkan headers were not found")
+        endif()
+        if(_ogreqml_missing_smoke_deps)
+            list(JOIN _ogreqml_missing_smoke_deps "; " _ogreqml_missing_smoke_text)
+            message(FATAL_ERROR "ogreqml: OGREQML_REQUIRE_SMOKE_MATRIX=ON but the mandatory "
+                                "renderer/host smoke matrix cannot run: ${_ogreqml_missing_smoke_text}")
+        endif()
+    endif()
+
+    if(OGREQML_XVFB_RUN)
+        # The environment run.sh exports for the GL/EGL pairing (Ogre's GL3+ uses
+        # EGL on top of an X11 window, so Qt is forced onto EGL too - PLAN.md §12),
+        # plus SDL's X11 driver and Mesa's software GL pin (without it Mesa first
+        # tries the DRI3 path the renderer's EGL support needs; measured in CI:
+        # every render-system plugin load logs "MESA-EGL: warning: DRI3 error:
+        # Could not get DRI3 device"). OGREQML_DIRECT=0 pins the readback cases:
+        # the demo honours that variable too, so an inherited OGREQML_DIRECT=1
+        # would otherwise make the readback case run direct (the --direct flag of
+        # the direct cases outranks the environment).
+        set(OGREQML_SMOKE_ENV "QT_QPA_PLATFORM=xcb;EGL_PLATFORM=x11;QT_XCB_GL_INTEGRATION=xcb_egl;SDL_VIDEODRIVER=x11;QT_ASSUME_STDERR_HAS_CONSOLE=1;LIBGL_ALWAYS_SOFTWARE=1;OGREQML_DIRECT=0")
+
+        function(ogreqml_add_smoke_case name renderer host overlay_path expected_renderer labels)
+            if(host STREQUAL "sdl")
+                set(host_label "SDL")
+            else()
+                set(host_label "Qt")
             endif()
-        else()
+            set(_smoke_args "--renderer=${renderer}" "--windowing=${host}")
+            if(overlay_path STREQUAL "direct")
+                list(APPEND _smoke_args "--direct")
+            endif()
+            add_test(NAME ${name}
+                     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/smoke-wrapper.sh
+                             ${OGREQML_XVFB_RUN} -a
+                             $<TARGET_FILE:${PROJECT_NAME}>
+                             ${_smoke_args}
+                             --no-media --frames=60 --exit)
+            # One regex covers the whole expected run: CTest's PASS regex matches
+            # across output lines, and requiring all three markers keeps the
+            # expected renderer, host and overlay path from slipping silently.
+            #
+            # CTest ignores the process exit status once the PASS regex matches
+            # (measured with CMake 4.5.2: matching output + exit 1 => Passed),
+            # and the demo prints "Smoke run PASSED" before teardown - so a
+            # nonzero exit after the marker (a sanitizer leak report at process
+            # exit, a teardown crash, an xvfb-run failure) must not pass. The
+            # wrapper prints the command, lets all output through and appends
+            # "smoke-wrapper: exit status N"; the second FAIL regex turns any
+            # nonzero N into a failure (decimal statuses have no leading zero,
+            # so [1-9] catches every nonzero value). See scripts/smoke-wrapper.sh.
+            set_tests_properties(${name} PROPERTIES
+                ENVIRONMENT "${OGREQML_SMOKE_ENV}"
+                PASS_REGULAR_EXPRESSION "Using render system ${expected_renderer} with ${host_label} windowing.*Overlay path: ${overlay_path}.*Smoke run PASSED"
+                FAIL_REGULAR_EXPRESSION "failed to initialize the QML overlay;smoke-wrapper: exit status [1-9]"
+                # Software GL draws this run in seconds; the ceiling only catches a
+                # run that hangs (a config dialog waiting for input, a dead host).
+                TIMEOUT 180
+                LABELS "${labels}")
+        endfunction()
+
+        # The 1.0 support matrix (issue #99): all eight renderer/host combinations.
+        ogreqml_add_smoke_case(smoke_overlay_gl3plus_qt
+                               "3+" qt readback "OpenGL 3\\+ Rendering Subsystem" "smoke")
+        ogreqml_add_smoke_case(smoke_overlay_gl3plus_sdl
+                               "3+" sdl readback "OpenGL 3\\+ Rendering Subsystem" "smoke")
+        ogreqml_add_smoke_case(smoke_overlay_legacy_gl_qt
+                               "OpenGL Rendering Subsystem" qt readback
+                               "OpenGL Rendering Subsystem" "smoke")
+        ogreqml_add_smoke_case(smoke_overlay_legacy_gl_sdl
+                               "OpenGL Rendering Subsystem" sdl readback
+                               "OpenGL Rendering Subsystem" "smoke")
+
+        if(OGREQML_VULKAN_ICD_MANIFESTS)
+            ogreqml_add_smoke_case(smoke_overlay_vulkan_readback_qt
+                                   "Vulkan" qt readback "Vulkan Rendering Subsystem"
+                                   "smoke;vulkan")
+            ogreqml_add_smoke_case(smoke_overlay_vulkan_readback_sdl
+                                   "Vulkan" sdl readback "Vulkan Rendering Subsystem"
+                                   "smoke;vulkan")
+            if(OGREQML_VULKAN_DIRECT_ENABLED)
+                ogreqml_add_smoke_case(smoke_overlay_vulkan_direct_qt
+                                       "Vulkan" qt direct "Vulkan Rendering Subsystem"
+                                       "smoke;vulkan")
+                ogreqml_add_smoke_case(smoke_overlay_vulkan_direct_sdl
+                                       "Vulkan" sdl direct "Vulkan Rendering Subsystem"
+                                       "smoke;vulkan")
+            elseif(NOT OGREQML_REQUIRE_SMOKE_MATRIX)
+                message(STATUS "ogreqml: OGREQML_VULKAN_DIRECT is disabled - the Vulkan direct "
+                               "smoke cases are not registered")
+            endif()
+        elseif(NOT OGREQML_REQUIRE_SMOKE_MATRIX)
             message(STATUS "ogreqml: no Vulkan ICD manifest in the loader's search dirs "
                            "(/etc, /usr/local/share, /usr/share and XDG_DATA_DIRS entries) - "
                            "the Vulkan smoke cases are not registered "
                            "(install a Vulkan driver, e.g. mesa-vulkan-drivers, to get them)")
         endif()
-    else()
-        message(STATUS "ogreqml: no xvfb-run found - the headless smoke case is not registered "
+    elseif(NOT OGREQML_REQUIRE_SMOKE_MATRIX)
+        message(STATUS "ogreqml: no xvfb-run found - the headless smoke matrix is not registered "
                        "(run ./run.sh to check the overlay on a real display)")
     endif()
 endif()
