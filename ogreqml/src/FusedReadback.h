@@ -54,9 +54,9 @@ public:
     /// texture allocation. Implementations go through copyFrameRows().
     virtual void writeFrame(const unsigned char* staging, int width, int height) = 0;
 
-    /// Unlocks the region - the publish. Only ever called after lockFrame()
-    /// succeeded; after writeFrame() ran, except on the lock-failure path where
-    /// it balances the refused lock.
+    /// Unlocks the region - the publish. On the success path it runs after
+    /// writeFrame() with a complete frame; on the lock-failure path it runs
+    /// without a write to balance the refused lock.
     virtual void unlockFrame() = 0;
 };
 
@@ -97,16 +97,17 @@ template <typename ReadFrame, typename ActivateOgre>
 FusedReadbackResult runFusedReadback(IFusedDestination& destination, unsigned char* staging, int width, int height,
                                      ReadFrame&& readFrame, ActivateOgre&& activateOgre)
 {
+    using enum FusedReadbackResult;
     if (!std::forward<ReadFrame>(readFrame)(staging))
-        return FusedReadbackResult::ReadFailed;
+        return ReadFailed;
     if (!std::forward<ActivateOgre>(activateOgre)())
-        return FusedReadbackResult::ActivateFailed;
+        return ActivateFailed;
     if (!destination.lockFrame(width, height))
     {
         destination.unlockFrame(); // balance the refused lock; nothing was written
-        return FusedReadbackResult::LockFailed;
+        return LockFailed;
     }
     destination.writeFrame(staging, width, height);
     destination.unlockFrame(); // the publish: a complete frame, both stages green
-    return FusedReadbackResult::Published;
+    return Published;
 }

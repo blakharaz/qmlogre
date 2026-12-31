@@ -3330,6 +3330,25 @@ smoke legs (the 8-case matrix of §23 is on main since PR #108, but not run
 locally - no `xvfb-run` on this box - and neither leg runs the changed fused
 path).
 
+**Rebase on main and first CI round (PR #112):** CI passed every
+build/smoke/sanitize/clang-tidy job but failed the Sonar gate on `10 New issues`
+- all style findings in the new code: S6177 (`using enum`) in
+`runFusedReadback`, S3608/S5019 (default `[&]` lambda captures) and S6004
+(switch init-statement) in `QtGlBackend::readbackInto()`, S5414 (mixed
+public/private data in `FakeDestination`) and S6003 (`push_back`) in the test.
+Fixed with `using enum FusedReadbackResult`, explicit captures
+(`[this, w, h, stagingRowBytes]`, `[this]`), a switch init-statement, an
+all-public `FakeDestination` (matching `FakeFenceQueue` in
+test_direct_fence_gate.cpp) and `emplace_back`. Rebased on main (PRs #108/#111
+landed; the only conflict was the appended PLAN.md section - §23 kept, §24
+renumbered/updated). Post-rebase measurements: `ctest` **30/30 passed** (1.15 s -
+#111's direct fence-gate suite joined); smoke `--renderer='3+'` and
+`--renderer=vulkan` both exit 0 with `Smoke run PASSED : 60 composited frames, 4
+overlay frames (budget 60)`, `Overlay path:` logged, no `failed to initialize
+the QML overlay`; `clang-format --dry-run --Werror` clean under the CI-pinned
+21.1.8 (`ubuntu:26.04` container); clang-tidy **28 translation unit(s) clean**
+(clang 23.1.7, Debug shared, after the fixes).
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there

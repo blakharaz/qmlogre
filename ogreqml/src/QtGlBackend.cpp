@@ -462,11 +462,11 @@ bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
         mFusedReadBuf.resize(bytes);
 
     PixelBufferDestination destination(buf);
-    const FusedReadbackResult result = runFusedReadback(
-        destination, reinterpret_cast<unsigned char*>(mFusedReadBuf.data()), w, h, [&](unsigned char* staging)
-        { return readFboRect(staging, w, h, stagingRowBytes); }, [&] { return activateOgreContext(); });
-
-    switch (result)
+    switch (const FusedReadbackResult result = runFusedReadback(
+                destination, reinterpret_cast<unsigned char*>(mFusedReadBuf.data()), w, h,
+                [this, w, h, stagingRowBytes](unsigned char* staging)
+                { return readFboRect(staging, w, h, stagingRowBytes); }, [this] { return activateOgreContext(); });
+            result)
     {
     case FusedReadbackResult::Published:
         return true;

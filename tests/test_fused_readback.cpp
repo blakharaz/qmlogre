@@ -62,20 +62,21 @@ namespace
         return QByteArray(size_t(bytes), kSentinel);
     }
 
-    /// Fake IFusedDestination: records lock/write/unlock in `ops` and keeps the
-    /// "texture" memory sentinel-filled, so anything published before the write
-    /// stage - or written at all on a failed attempt - is visible in `memory`.
+    /// Fake IFusedDestination: records lock/write/unlock in `opsLog` and keeps
+    /// the "texture" memory sentinel-filled, so anything published before the
+    /// write stage - or written at all on a failed attempt - is visible in
+    /// `memory`.
     class FakeDestination : public IFusedDestination
     {
     public:
         FakeDestination(int dstRowBytes, int height, Ops& ops)
-            : memory(size_t(dstRowBytes) * height, kSentinel), mOps(ops), mDstRowBytes(dstRowBytes)
+            : memory(size_t(dstRowBytes) * height, kSentinel), opsLog(ops), rowBytes(dstRowBytes)
         {
         }
 
         bool lockFrame(int width, int height) override
         {
-            mOps.push_back("lock");
+            opsLog.emplace_back("lock");
             ++lockCalls;
             lockedWidth = width;
             lockedHeight = height;
@@ -84,17 +85,16 @@ namespace
 
         void writeFrame(const unsigned char* staging, int width, int height) override
         {
-            mOps.push_back("write");
+            opsLog.emplace_back("write");
             ++writeCalls;
             // The backend adapter copies through copyFrameRows(); the fake does
             // the same, so the published bytes are checkable.
-            copyFrameRows(reinterpret_cast<unsigned char*>(memory.data()), size_t(mDstRowBytes), staging, width,
-                          height);
+            copyFrameRows(reinterpret_cast<unsigned char*>(memory.data()), size_t(rowBytes), staging, width, height);
         }
 
         void unlockFrame() override
         {
-            mOps.push_back("unlock");
+            opsLog.emplace_back("unlock");
             ++unlockCalls;
         }
 
@@ -105,10 +105,8 @@ namespace
         int lockedHeight = 0;
         bool lockFails = false;
         QByteArray memory;
-
-    private:
-        Ops& mOps;
-        int mDstRowBytes = 0;
+        Ops& opsLog;
+        int rowBytes = 0;
     };
 
     /// The read/activate pair every attempt runs with: the read copies `frame`
@@ -126,7 +124,7 @@ namespace
         {
             return [this](unsigned char* dst)
             {
-                ops->push_back("read");
+                ops->emplace_back("read");
                 if (!*readOk)
                 {
                     std::memset(dst, 0x11, size_t(kWidth) * 4); // one row of garbage
@@ -141,7 +139,7 @@ namespace
         {
             return [this]
             {
-                ops->push_back("activate");
+                ops->emplace_back("activate");
                 return *activateOk;
             };
         }
