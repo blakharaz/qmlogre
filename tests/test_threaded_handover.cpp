@@ -20,6 +20,73 @@
 
 #include "ThreadedHandover.h"
 
+namespace
+{
+    constexpr int kHandoverFrames = 10000;
+
+    void produceHandoverFrames(ThreadedHandover& flow, std::atomic<bool>& producerDone, std::atomic<int>& failures,
+                               std::atomic<int>& published)
+    {
+        for (int i = 0; i < kHandoverFrames; ++i)
+        {
+            std::optional<AcquireToken> token;
+            while (!(token = flow.acquireForWriting()).has_value())
+                std::this_thread::yield();
+            if (const SlotRecord record = flow.slot(token->slot);
+                record.phase != SlotPhase::Producing || record.stamp != token->stamp)
+            {
+                ++failures;
+            }
+            // Mix in aborts so the producer exercises both return paths while the
+            // consumer is actively scanning the same slots.
+            if (i % 64 == 0)
+            {
+                if (!flow.abort(*token))
+                    ++failures;
+            }
+            else if (flow.publish(*token))
+            {
+                ++published;
+            }
+            else
+            {
+                ++failures;
+            }
+        }
+        producerDone.store(true);
+    }
+
+    void consumeHandoverFrames(ThreadedHandover& flow, const std::atomic<bool>& producerDone,
+                               std::atomic<int>& failures, std::atomic<int>& completed)
+    {
+        std::uint64_t lastSequence = 0;
+        while (true)
+        {
+            auto frame = flow.claimNewest();
+            if (!frame)
+            {
+                if (!producerDone.load())
+                {
+                    std::this_thread::yield();
+                    continue;
+                }
+                // Re-check after observing producerDone: the last publish may have
+                // landed between the first claim and the flag load.
+                frame = flow.claimNewest();
+                if (!frame)
+                    break;
+            }
+            if (frame->sequence <= lastSequence)
+                ++failures;
+            lastSequence = frame->sequence;
+            if (flow.complete(*frame))
+                ++completed;
+            else
+                ++failures;
+        }
+    }
+} // namespace
+
 class TestThreadedHandover : public QObject
 {
     Q_OBJECT
@@ -295,71 +362,16 @@ private slots:
         // but the slot records are shared state - TSan must see synchronization
         // around them (issue #101), and ownership must stay exclusive under the
         // interleaving.
-        constexpr int frames = 10000;
         ThreadedHandover flow(2);
         std::atomic<bool> producerDone{false};
         std::atomic<int> failures{0};
         std::atomic<int> published{0};
         std::atomic<int> completed{0};
 
-        std::jthread producer(
-            [&]
-            {
-                for (int i = 0; i < frames; ++i)
-                {
-                    std::optional<AcquireToken> token;
-                    while (!(token = flow.acquireForWriting()).has_value())
-                        std::this_thread::yield();
-                    const SlotRecord record = flow.slot(token->slot);
-                    if (record.phase != SlotPhase::Producing || record.stamp != token->stamp)
-                        ++failures;
-                    // Mix in aborts so the producer exercises both return paths
-                    // while the consumer is actively scanning the same slots.
-                    if (i % 64 == 0)
-                    {
-                        if (!flow.abort(*token))
-                            ++failures;
-                    }
-                    else if (flow.publish(*token))
-                    {
-                        ++published;
-                    }
-                    else
-                    {
-                        ++failures;
-                    }
-                }
-                producerDone.store(true);
-            });
-        std::jthread consumer(
-            [&]
-            {
-                std::uint64_t lastSequence = 0;
-                while (true)
-                {
-                    auto frame = flow.claimNewest();
-                    if (!frame)
-                    {
-                        if (!producerDone.load())
-                        {
-                            std::this_thread::yield();
-                            continue;
-                        }
-                        // Re-check after observing producerDone: the last publish
-                        // may have landed between the first claim and the flag load.
-                        frame = flow.claimNewest();
-                        if (!frame)
-                            break;
-                    }
-                    if (frame->sequence <= lastSequence)
-                        ++failures;
-                    lastSequence = frame->sequence;
-                    if (flow.complete(*frame))
-                        ++completed;
-                    else
-                        ++failures;
-                }
-            });
+        std::jthread producer([&flow, &producerDone, &failures, &published]
+                              { produceHandoverFrames(flow, producerDone, failures, published); });
+        std::jthread consumer([&flow, &producerDone, &failures, &completed]
+                              { consumeHandoverFrames(flow, producerDone, failures, completed); });
         producer.join();
         consumer.join();
 

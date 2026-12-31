@@ -89,23 +89,40 @@ struct HandoverFrame
 /// shared state, not just the stamps.
 class ThreadedHandover
 {
+private:
+    struct MoveState
+    {
+        std::vector<SlotRecord> records;
+        std::uint64_t lastSequence;
+        int dropped;
+    };
+
+    static MoveState takeMoveState(ThreadedHandover& other)
+    {
+        std::scoped_lock lock(other.mutex_);
+        return MoveState{std::move(other.slots_), other.lastSequence_, other.dropped_};
+    }
+
+    explicit ThreadedHandover(MoveState state)
+        : slots_(std::move(state.records)), lastSequence_(state.lastSequence), dropped_(state.dropped)
+    {
+    }
+
 public:
     explicit ThreadedHandover(int slotCount = 2) : slots_(std::size_t(clampCount(slotCount)))
     {
         refreshIndexes();
     }
 
+    ~ThreadedHandover() = default;
+
     /// Not copyable: a copy would duplicate the `Producing` records - stamps included -
     /// and then accept the original's tokens. Moving relocates the machine instead, under
     /// both mutexes so a concurrent access on either side cannot observe a half-move.
     ThreadedHandover(const ThreadedHandover&) = delete;
     ThreadedHandover& operator=(const ThreadedHandover&) = delete;
-    ThreadedHandover(ThreadedHandover&& other) noexcept
+    ThreadedHandover(ThreadedHandover&& other) noexcept : ThreadedHandover(takeMoveState(other))
     {
-        std::scoped_lock lock(other.mutex_);
-        slots_ = std::move(other.slots_);
-        lastSequence_ = other.lastSequence_;
-        dropped_ = other.dropped_;
     }
     ThreadedHandover& operator=(ThreadedHandover&& other) noexcept
     {

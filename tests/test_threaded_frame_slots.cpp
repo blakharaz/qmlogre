@@ -11,6 +11,96 @@
 
 #include "ThreadedFrameSlots.h"
 
+namespace
+{
+    constexpr int kFrameSlotFrames = 5000;
+    constexpr int kFrameWidth = 16;
+    constexpr int kFrameHeight = 8;
+
+    bool framePixelsAreUniform(const QImage& image)
+    {
+        const QRgb expected = image.pixel(0, 0);
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (image.pixel(x, y) != expected)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    void produceFrameSlotFrames(ThreadedFrameSlots& frameSlots, std::atomic<bool>& producerDone,
+                                std::atomic<int>& failures, std::atomic<int>& published)
+    {
+        for (int i = 0; i < kFrameSlotFrames; ++i)
+        {
+            QImage source(kFrameWidth, kFrameHeight, QImage::Format_ARGB32_Premultiplied);
+            source.fill(QColor((i * 37) % 256, (i * 17) % 256, (i * 7) % 256));
+            std::optional<AcquireToken> token;
+            while (!(token = frameSlots.acquireForWriting()).has_value())
+                std::this_thread::yield();
+            if (!frameSlots.write(*token, source))
+            {
+                ++failures;
+                frameSlots.abort(*token);
+                continue;
+            }
+            if (!frameSlots.publish(*token))
+            {
+                ++failures;
+                frameSlots.abort(*token);
+                continue;
+            }
+            ++published;
+        }
+        producerDone.store(true);
+    }
+
+    void consumeFrameSlotFrame(ThreadedFrameSlots& frameSlots, const HandoverFrame& frame, std::uint64_t& lastSequence,
+                               std::atomic<int>& failures, std::atomic<int>& completed)
+    {
+        if (frame.sequence <= lastSequence)
+            ++failures;
+        lastSequence = frame.sequence;
+        if (const QImage image = frameSlots.copy(frame);
+            image.isNull() || image.size() != QSize(kFrameWidth, kFrameHeight) ||
+            image.format() != QImage::Format_ARGB32_Premultiplied || !framePixelsAreUniform(image))
+        {
+            ++failures;
+        }
+        if (frameSlots.complete(frame))
+            ++completed;
+        else
+            ++failures;
+    }
+
+    void consumeFrameSlotFrames(ThreadedFrameSlots& frameSlots, const std::atomic<bool>& producerDone,
+                                std::atomic<int>& failures, std::atomic<int>& completed)
+    {
+        std::uint64_t lastSequence = 0;
+        while (true)
+        {
+            auto frame = frameSlots.claimNewest();
+            if (!frame)
+            {
+                if (!producerDone.load())
+                {
+                    std::this_thread::yield();
+                    continue;
+                }
+                // Re-check after observing producerDone: the last publish may have
+                // landed between the first claim and the flag load.
+                frame = frameSlots.claimNewest();
+                if (!frame)
+                    break;
+            }
+            consumeFrameSlotFrame(frameSlots, *frame, lastSequence, failures, completed);
+        }
+    }
+} // namespace
+
 class TestThreadedFrameSlots : public QObject
 {
     Q_OBJECT
@@ -131,92 +221,17 @@ private slots:
         // scene thread claims, copies and completes. Resize reallocation is out
         // of scope here; the shared slot buffers and phase records must stay
         // synchronized without a torn payload or a lost completion (issue #101).
-        constexpr int frames = 5000;
         ThreadedFrameSlots frameSlots(2);
-        frameSlots.resize(16, 8);
+        frameSlots.resize(kFrameWidth, kFrameHeight);
         std::atomic<bool> producerDone{false};
         std::atomic<int> failures{0};
         std::atomic<int> published{0};
         std::atomic<int> completed{0};
 
-        std::jthread producer(
-            [&]
-            {
-                for (int i = 0; i < frames; ++i)
-                {
-                    QImage source(16, 8, QImage::Format_ARGB32_Premultiplied);
-                    source.fill(QColor((i * 37) % 256, (i * 17) % 256, (i * 7) % 256));
-                    std::optional<AcquireToken> token;
-                    while (!(token = frameSlots.acquireForWriting()).has_value())
-                        std::this_thread::yield();
-                    if (!frameSlots.write(*token, source))
-                    {
-                        ++failures;
-                        frameSlots.abort(*token);
-                        continue;
-                    }
-                    if (!frameSlots.publish(*token))
-                    {
-                        ++failures;
-                        frameSlots.abort(*token);
-                        continue;
-                    }
-                    ++published;
-                }
-                producerDone.store(true);
-            });
-        std::jthread consumer(
-            [&]
-            {
-                std::uint64_t lastSequence = 0;
-                const auto consume = [&](const HandoverFrame& frame)
-                {
-                    if (frame.sequence <= lastSequence)
-                        ++failures;
-                    lastSequence = frame.sequence;
-                    const QImage image = frameSlots.copy(frame);
-                    if (image.isNull() || image.size() != QSize(16, 8) ||
-                        image.format() != QImage::Format_ARGB32_Premultiplied)
-                    {
-                        ++failures;
-                    }
-                    else
-                    {
-                        const auto* pixels = reinterpret_cast<const QRgb*>(image.constBits());
-                        const QRgb expected = pixels[0];
-                        for (qsizetype p = 1; p < image.width() * image.height(); ++p)
-                        {
-                            if (pixels[p] != expected)
-                            {
-                                ++failures;
-                                break;
-                            }
-                        }
-                    }
-                    if (frameSlots.complete(frame))
-                        ++completed;
-                    else
-                        ++failures;
-                };
-                while (true)
-                {
-                    auto frame = frameSlots.claimNewest();
-                    if (!frame)
-                    {
-                        if (!producerDone.load())
-                        {
-                            std::this_thread::yield();
-                            continue;
-                        }
-                        // Re-check after observing producerDone: the last publish
-                        // may have landed between the first claim and the flag load.
-                        frame = frameSlots.claimNewest();
-                        if (!frame)
-                            break;
-                    }
-                    consume(*frame);
-                }
-            });
+        std::jthread producer([&frameSlots, &producerDone, &failures, &published]
+                              { produceFrameSlotFrames(frameSlots, producerDone, failures, published); });
+        std::jthread consumer([&frameSlots, &producerDone, &failures, &completed]
+                              { consumeFrameSlotFrames(frameSlots, producerDone, failures, completed); });
         producer.join();
         consumer.join();
 
