@@ -3435,6 +3435,62 @@ the QML overlay`; `clang-format --dry-run --Werror` clean under the CI-pinned
 21.1.8 (`ubuntu:26.04` container); clang-tidy **28 translation unit(s) clean**
 (clang 23.1.7, Debug shared, after the fixes).
 
+### 25. 1.0: Safe C++ pilot and scoped check-only gate (issue #106, review pending)
+
+Measured 2026-12-31 on Linux x86-64 with the pinned alpha release
+`safe-c-v0.5.32` (`Safe C 0.5.32 clang version 24.0.0git`, commit
+`b689a335a8b52cfeec7b51e68724de74de944c06`, prerelease 2026-12-28), unpacked
+into `/tmp/opencode/safec-v0.5.32` (isolated, no system install). Linux package
+requires glibc ≥ 2.35; SHA-256 pins for both assets are in
+`docs/SAFE_CXX_PILOT.md` and enforced by `scripts/check-safe-cxx.py`.
+
+Pilot helper `ogreqml/src/RenderTargetRules.h` (135 lines, Qt/Ogre-free),
+one-line stdin TU:
+`safec++ -fsafe-cxx -fsyntax-only -fsafe-c-bounds=proven -std=c++20 -ferror-limit=0 -I<repo>/ogreqml/src -x c++ -` → **exit 0, 0 errors, 0 warnings, 1 file checked, 0 rewrites/annotations/`__unsafe`**.
+Flag facts: `-fsyntax-only` without `-fsafe-c-bounds=proven|runtime` exits 2
+("say how indexes are checked"); `-ferror-limit=0` removes Clang's 20-error cap;
+passing the header directly with `-x c++` emits one
+`-Wpragma-once-outside-header` warning, avoided by the stdin TU.
+
+Sweep of all 13 headers under `ogreqml/src/` without direct Qt/Ogre/Vulkan includes, with those flags plus `-Iogreqml/include`:
+**8/13 exit 0 with 0 errors** (`RenderTargetRules`, `OverlayNaming`,
+`PanelMaterialRules`, `DirectFenceGate`, `DirectHandover`, `HostPumpRules`,
+`SwapchainLogRules`, `ThreadedFramePump`), **3 pure helpers fail with 19 diagnostics**:
+`PixelLayout.h` 4 (`SCX0055` ×2, `SCX0036` ×2), `FusedReadback.h` 3 (`SCX0028`
+`memcpy`, `SCX0055` ×2), `ThreadedHandover.h` 12 (`SCX0228` ×5, `SCX0026` ×3,
+`SCX0030` ×2, `SCX0056` ×2), and **2 uncheckable** (`GlBackend.h`,
+`VulkanBackend.h`: `OverlayBackend.h:3:10: fatal error: 'QImage' file not found`,
+Qt 6.8+ include tree absent on this box). The authoritative table is in
+`docs/SAFE_CXX_PILOT.md` §3.
+
+Qt boundary probes: with `-I` on Qt6Core, `OverlayScaling.h` produced errors
+inside Qt's headers (`SCX0225`, `SCX0014`, `SCX0016`, `SCX0173`, `SCX0028`),
+stopped at `-ferror-limit=20`; with `-isystem` + `-fapinotes`, third-party
+header errors disappeared but first-party `OverlayScaling.h` hit 30 errors at
+`-ferror-limit=30` (`SCX0028` for `QString`/`QList`/`toLower`, `SCX0177`/
+`SCX0180` undescribed borrows, `SCX0016`, `SCX0026`, `SCX0025`/`SCX0198`).
+This grounds the API-notes + `__unsafe` wrapper assessment in
+`docs/SAFE_CXX_PILOT.md` §4; Qt/Ogre/Vulkan/GL bodies stay unchecked/trusted.
+
+Decision: adopt the `safe-cxx` CI job (pinned `safe-c-v0.5.32`, driver
+`scripts/check-safe-cxx.py`, tests `tests/test_safe_cxx_check.py`) on exactly
+one checked first-party file, `ogreqml/src/RenderTargetRules.h`, fail-closed on
+diagnostics/`__unsafe`/version/checksum/tool errors, included in `ci-gate` via
+`changes.safe-cxx`; `--install-dir DIR` unpacks the compiler into
+`DIR/safe-c-v0.5.32/safe-c-linux-x86_64/bin/safec++` (CI uses `--install-dir
+"$RUNNER_TEMP/safec-v0.5.32"`). Driver tests: **15/15 passed** with the real
+pinned toolchain test enabled (`SAFECXX` set; 14 pass + 1 skip without it);
+driver run on the pinned toolchain: **exit 0, 1 checked file, 0 error(s), 0
+warning(s)**. Fail-closed check with `CHECKED_FILES` temporarily pointed at
+`PixelLayout.h` in-process: **exit 1, 4 error(s)** (`SCX0055` ×2, `SCX0036` ×2).
+Bootstrap via `--install-dir` was also exercised offline against the two pinned
+assets with SHA-256 verification. Gate checks: `cmake -S . -B build -G Ninja &&
+cmake --build build -j` exit 0, `ctest --test-dir build --output-on-failure`
+**31/31 passed**, `actionlint .github/workflows/ci.yml` exit 0, `git diff
+--check` clean. clang-tidy (#102), ASan/LSan/UBSan (#100), TSan
+(#101) and the smoke matrix (#99) remain required and untouched.
+Full report: `docs/SAFE_CXX_PILOT.md`.
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there

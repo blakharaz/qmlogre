@@ -190,7 +190,9 @@ tracker script has the same shape (`scripts/nightly-tracker.sh`,
 `tests/test_nightly_tracker.py` with a fake `gh`, no network/token), added as
 `test_nightly_tracker` when `jq` is also found — the script filters `gh`'s
 JSON with jq (preinstalled on the GitHub ubuntu images), so a machine without
-it gets a configure-time status message instead of a failing test. Beyond those, the
+it gets a configure-time status message instead of a failing test. The scoped
+Safe C++ driver (issue #106) likewise has `tests/test_safe_cxx_check.py` (fake
+`safec++`, no toolchain/Qt), registered as `test_safe_cxx_check`. Beyond those, the
 CTest smoke matrix drives the real binary — the eight
 `smoke_overlay_*_{qt,sdl}` cases covering GL3Plus, legacy GL, Vulkan readback
 and Vulkan `--direct` with both Qt and SDL hosts, registered when `xvfb-run`
@@ -260,7 +262,8 @@ needs which environment.
   Sonar leg's build/test still runs, failing closed — but see the fork-PR
   exception under `sonar`; `clang-tidy` is skipped on docs-only too). Markdown
   under `ogreqml/` counts as docs, not build input; `changes.tidy` tracks
-  component/demo sources, `.clang-tidy`, the clang-tidy driver and its test.
+  component/demo sources, `.clang-tidy`, the clang-tidy driver and its test;
+  `changes.safe-cxx` tracks the checked header(s), the Safe C++ driver and its test.
 - `deps` — restores (or builds, or downloads from `toolchain.yml` releases)
   the pinned Qt + Ogre trees, cached per `TOOLCHAIN_REVISION`.
 - `build` — 4-leg matrix (gcc/clang × Release/Debug × static/shared) + `ctest -LE smoke`
@@ -305,11 +308,21 @@ needs which environment.
   the mandatory correctness checks in `.clang-tidy`. Vendored shims and
   third-party header diagnostics are excluded; any first-party finding fails
   the job.
+- `safe-cxx` — required when `changes.safe-cxx` is true: runs
+  `tests/test_safe_cxx_check.py`, then downloads the pinned `safe-c-v0.5.32`
+  Linux x86-64 release into `$RUNNER_TEMP` (SHA-256 verified) and runs
+  `scripts/check-safe-cxx.py` on the explicitly named Qt/Ogre-free first-party
+  headers in `CHECKED_FILES` (currently `ogreqml/src/RenderTargetRules.h`).
+  `__unsafe` escape hatches and any diagnostic or tool failure fail the job.
+  Qt/Ogre/Vulkan/GL code and trusted wrappers are **not** Safe C++-verified;
+  ASan/LSan/UBSan, TSan, clang-tidy and smoke remain required. See
+  [SAFE_CXX_PILOT.md](SAFE_CXX_PILOT.md).
 - `ci-gate` — the single required check for branch protection; aggregates all
   jobs. Skipped jobs count as ok, except the required-job guards: `mingw` must
   not be skipped when `changes.ogreqml` is true, `clang-tidy` must not be
-  skipped when `changes.tidy` is true (with the full toolchain), and `smoke`
-  must not be skipped when build inputs changed.
+  skipped when `changes.tidy` is true (with the full toolchain), `safe-cxx`
+  must not be skipped when `changes.safe-cxx` is true, and `smoke` must not be
+  skipped when build inputs changed.
 
 `toolchain.yml` builds and publishes the prebuilt Qt/Ogre tarballs as GitHub
 releases (`toolchain-ogre-…-qt-…-<revision>`); bump `TOOLCHAIN_REVISION` when

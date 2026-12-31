@@ -125,6 +125,7 @@ jobs:
       build: ${{ steps.filter.outputs.build }}
       ogreqml: ${{ steps.filter.outputs.ogreqml }}
       tidy: ${{ steps.filter.outputs.tidy }}
+      safe-cxx: ${{ steps.filter.outputs.safe-cxx }}
     steps:
       # On push events paths-filter resolves refs via git (PRs use the API);
       # a full checkout gives it the base/head history it needs.
@@ -173,6 +174,14 @@ jobs:
               - '.clang-tidy'
               - 'scripts/check-clang-tidy.py'
               - 'tests/test_clang_tidy_check.py'
+            # Scoped Safe C++ check-only gate (issue #106): the explicitly named
+            # checked headers, its pinned driver and the driver's tests, plus the
+            # workflow that wires the gate.
+            safe-cxx:
+              - 'ogreqml/src/RenderTargetRules.h'
+              - 'scripts/check-safe-cxx.py'
+              - 'tests/test_safe_cxx_check.py'
+              - '.github/workflows/ci.yml'
 
   # Build Qt + Ogre once, so the four matrix legs only compile this repo.
   deps:
@@ -1327,12 +1336,32 @@ jobs:
       - name: Mandatory clang-tidy correctness check
         run: python3 scripts/check-clang-tidy.py --build-dir build-tidy --jobs 2
 
+  # Scoped Safe C++ check-only gate (issue #106). It checks only the explicitly
+  # named first-party Qt/Ogre-free headers in scripts/check-safe-cxx.py, with
+  # the pinned safe-c-v0.5.32 release unpacked into an isolated runner-temp dir.
+  # It is additional to, never a replacement for, clang-tidy, ASan/LSan/UBSan
+  # and TSan: third-party Qt/Ogre/Vulkan/GL code is not checked here.
+  safe-cxx:
+    runs-on: ubuntu-26.04
+    needs: [validate, changes]
+    if: >-
+      needs.validate.outputs.has_sources == 'true' &&
+      needs.changes.outputs.safe-cxx == 'true'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Test the Safe C++ check driver
+        run: python3 tests/test_safe_cxx_check.py
+
+      - name: Pinned Safe C++ check-only analysis
+        run: python3 scripts/check-safe-cxx.py --install-dir "$RUNNER_TEMP/safec-v0.5.32"
+
   # One stable required check for branch protection: matrix job names are
   # dynamic (and render literally when skipped), so requiring them directly
   # is fragile. This gate aggregates every job's result under a fixed name.
   ci-gate:
     runs-on: ubuntu-26.04
-    needs: [validate, style, changes, deps, build, mingw, smoke, sanitize, sonar, clang-tidy]
+    needs: [validate, style, changes, deps, build, mingw, smoke, sanitize, sonar, clang-tidy, safe-cxx]
     if: always()
     env:
       VALIDATE: ${{ needs.validate.result }}
@@ -1349,13 +1378,15 @@ jobs:
       SONAR: ${{ needs.sonar.result }}
       CLANG_TIDY: ${{ needs['clang-tidy'].result }}
       CHANGES_TIDY: ${{ needs.changes.outputs.tidy }}
+      SAFE_CXX: ${{ needs['safe-cxx'].result }}
+      CHANGES_SAFE_CXX: ${{ needs.changes.outputs.safe-cxx }}
     steps:
       - name: Verify all required jobs passed or were skipped
         run: |
           failed=0
-          # Sonar githubactions:S1192: the literal below is used five times.
+          # Sonar githubactions:S1192: the literal below is used six times.
           SKIPPED=skipped
-          for job in VALIDATE STYLE CHANGES DEPS BUILD MINGW SMOKE SANITIZE SONAR CLANG_TIDY; do
+          for job in VALIDATE STYLE CHANGES DEPS BUILD MINGW SMOKE SANITIZE SONAR CLANG_TIDY SAFE_CXX; do
             result="${!job}"
             echo "$job=$result"
             if [ "$result" != "success" ] && [ "$result" != "$SKIPPED" ]; then
@@ -1381,8 +1412,13 @@ jobs:
             echo "::error::SMOKE was skipped although build inputs changed"
             failed=1
           fi
+          if [ "$SAFE_CXX" = "$SKIPPED" ] && [ "$CHANGES_SAFE_CXX" = "true" ]; then
+            echo "::error::SAFE_CXX was skipped although the checked files or driver changed"
+            failed=1
+          fi
           echo "CHANGES_OGREQML=$CHANGES_OGREQML"
           echo "CHANGES_BUILD=$CHANGES_BUILD"
           echo "NEEDS_OGRE_QT=$NEEDS_OGRE_QT"
           echo "CHANGES_TIDY=$CHANGES_TIDY"
+          echo "CHANGES_SAFE_CXX=$CHANGES_SAFE_CXX"
           exit "$failed"

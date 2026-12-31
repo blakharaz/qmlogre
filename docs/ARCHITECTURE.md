@@ -111,6 +111,21 @@ Everything above the `OverlayBackend` line uses only render-system-agnostic
 Ogre calls (`createManual`, `blitFromMemory`, overlay/panel plumbing). A grep
 for `QOpenGL` or `OgreGLContext` in `QmlRenderTarget.cpp` is empty by design.
 
+## Checked vs trusted / unchecked code
+
+The `safe-cxx` CI job (issue #106) checks **only** the explicitly named
+Qt/Ogre-free first-party headers in `CHECKED_FILES` inside
+`scripts/check-safe-cxx.py` (currently `ogreqml/src/RenderTargetRules.h`) with
+pinned `safec++ -fsafe-cxx -fsyntax-only -fsafe-c-bounds=proven`. Those files
+are compile-time checked and may not contain `__unsafe` escape hatches.
+
+Everything else is **trusted / unchecked**, not Safe C++-verified: Qt, Ogre,
+Vulkan/GL driver calls, third-party headers, and any `__unsafe` wrappers that
+bridge external ownership or thread-affine APIs (API notes and boundary plan in
+[SAFE_CXX_PILOT.md](SAFE_CXX_PILOT.md)). Static Safe C++ checking complements,
+and never replaces, clang-tidy, ASan/LSan/UBSan, TSan and the renderer/host
+smoke matrix.
+
 ## Two size spaces (HiDPI)
 
 With a `devicePixelRatio > 1` window the overlay works in two coordinate

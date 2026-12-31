@@ -145,8 +145,12 @@ It fails if any case is missing, skipped or reports a different
 renderer/host/overlay path. PRs touching the component (`ogreqml/**`,
 `CMakeLists.txt`, `cmake/**`) also run a compile-only Windows
 cross build with mingw-w64 + Qt6 to catch `#ifdef` rot and wrong API use (never
-port evidence). A single required check, `ci-gate`, aggregates them, including
-`smoke`. A separate nightly workflow runs non-gating checks: screenshot-bearing
+port evidence). A scoped `safe-cxx` check-only gate runs pinned `safec++` on the
+explicitly named Qt/Ogre-free first-party headers (`ogreqml/src/RenderTargetRules.h`);
+Qt/Ogre/Vulkan/GL integrations and `__unsafe` wrappers remain trusted/unchecked,
+not Safe C++-verified, and the runtime/other static gates stay required (see
+[docs/SAFE_CXX_PILOT.md](docs/SAFE_CXX_PILOT.md)). A single required check,
+`ci-gate`, aggregates them, including `smoke`. A separate nightly workflow runs non-gating checks: screenshot-bearing
 Vulkan capture runs under software Vulkan (lavapipe), and a rebuild of the
 pinned toolchain recipe against the current runner image — a red there
 files/updates a tracking issue but never blocks a PR. Design and rationale:

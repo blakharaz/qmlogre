@@ -92,4 +92,9 @@ if(Python3_Interpreter_FOUND)
     else()
         message(STATUS "ogreqml: jq was not found - test_nightly_tracker not registered")
     endif()
+
+    # The scoped Safe C++ driver (issue #106) is pure Python too: its tests use
+    # a fake safec++, so they need no Safe C++ toolchain, Qt, Ogre or display.
+    add_test(NAME test_safe_cxx_check
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_safe_cxx_check.py)
 endif()
