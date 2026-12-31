@@ -197,9 +197,13 @@ class ParityScriptTest(unittest.TestCase):
         ranges = self.parity.parse_diff_ranges(diff)
         self.assertEqual(ranges["tests/test_new.cpp"], [(1, 5)])
 
-    # -- base-ref validation (cpp:S8705 argument-injection shape) --------------
+    # -- base-ref sanitization (pythonsecurity:S8705 argument-injection shape) --
 
-    def test_base_ref_validation_accepts_plain_ref_names(self):
+    def test_sanitize_base_ref_returns_the_ref_shaped_value(self):
+        # The value handed to git must be the sanitizer's return value: a
+        # fresh string constrained by SAFE_BASE_REF. Measured on head
+        # 44ecfbe: validating the original argparse value in place (void
+        # validator + early return) left S8705 flagging the flow.
         for ref in (
             "origin/main",
             "main",
@@ -209,9 +213,9 @@ class ParityScriptTest(unittest.TestCase):
             "a-b_c.d",
             "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0",
         ):
-            self.assertIsNone(self.parity.validate_base_ref(ref), ref)
+            self.assertEqual(self.parity.sanitize_base_ref(ref), ref)
 
-    def test_base_ref_validation_rejects_injection_shapes(self):
+    def test_sanitize_base_ref_rejects_injection_shapes(self):
         for ref in (
             "-upload-pack=evil",
             "--help",
@@ -222,9 +226,10 @@ class ParityScriptTest(unittest.TestCase):
             "a|b",
             "",
         ):
-            error = self.parity.validate_base_ref(ref)
-            self.assertIsNotNone(error, ref)
-            self.assertIn("--base", error)
+            with self.subTest(ref=ref):
+                with self.assertRaises(ValueError) as caught:
+                    self.parity.sanitize_base_ref(ref)
+                self.assertIn("--base", str(caught.exception))
 
     def test_malicious_base_ref_never_reaches_clang_tidy(self):
         self.write("ogreqml/src/A.cpp", "int a() { return 0; }\n")

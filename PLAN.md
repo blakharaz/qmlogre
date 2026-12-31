@@ -3644,8 +3644,60 @@ pythonsecurity:S8705 has no public docs (anonymous `api/rules/show`: created
 2026-06-17, CWE-20/88, HIGH security impact); the analyzer source is private
 (no SonarSource/sonar-cpp repo); neither the new S3624 message nor the rule
 has forum or archive coverage. The one assumption only the next scan can
-confirm: that the S8705 taint engine treats the regex whitelist as a
-sanitizer.
+confirm — that the S8705 taint engine treats the regex whitelist as a
+sanitizer — was answered by the round-3 measurement: **no**, not in the
+void-validator shape used here (§25d).
+
+### 25d. Sonar round 3 on PR #113 — four of five fixed; S8705 needs the return-value sanitizer shape (issue #101, review pending)
+
+The third scan (head `44ecfbe`) confirmed four of the five round-2 fixes and
+left exactly **one issue**: pythonsecurity:S8705 still flagged at the `git()`
+sink (`check-sonar-parity.py` L332).
+
+- Cleared and verified by the scan: cpp:S3624 (the user-provided, mutex-taking
+  destructor satisfies "Customize this class' destructor"), both Python S3776s
+  (`parse_diff_ranges` and `main` under 15 after the helper decomposition), and
+  the consecutive-`append()` finding (`extend()`).
+- Surviving: S8705. Measured: the round-2 shape — whitelist-check the value in
+  a separate function, return an error string, early-return from `main`, but
+  still pass the **original** `args.base` into `git()` — is not accepted; the
+  taint flow `argparse -> git() -> subprocess.run` still reports. The rule
+  family is "Agentic workflows should not be vulnerable to argument injection
+  attacks" (js/ts siblings created 2026-06-16, one day before the Python one);
+  the scan log shows it runs in the Python taint analysis over UCFGs
+  ("Taint analysis for python", 15313 UCFGs).
+- Cross-checked against public evidence (no SonarSource docs exist for the
+  family): ForgeAI-Toolkit's `gate_git_ref.py` documents the exact same dead
+  end with the exact same void-validator shape ("the finding reappears despite
+  the identical validation") and suppressed it via sonar-project.properties;
+  openzim-mcp suppressed per-finding with NOSONAR; Earnie-HEMS ignores the
+  rule globally via `sonar.issue.ignore.multicriteria`; farna-control's
+  `pr_ready.py` uses the return-value shape: the sanitizer returns
+  `matched.group(0)` (a fresh, regex-constrained string) and the sink consumes
+  the return value, never the original tainted variable.
+- Fix applied here (farna-control's shape): `sanitize_base_ref(ref)` returns
+  `SAFE_BASE_REF.fullmatch(ref).group(0)` or raises `ValueError`; `main` passes
+  **that return value** to `changed_ranges`/`git`. The whitelist itself is
+  unchanged (`[A-Za-z0-9][A-Za-z0-9._/-]*`, fullmatch; the alphanumeric first
+  character excludes every leading-dash option shape); argparse still refuses
+  leading-dash values as missing arguments (defence in depth).
+- TDD red->green: the rewritten tests failed first (9 errors,
+  `sanitize_base_ref` missing); after implementation **23/23 parity tests
+  pass**, driver tests 13/13, live parity gate exit 0 on the real compile
+  database ("clean - 2 translation unit(s), 3 changed first-party file(s)"),
+  `--base "foo bar"` rejected with the `--base` message and zero clang-tidy
+  invocations. No C++ changed, so the normal/TSan ctest runs of round 2 still
+  stand for this head's C++ content. No local Python cognitive-complexity
+  tool exists here (radon measures cyclomatic complexity; pycc 2.0 dropped
+  its checker); the margin was checked structurally instead: `main` now
+  holds ~9 incrementing constructs (5 `if`, 2 `except`, 1 `for`, 1
+  comprehension) against the 15 budget, this round's only addition being
+  one `except` clause.
+- Fallback if the next scan still flags it (the return-value shape is the
+  best-evidenced guess, not a documented contract): either an explicit
+  `sonar.issue.ignore.multicriteria` exclusion for the file with the evidence
+  above recorded, or a false-positive mark in SonarCloud (needs a logged-in
+  session; the in-app browser here is not authenticated).
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).

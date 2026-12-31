@@ -92,10 +92,10 @@ COVERAGE_NOTE = (
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 GIT_OCTAL_RE = re.compile(r"\\([0-7]{3})")
 INCLUDE_RE = re.compile(r'#include\s*"([^"\n]+)"')
-# --base whitelist (cpp:S8705, CWE-88): a value git could parse as an option -
-# a leading '-' is the injection shape - or carrying shell/path metacharacters
-# is rejected before any subprocess call sees it. Ref-shaped names only:
-# origin/main, main, HEAD, v1.2.3, feature/x, full commit SHAs.
+# --base whitelist (pythonsecurity:S8705, CWE-88): a value git could parse as
+# an option - a leading '-' is the injection shape - or carrying shell/path
+# metacharacters is rejected before any subprocess call sees it. Ref-shaped
+# names only: origin/main, main, HEAD, v1.2.3, feature/x, full commit SHAs.
 SAFE_BASE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 
@@ -332,24 +332,30 @@ def git(repo_root, *args):
     return subprocess.run(["git", *args], cwd=repo_root, capture_output=True, text=True, check=False)
 
 
-def validate_base_ref(ref):
-    """Reject a --base value git could parse as an option or shell text.
+def sanitize_base_ref(ref):
+    """The --base value as a fresh, argv-safe ref name, or ValueError.
 
-    Returns an error message, or None when the value is ref-shaped and safe to
-    hand to git (see SAFE_BASE_REF; the check runs before any subprocess call).
+    The value handed to git/subprocess is this return value, never the
+    original argparse string: ``matched.group(0)`` is a fresh string
+    constrained by SAFE_BASE_REF - an alphanumeric first character excludes
+    every option-injection shape, since a git option starts with '-'. This
+    return-value shape is what the S8705 taint analysis needs (measured on
+    head 44ecfbe: validating the original value in place - void validator,
+    error string, early return - still flagged the flow at the git() sink;
+    the same dead end is recorded by ForgeAI-Toolkit's gate_git_ref.py).
     """
-    if SAFE_BASE_REF.fullmatch(ref) is None:
-        return f"--base '{ref}' is not a ref name (expected [A-Za-z0-9][A-Za-z0-9._/-]*)"
-    return None
+    matched = SAFE_BASE_REF.fullmatch(ref or "")
+    if matched is None:
+        raise ValueError(
+            f"--base {ref!r} is not a ref name (expected [A-Za-z0-9][A-Za-z0-9._/-]*)"
+        )
+    return matched.group(0)
 
 
 def validate_args(args, repo_root):
     """CLI sanity in the driver's validate_args shape: error message or None."""
     if not repo_root.is_dir():
         return f"repo root does not exist: {repo_root}"
-    ref_error = validate_base_ref(args.base)
-    if ref_error is not None:
-        return ref_error
     if args.jobs < 1:
         return "--jobs must be >= 1"
     return None
@@ -468,7 +474,15 @@ def main(argv=None):
         print(f"error: {error}", file=sys.stderr)
         return 2
 
-    changed, diff_error = changed_ranges(repo_root, args.base)
+    # The ref that reaches git is sanitize_base_ref's return value, not
+    # args.base (S8705 sanitizer shape - see the function's docstring).
+    try:
+        base = sanitize_base_ref(args.base)
+    except ValueError as problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return 2
+
+    changed, diff_error = changed_ranges(repo_root, base)
     if diff_error:
         print(f"error: {diff_error}", file=sys.stderr)
         return 2
