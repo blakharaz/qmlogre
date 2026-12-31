@@ -5,7 +5,9 @@
 #include <QtTest>
 
 #include <array>
+#include <atomic>
 #include <cstring>
+#include <thread>
 
 #include "ThreadedFrameSlots.h"
 
@@ -121,6 +123,107 @@ private slots:
         QVERIFY(copied.constBits());
         QCOMPARE(std::memcmp(copied.constBits(), source.constBits(), size_t(source.sizeInBytes())), 0);
         QVERIFY(!frameSlots.complete(*frame));
+    }
+
+    void concurrentProducerConsumerKeepsPayloadsCoherent() const
+    {
+        // The backend's real split: the worker fills a slot and publishes, the
+        // scene thread claims, copies and completes. Resize reallocation is out
+        // of scope here; the shared slot buffers and phase records must stay
+        // synchronized without a torn payload or a lost completion (issue #101).
+        constexpr int frames = 5000;
+        ThreadedFrameSlots frameSlots(2);
+        frameSlots.resize(16, 8);
+        std::atomic<bool> producerDone{false};
+        std::atomic<int> failures{0};
+        std::atomic<int> published{0};
+        std::atomic<int> completed{0};
+
+        std::jthread producer(
+            [&]
+            {
+                for (int i = 0; i < frames; ++i)
+                {
+                    QImage source(16, 8, QImage::Format_ARGB32_Premultiplied);
+                    source.fill(QColor((i * 37) % 256, (i * 17) % 256, (i * 7) % 256));
+                    std::optional<AcquireToken> token;
+                    while (!(token = frameSlots.acquireForWriting()).has_value())
+                        std::this_thread::yield();
+                    if (!frameSlots.write(*token, source))
+                    {
+                        ++failures;
+                        frameSlots.abort(*token);
+                        continue;
+                    }
+                    if (!frameSlots.publish(*token))
+                    {
+                        ++failures;
+                        frameSlots.abort(*token);
+                        continue;
+                    }
+                    ++published;
+                }
+                producerDone.store(true);
+            });
+        std::jthread consumer(
+            [&]
+            {
+                std::uint64_t lastSequence = 0;
+                const auto consume = [&](const HandoverFrame& frame)
+                {
+                    if (frame.sequence <= lastSequence)
+                        ++failures;
+                    lastSequence = frame.sequence;
+                    const QImage image = frameSlots.copy(frame);
+                    if (image.isNull() || image.size() != QSize(16, 8) ||
+                        image.format() != QImage::Format_ARGB32_Premultiplied)
+                    {
+                        ++failures;
+                    }
+                    else
+                    {
+                        const auto* pixels = reinterpret_cast<const QRgb*>(image.constBits());
+                        const QRgb expected = pixels[0];
+                        for (qsizetype p = 1; p < image.width() * image.height(); ++p)
+                        {
+                            if (pixels[p] != expected)
+                            {
+                                ++failures;
+                                break;
+                            }
+                        }
+                    }
+                    if (frameSlots.complete(frame))
+                        ++completed;
+                    else
+                        ++failures;
+                };
+                while (true)
+                {
+                    auto frame = frameSlots.claimNewest();
+                    if (!frame)
+                    {
+                        if (!producerDone.load())
+                        {
+                            std::this_thread::yield();
+                            continue;
+                        }
+                        // Re-check after observing producerDone: the last publish
+                        // may have landed between the first claim and the flag load.
+                        frame = frameSlots.claimNewest();
+                        if (!frame)
+                            break;
+                    }
+                    consume(*frame);
+                }
+            });
+        producer.join();
+        consumer.join();
+
+        QCOMPARE(failures.load(), 0);
+        QCOMPARE(frameSlots.inFlight(), 0);
+        QCOMPARE(frameSlots.lastPublishedSequence(), std::uint64_t(published.load()));
+        QCOMPARE(frameSlots.droppedFrames(), published.load() - completed.load());
     }
 
     void resizeRejectsAnInFlightProducer() const

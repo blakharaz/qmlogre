@@ -79,7 +79,8 @@ scripts/verify-mingw-compile.sh <qt-mingw> <ogre> <sdl2-root> <vulkan-include>
 
 CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_DEMO`,
 `OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`, `OGREQML_SANITIZE` (ASan + LSan +
-UBSan, issue #100), `OGREQML_VULKAN_DIRECT` (ON default),
+UBSan, issue #100), `OGREQML_THREAD_SANITIZE` (ThreadSanitizer, issue #101;
+never combined with `OGREQML_SANITIZE`), `OGREQML_VULKAN_DIRECT` (ON default),
 `OGREQML_REQUIRE_SMOKE_MATRIX` (ON in the CI smoke job; fails configure when a
 mandatory renderer/host smoke dependency is missing).
 Dependencies: Qt via `CMAKE_PREFIX_PATH`; Ogre/SDL2/X11 through CMake packages

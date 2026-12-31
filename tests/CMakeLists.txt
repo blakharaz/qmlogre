@@ -48,6 +48,15 @@ foreach(name IN ITEMS test_renderer_selection test_overlay_scaling test_hidpi_sc
             -g)
         target_link_options(${name} PRIVATE -fsanitize=address,undefined)
     endif()
+    if(OGREQML_THREAD_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        # Same reason as the ASan/UBSan block above: these targets include the
+        # inline seams directly and do not link ogreqml (issue #101).
+        target_compile_options(${name} PRIVATE
+            -fsanitize=thread
+            -fno-omit-frame-pointer
+            -g)
+        target_link_options(${name} PRIVATE -fsanitize=thread)
+    endif()
     add_test(NAME ${name} COMMAND ${name})
 endforeach()
 
@@ -70,6 +79,13 @@ if(OGREQML_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         -fno-omit-frame-pointer
         -g)
     target_link_options(test_input_mode_controls PRIVATE -fsanitize=address,undefined)
+endif()
+if(OGREQML_THREAD_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_input_mode_controls PRIVATE
+        -fsanitize=thread
+        -fno-omit-frame-pointer
+        -g)
+    target_link_options(test_input_mode_controls PRIVATE -fsanitize=thread)
 endif()
 add_test(NAME test_input_mode_controls COMMAND test_input_mode_controls)
 

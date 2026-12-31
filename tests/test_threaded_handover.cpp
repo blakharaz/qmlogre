@@ -12,6 +12,7 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <atomic>
 #include <optional>
 #include <thread>
 #include <type_traits>
@@ -284,6 +285,88 @@ private slots:
         all.insert(all.end(), second.begin(), second.end());
         std::ranges::sort(all);
         QVERIFY(std::ranges::adjacent_find(all) == all.end());
+    }
+
+    void concurrentProducerConsumerKeepsSlotsExclusive() const
+    {
+        // The real threaded overlay hands slots from the GL worker (producer) to
+        // the scene thread (consumer): acquire/publish/abort and claim/complete run
+        // on different threads against one machine. The stamp counter is atomic,
+        // but the slot records are shared state - TSan must see synchronization
+        // around them (issue #101), and ownership must stay exclusive under the
+        // interleaving.
+        constexpr int frames = 10000;
+        ThreadedHandover flow(2);
+        std::atomic<bool> producerDone{false};
+        std::atomic<int> failures{0};
+        std::atomic<int> published{0};
+        std::atomic<int> completed{0};
+
+        std::jthread producer(
+            [&]
+            {
+                for (int i = 0; i < frames; ++i)
+                {
+                    std::optional<AcquireToken> token;
+                    while (!(token = flow.acquireForWriting()).has_value())
+                        std::this_thread::yield();
+                    const SlotRecord record = flow.slot(token->slot);
+                    if (record.phase != SlotPhase::Producing || record.stamp != token->stamp)
+                        ++failures;
+                    // Mix in aborts so the producer exercises both return paths
+                    // while the consumer is actively scanning the same slots.
+                    if (i % 64 == 0)
+                    {
+                        if (!flow.abort(*token))
+                            ++failures;
+                    }
+                    else if (flow.publish(*token))
+                    {
+                        ++published;
+                    }
+                    else
+                    {
+                        ++failures;
+                    }
+                }
+                producerDone.store(true);
+            });
+        std::jthread consumer(
+            [&]
+            {
+                std::uint64_t lastSequence = 0;
+                while (true)
+                {
+                    auto frame = flow.claimNewest();
+                    if (!frame)
+                    {
+                        if (!producerDone.load())
+                        {
+                            std::this_thread::yield();
+                            continue;
+                        }
+                        // Re-check after observing producerDone: the last publish
+                        // may have landed between the first claim and the flag load.
+                        frame = flow.claimNewest();
+                        if (!frame)
+                            break;
+                    }
+                    if (frame->sequence <= lastSequence)
+                        ++failures;
+                    lastSequence = frame->sequence;
+                    if (flow.complete(*frame))
+                        ++completed;
+                    else
+                        ++failures;
+                }
+            });
+        producer.join();
+        consumer.join();
+
+        QCOMPARE(failures.load(), 0);
+        QCOMPARE(flow.inFlight(), 0);
+        QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(published.load()));
+        QCOMPARE(flow.droppedFrames(), published.load() - completed.load());
     }
 
     void abortReturnsTheSlotUnused() const

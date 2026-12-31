@@ -2878,8 +2878,8 @@ is named `smoke_overlay_gl3plus_qt` since §23's matrix) with
 runs without suppressions), and the uploaded `sanitize-run` artifact carries
 the two console logs plus `build/Testing/**`. The job is wired into `ci-gate`
 (`needs`, result loop and skipped-while-build-changed guard).
-ThreadSanitizer remains a separate build (issue #101) and is never combined
-with this flag set.
+ThreadSanitizer remains a separate build (issue #101, landed in §25) and is
+never combined with this flag set.
 
 Measured locally (gcc 16.2.1, Qt 6.12.1, Ogre 14.5.2, Mesa 26.3.3; x86-64
 Linux/X11, worktree `ci/100-asan-ubsan`):
@@ -3434,6 +3434,82 @@ overlay frames (budget 60)`, `Overlay path:` logged, no `failed to initialize
 the QML overlay`; `clang-format --dry-run --Werror` clean under the CI-pinned
 21.1.8 (`ubuntu:26.04` container); clang-tidy **28 translation unit(s) clean**
 (clang 23.1.7, Debug shared, after the fixes).
+
+### 25. 1.0 gate: mandatory ThreadSanitizer and concurrent handover (issue #101, landed)
+
+Design: CMake option `OGREQML_THREAD_SANITIZE=ON` instruments `ogreqml`, the
+demo and the headless test targets with
+`-fsanitize=thread -fno-omit-frame-pointer -g` and links the TSan runtime
+(`ogreqml` PUBLIC; the headless targets get the flags separately in
+`tests/CMakeLists.txt` because they include inline seams directly and do not
+link `ogreqml`). Configuring with both `OGREQML_SANITIZE=ON` and
+`OGREQML_THREAD_SANITIZE=ON` is a configure error. The `.github/workflows/ci.yml`
+job `tsan` builds one gcc/Debug configuration on the pinned Qt + Ogre toolchain,
+verifies the flag set on every `compile_commands.json` entry, and runs
+`ctest -LE smoke` with `TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0`;
+the job is wired into `ci-gate` (`needs`, result loop, skipped-while-build-changed
+guard), has its own ccache key (`ccache-gcc-Debug-tsan-v1`) and uploads
+`tsan-run`.
+
+Slot-state ownership: `ThreadedHandover` previously exposed plain
+`std::vector<SlotRecord>` fields while only the program-wide stamp counter was
+atomic; `ThreadedFrameSlots` held a mutex over the buffers and handover calls.
+`ThreadedHandover` now protects every slot-state access and counter with an
+internal mutable mutex (and moves under lock so the move operations still
+exist), so the public handover methods are safe when the producer and consumer
+threads call them concurrently. The new concurrent tests are
+`TestThreadedHandover::concurrentProducerConsumerKeepsSlotsExclusive`
+(10000 producer iterations mixing publish and abort while the consumer claims
+and completes, asserting slot ownership, monotonic sequences and dropped-frame
+accounting) and
+`TestThreadedFrameSlots::concurrentProducerConsumerKeepsPayloadsCoherent`
+(5000 frames with uniform-pixel payload checks across the copy/complete
+handover). Both drain the last publish after observing `producerDone` before
+joining, so the test itself cannot leave a published frame unclaimed.
+
+Measured locally (gcc 16.2.1, Qt 6.12.1, Ogre 14.5.2; x86-64 Linux/X11,
+worktree `ci/101-tsan`, build directories under `/tmp/opencode`):
+
+- Red run before the synchronization change: TSan-instrumented
+  `test_threaded_handover concurrentProducerConsumerKeepsSlotsExclusive` failed
+  with `WARNING: ThreadSanitizer: data race` on a 4-byte read in
+  `ThreadedHandover::claimNewest()` (`ogreqml/src/ThreadedHandover.h:202`), exit
+  code 66; the frame-slot test's first run also exited 66 on TSan's thread-leak
+  report for QtTest's uninstrumented `QtTest Watchdog` thread, and passed with
+  `report_thread_leaks=0`.
+- Green after the mutex change and test drain fix, same environment:
+  `TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0 ctest --test-dir
+  /tmp/opencode/ogreqml-101-tsan --output-on-failure -LE smoke` →
+  **30/30 passed in 4.97 s**, exit 0; the two concurrent cases individually
+  passed in 196 ms and 123 ms. The full TSan build (demo included) had **90
+  translation units with zero missing flags** in `compile_commands.json`.
+- Combination guard: configuring with both `-DOGREQML_SANITIZE=ON` and
+  `-DOGREQML_THREAD_SANITIZE=ON` exited 1 with
+  `ogreqml: OGREQML_SANITIZE (ASan/UBSan) and OGREQML_THREAD_SANITIZE (TSan)
+  are separate builds and cannot be combined`.
+- Non-sanitized control build: `ctest --test-dir /tmp/opencode/ogreqml-101-normal
+  --output-on-failure -LE smoke` → **30/30 passed in 1.20 s**, exit 0.
+- `clang-format --dry-run --Werror` (clang-format 23.1.7) clean on the three
+  changed C++ files; `actionlint` 1.7.12 clean on
+  `.github/workflows/ci.yml`; `git diff --check` clean; clang-tidy gate
+  (`scripts/check-clang-tidy.py`, clang 23.1.7, Debug shared) **28 translation
+  unit(s) clean**.
+- Branch protection queried with `gh api
+  repos/blakharaz/qmlogre/branches/main/protection`: the sole required status
+  check is `ci-gate`; adding `tsan` to `ci-gate` therefore puts it under the
+  existing required branch check.
+
+Limitations recorded explicitly: only this repository's translation units are
+instrumented. Qt, Ogre and the GL/Vulkan driver stack remain uninstrumented
+third-party code, so TSan cannot observe races wholly inside them and their
+internal synchronization is outside the instrumented proof; the TSan gate runs
+the headless concurrent handover tests only, not the real GL smoke path through
+the driver stack. TSan's `report_thread_leaks=0` is set only because QtTest's
+uninstrumented Watchdog thread is reported as a thread leak at process exit on
+every QtTest binary here (measured: all 29 QtTest binaries failed with exit 66
+without it). Races, deadlocks and other TSan findings remain fatal via
+`halt_on_error=1`; a green TSan run is not proof of race freedom in or through
+Qt, Ogre or the driver stack.
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).

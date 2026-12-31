@@ -135,7 +135,10 @@ Every PR runs a fast lane (workflow lint, clang-format, qmllint) and, for source
 changes, a 4-leg build matrix (gcc/clang × Release/Debug × static/shared) on a
 pinned Qt + Ogre toolchain, headless `ctest` in each leg, a mandatory
 ASan/LSan/UBSan job (headless suite plus the real GL smoke path, findings
-fatal), a `clang-tidy` correctness gate over first-party component/demo sources
+fatal), a mandatory ThreadSanitizer job over the headless suite including the
+concurrent producer/consumer handover tests (findings fatal; first-party
+translation units only, so uninstrumented Qt/Ogre/driver code is not covered),
+a `clang-tidy` correctness gate over first-party component/demo sources
 (Clang compile database, selected ownership/lifetime/initialization/bug-pattern
 checks in `.clang-tidy`), and a SonarQube Cloud analysis with gcov coverage as a
 merge gate. The mandatory `smoke` job runs the eight-case renderer/host smoke
