@@ -446,6 +446,14 @@ jobs:
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The report job's workspace is fresh — checkouts in the upstream jobs
+      # do not populate it. The pre-extraction inline step needed no repo
+      # files; scripts/nightly-tracker.sh does, so check it out. Same
+      # condition as the tracker step: green nights skip both.
+      - name: Check out the repository
+        if: env.VULKAN != 'success' || env.REFRESH != 'success'
+        uses: actions/checkout@v5
+
       - name: Track a red nightly via issue
         if: env.VULKAN != 'success' || env.REFRESH != 'success'
         env:

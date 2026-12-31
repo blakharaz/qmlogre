@@ -2818,6 +2818,32 @@ POSIX-sh compliance — the runner's `/bin/sh` is dash, not bash); actionlint
 1.7.12 (the fast-lane pin) green on all workflows. The fake-`gh` probe that
 demonstrated the three pre-change failures is the same harness the suite uses.
 
+CodeRabbit review round (PR #114; manual `@coderabbitai review` trigger
+15:43 UTC, formal review 15:47 UTC — `CHANGES_REQUESTED`, two inline
+findings). Both verified against the code, both fixed:
+
+- Major — the `report` job never checked the repository out: its steps are
+  `run:`-only, and the pre-extraction inline step needed no repo files while
+  `scripts/nightly-tracker.sh` does. On a fresh runner every red nightly would
+  have died with "No such file or directory" — the extraction would have
+  silently broken the very rule it hardened (caught by review, not by any
+  local gate: no local surface runs the report job). Fix: `actions/checkout@v5`
+  with the tracker step's `if:` (green nights skip both); actionlint green.
+- Amber — `test_nightly_tracker` was registered on Python availability alone,
+  but the script filters gh's JSON with real `jq`, which the documented dev
+  prerequisites do not mention. Fix: `find_program(OGREQML_JQ jq)` gate in
+  `tests/CMakeLists.txt` — the same idiom as the smoke matrix's
+  `OGREQML_XVFB_RUN` gate — with a `message(STATUS ...)` naming the missing
+  prerequisite instead of a silent gap. Paired probes: with jq absent from
+  PATH the suite fails 8/14 (independently reproducing the review's count —
+  the dependency is real at runtime, the harness inherits PATH); with jq
+  present the test registers (ctest #31) and the full suite is 31/31; the
+  gate's else-branch (program found nowhere) prints the status message and
+  skips registration, exercised with a stand-in program name. Known residual
+  of the repo's `find_program` idiom: jq installed but off PATH still
+  registers the test (find_program searches system prefixes), same as the
+  xvfb-run gate.
+
 ### 21. CI: mandatory ASan/LSan/UBSan gate (issue #100, landed)
 
 Design: CMake option `OGREQML_SANITIZE=ON` instruments the component, demo and
