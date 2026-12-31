@@ -3511,6 +3511,85 @@ without it). Races, deadlocks and other TSan findings remain fatal via
 `halt_on_error=1`; a green TSan run is not proof of race freedom in or through
 Qt, Ogre or the driver stack.
 
+### 25b. Sonar round on PR #113 and the local parity gate (issue #101, review pending)
+
+The first SonarCloud scan of PR #113's head (`6b32a02`) reported **17 new
+issues in 7 rule classes** (`/tmp/opencode/sonar-issues.json`,
+`SonarSource/sonarqube` scan): cpp:S3624 ×1 and cpp:S3230 ×2 in
+`ogreqml/src/ThreadedHandover.h`; cpp:S3776 ×2, cpp:S3608 ×4, cpp:S1188 ×5,
+cpp:S6004 ×2 and cpp:S3630 ×1 across the two new concurrent test files. All
+17 were fixed directly, no suppressions:
+
+- cpp:S3230/S3624 (`ThreadedHandover.h`): the move constructor assigned
+  `slots_`/`lastSequence_`/`dropped_` in its body; it now delegates to a
+  private `MoveState` struct via `takeMoveState(other)` (locks `other.mutex_`
+  once, initializes through the member-init list), and the destructor is
+  declared `= default` so the rule-of-five family is explicit.
+- cpp:S3776: the two 50+/57-complexity test bodies were split into named
+  private helper functions per thread role.
+- cpp:S3608: every `[&]`/`[=]` lambda in the two tests names its captures
+  explicitly.
+- cpp:S3630: the pixel scan in `test_threaded_frame_slots.cpp` uses
+  `QImage::pixel()` instead of `reinterpret_cast<const QRgb*>` over
+  `constBits()`.
+
+Local parity tool (`scripts/check-sonar-parity.py`, new): a diff-aware local
+gate so these rule classes surface before the CI scan, not after. Design
+decisions and their measurements:
+
+- **Existing built-in checks only; no custom check logic.** The gate enables
+  exactly three pinned clang-tidy checks mirroring the Sonar rules it can
+  reproduce: cpp:S3230 → `cppcoreguidelines-prefer-member-initializer`,
+  cpp:S3630 → `cppcoreguidelines-pro-type-reinterpret-cast`, cpp:S3776 →
+  `readability-function-cognitive-complexity` (Threshold 25, matching Sonar).
+  cpp:S3608/S1188/S6004/S3624 have no built-in equivalent and stay a
+  Sonar/CI responsibility; the script prints this coverage note on every run.
+  An earlier draft with an experimental clang-query custom check and a text
+  lambda-length scanner was dropped per review ("don't write own checks").
+- **Enabling all of `cppcoreguidelines-*` was measured and rejected.** Across
+  5 representative TUs (component/demo/tests) the full family reports **172
+  findings, ~95% pure style** that Sonar does not implement:
+  `avoid-magic-numbers` 106, `pro-bounds-avoid-unchecked-container-access` 21,
+  `special-member-functions` 14, `pro-bounds-pointer-arithmetic` 10,
+  `pro-bounds-array-to-pointer-decay` 8, `pro-type-reinterpret-cast` 8,
+  `pro-type-static-cast-downcast` 3, `avoid-const-or-ref-data-members` 2.
+  That would be a stricter style gate, not parity, and it reintroduces the
+  existing-code debt the whole-tree style gate was rejected for. The
+  mandatory gate (`.clang-tidy`, issue #102) remains the home for any broader
+  correctness check.
+- **Scope**: `git diff --unified=0 <merge-base(origin/main, HEAD)>` (tracked
+  committed+staged+unstaged; untracked files invisible), filtered to
+  `ogreqml/`, `demo/`, `tests/` (vulkan-shim excluded); headers map to their
+  includers by basename (the repo includes internal headers basename-only).
+- **Changed-line gating is done in Python, not via clang-tidy `--line-filter`
+  (measured)**: the test targets' compile commands carry
+  `-I<repo>/tests/../ogreqml/src`, so clang-tidy 23.1.7 reports header
+  diagnostics with the `..` segment and its lexically-matching `--line-filter`
+  silently dropped them — the first red run caught only 3 of the reproducible
+  findings and missed both cpp:S3230 groups. The gate now normalizes each
+  diagnostic path (`os.path.normpath`, the driver's `normalize_repo_path`) and
+  keeps a diagnostic only when file+line fall inside a changed range, through
+  a new additive `line_gate` parameter on `check-clang-tidy.py`'s
+  `OutputFilter`/`filter_output` (default `None`; the mandatory gate is
+  unaffected).
+
+Measured (clang/clang-tidy 23.1.7, Qt 6.12.1, Ogre 14.5.2, Python 3.14.10,
+compile DB `/tmp/opencode/ogreqml-101-tidy`, 90 TUs):
+
+- Red run with the three fixed C++ files stashed back to `6b32a02`: exit 1,
+  **9 diagnostics** — 3 × cpp:S3230 in `ThreadedHandover.h:106-108` (each
+  reported once per including TU), 2 × cpp:S3776 (complexity 57 and 50),
+  1 × cpp:S3630. Green on the fixed worktree: exit 0, "clean - 2 translation
+  unit(s), 3 changed first-party file(s)".
+- `tests/test_sonar_parity_check.py`: **19 tests, all pass** (diff parsing,
+  the `set_first_party_roots` seam, changed-line gating inside/outside ranges
+  for sources and headers, third-party drop, tool-error fail-closed, config
+  contents incl. a guard that no custom-check logic is generated, warning
+  paths, non-Clang DB rejection). Registered in `tests/CMakeLists.txt`
+  (Python3 block, runs under `ctest`) and in the CI `clang-tidy` job
+  ("Test the Sonar-parity gate" step); the `tidy` changes filter now includes
+  both parity paths. `actionlint` 1.7.12 clean on the edited workflow.
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there

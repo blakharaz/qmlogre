@@ -70,6 +70,8 @@ ctest --test-dir build -L smoke                          # the same matrix; CI s
                                                          # build legs use -LE smoke, sonar: -LE vulkan
 python3 scripts/check-clang-tidy.py --build-dir build    # mandatory clang-tidy correctness gate (#102);
                                                          # needs a Clang compile_commands.json (see CONTRIBUTING)
+python3 scripts/check-sonar-parity.py --build-dir build  # local diff-aware Sonar-parity gate (#101, PLAN §25b):
+                                                         # existing checks only, changed lines only; not a CI step
 scripts/verify-installed-package.sh                      # install + external-consumer chain
                                                          # (export CMAKE_PREFIX_PATH when Qt is outside system paths)
 scripts/verify-dependency-paths.sh                       # both dependency paths + non-X11/imported-target probes

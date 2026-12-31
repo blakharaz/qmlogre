@@ -89,9 +89,10 @@ if(OGREQML_THREAD_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME test_input_mode_controls COMMAND test_input_mode_controls)
 
-# The clang-tidy driver (issue #102) is pure Python: it selects first-party
-# translation units from a compile database and filters diagnostics by path.
-# Its tests use a fake clang-tidy, so they need no clang/Qt/Ogre toolchain.
+# The clang-tidy driver (issue #102) and the Sonar-parity gate (issue #101) are
+# pure Python: they select first-party translation units from a compile database
+# and filter diagnostics by path. Their tests use a fake clang-tidy (and a
+# throwaway git repo), so they need no clang/Qt/Ogre toolchain.
 # The nightly tracker script (issue #8) is POSIX sh around `gh`; its tests
 # drive it against a fake gh, so they need no network access or token either.
 # The script filters gh's JSON with jq, so jq is a real prerequisite: like the
@@ -101,6 +102,8 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME test_clang_tidy_check
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_clang_tidy_check.py)
+    add_test(NAME test_sonar_parity_check
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_sonar_parity_check.py)
     find_program(OGREQML_JQ jq)
     if(OGREQML_JQ)
         add_test(NAME test_nightly_tracker

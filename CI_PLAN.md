@@ -362,6 +362,22 @@ clang-tidy CI job also runs it directly so changes to the driver are exercised
 even when the build matrix is skipped. Measured baseline and the findings fixed
 on landing are in PLAN.md §22.
 
+The same job also runs `tests/test_sonar_parity_check.py` (CTest case
+`test_sonar_parity_check`), the fake-tool test suite for the local Sonar-parity
+gate `scripts/check-sonar-parity.py` (issue #101, PLAN.md §25b). That gate is a
+developer tool, not a CI step: it re-runs the three existing clang-tidy checks
+that mirror the Sonar rule classes PR #113 exposed (`prefer-member-initializer`,
+`pro-type-reinterpret-cast`, `readability-function-cognitive-complexity` at
+Threshold 25) against the lines a branch changes, so findings surface before
+the Sonar scan. It writes no check logic of its own; the rule classes without
+an existing built-in equivalent (cpp:S3608, S1188, S6004, S3624) stay a
+Sonar responsibility. The driver's `OutputFilter` grew an additive `line_gate`
+parameter for the changed-line filtering (default `None`, mandatory gate
+unaffected); clang-tidy's own `--line-filter` is deliberately not used because
+it matches paths lexically and drops diagnostics from the `..`-containing
+include paths the test targets' compile commands carry (measured, PLAN.md
+§25b). The `tidy` changes filter covers both parity paths.
+
 ## 3. Caching and cost
 
 | What | Mechanism | Key |

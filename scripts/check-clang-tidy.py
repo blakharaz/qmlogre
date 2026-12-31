@@ -34,6 +34,19 @@ from pathlib import Path
 FIRST_PARTY_ROOTS = ("ogreqml/", "demo/")
 VENDORED_PREFIXES = ("ogreqml/src/vulkan-shim/",)
 SOURCE_SUFFIXES = {".cpp", ".cc", ".cxx"}
+
+
+def set_first_party_roots(roots):
+    """Override the first-party scope used by the path classification below.
+
+    scripts/check-sonar-parity.py imports this driver and reuses its output
+    filtering for a scope that also covers tests/; the mandatory gate keeps
+    the module default (component + demo) unchanged.
+    """
+    global FIRST_PARTY_ROOTS
+    FIRST_PARTY_ROOTS = tuple(roots)
+
+
 DIAGNOSTIC_RE = re.compile(
     r"^(?P<path>[^:]+):(?P<line>\d+):(?P<column>\d+): (?P<severity>warning|error|note): (?P<message>.*)$"
 )
@@ -182,12 +195,16 @@ def is_tool_error_line(raw):
 class OutputFilter:
     """Collect clang-tidy output into first-party diagnostic blocks."""
 
-    def __init__(self, repo_root, compile_dirs):
+    def __init__(self, repo_root, compile_dirs, line_gate=None):
         self.repo_root = repo_root
         # Relative diagnostic paths are tokens from the compile commands and
         # are resolved against the entry directories (see
         # resolve_diagnostic_path and normalize_repo_path).
         self.compile_dirs = compile_dirs
+        # Optional callable (normalized absolute path, line) -> bool. When set,
+        # first-party diagnostics outside the gate's ranges are dropped too;
+        # the Sonar-parity gate uses it to keep only changed lines.
+        self.line_gate = line_gate
         self.kept_blocks = []
         self.current_lines = []
         self.current_keep = False
@@ -233,7 +250,10 @@ class OutputFilter:
         self.flush()
         path = self.resolve_diagnostic_path(match.group("path"))
         self.current_lines = [raw]
-        self.current_keep = is_first_party_file(path, self.repo_root)
+        keep = is_first_party_file(path, self.repo_root)
+        if keep and self.line_gate is not None:
+            keep = self.line_gate(path, int(match.group("line")))
+        self.current_keep = keep
         self.current_is_diagnostic = True
 
     def consume_note(self, raw):
@@ -274,7 +294,7 @@ class OutputFilter:
         )
 
 
-def filter_output(output, repo_root, compile_dirs):
+def filter_output(output, repo_root, compile_dirs, line_gate=None):
     """Keep diagnostic blocks in first-party files; drop third-party headers.
 
     Anything that is not progress/summary noise, a diagnostic block or an
@@ -282,9 +302,12 @@ def filter_output(output, repo_root, compile_dirs):
     clang-tidy output fails closed instead of being silently printed and
     ignored — including output that follows an open diagnostic block.
 
+    `line_gate`, when given, is an extra (normalized absolute path, line) ->
+    bool predicate applied after the first-party check.
+
     Returns (filtered_text, diagnostic_count, dropped_count, tool_errors).
     """
-    output_filter = OutputFilter(repo_root, compile_dirs)
+    output_filter = OutputFilter(repo_root, compile_dirs, line_gate=line_gate)
     for raw in output.splitlines():
         output_filter.consume(raw)
     return output_filter.finish()

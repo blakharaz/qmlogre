@@ -162,7 +162,9 @@ jobs:
               - 'scripts/verify-mingw-compile.sh'
             # Mandatory clang-tidy correctness gate (issue #102): first-party
             # component/demo sources, its config and driver, and the driver's
-            # test script.
+            # test script. The Sonar-parity gate (issue #101) is a local
+            # diff-aware tool; its paths are in this filter so its test runs
+            # whenever it or the driver change.
             tidy:
               - 'CMakeLists.txt'
               - 'cmake/**'
@@ -172,7 +174,9 @@ jobs:
               - '!demo/**/*.md'
               - '.clang-tidy'
               - 'scripts/check-clang-tidy.py'
+              - 'scripts/check-sonar-parity.py'
               - 'tests/test_clang_tidy_check.py'
+              - 'tests/test_sonar_parity_check.py'
 
   # Build Qt + Ogre once, so the four matrix legs only compile this repo.
   deps:
@@ -1462,6 +1466,9 @@ jobs:
 
       - name: Test the clang-tidy driver
         run: python3 tests/test_clang_tidy_check.py
+
+      - name: Test the Sonar-parity gate
+        run: python3 tests/test_sonar_parity_check.py
 
       - name: Mandatory clang-tidy correctness check
         run: python3 scripts/check-clang-tidy.py --build-dir build-tidy --jobs 2

@@ -266,6 +266,19 @@ needs which environment.
   ```
   `--list-files` prints the selected translation units. Broader Core
   Guidelines style checks are advisory and not part of the gate.
+- Sonar rule-class parity (local tool, not a CI gate): `scripts/check-sonar-
+  parity.py` re-runs the three existing clang-tidy checks that mirror the
+  SonarCloud rules PR #113 exposed (member initializer, reinterpret cast,
+  cognitive complexity at Threshold 25) against the lines your branch changes,
+  so those findings surface before the CI scan:
+  ```sh
+  python3 scripts/check-sonar-parity.py --build-dir build   # clang++ DB from above
+  ```
+  It uses only existing built-in checks — it writes no check logic of its own;
+  the Sonar rules without an equivalent (`S3608`, `S1188`, `S6004`, `S3624`)
+  stay a Sonar responsibility and the script says so on every run. Its
+  behaviour is pinned by `tests/test_sonar_parity_check.py` (also a CTest case
+  and run in the CI `clang-tidy` job).
 - Comments and docs in this repo **record measured facts** ("measured: 768
   calls per frame", "re-probed: `GL_PACK_ROW_LENGTH` is honoured") — when you
   measure something, write the number and the setup down, in the code comment
