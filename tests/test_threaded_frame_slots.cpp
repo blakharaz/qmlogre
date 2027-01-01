@@ -17,9 +17,17 @@ namespace
     constexpr int kFrameWidth = 16;
     constexpr int kFrameHeight = 8;
 
-    bool framePixelsAreUniform(const QImage& image)
+    QRgb frameSlotExpectedColor(std::uint64_t sequence)
     {
-        const QRgb expected = image.pixel(0, 0);
+        // Producer formula in produceFrameSlotFrames: frame i (sequence i + 1)
+        // is filled with QColor((i * 37) % 256, (i * 17) % 256, (i * 7) % 256).
+        const auto index = static_cast<int>((sequence - 1) % 256);
+        return QColor((index * 37) % 256, (index * 17) % 256, (index * 7) % 256).rgb();
+    }
+
+    bool framePixelsMatchSequence(const QImage& image, std::uint64_t sequence)
+    {
+        const QRgb expected = frameSlotExpectedColor(sequence);
         for (int y = 0; y < image.height(); ++y)
         {
             for (int x = 0; x < image.width(); ++x)
@@ -66,7 +74,7 @@ namespace
         lastSequence = frame.sequence;
         if (const QImage image = frameSlots.copy(frame);
             image.isNull() || image.size() != QSize(kFrameWidth, kFrameHeight) ||
-            image.format() != QImage::Format_ARGB32_Premultiplied || !framePixelsAreUniform(image))
+            image.format() != QImage::Format_ARGB32_Premultiplied || !framePixelsMatchSequence(image, frame.sequence))
         {
             ++failures;
         }
