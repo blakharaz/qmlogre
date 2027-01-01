@@ -2897,6 +2897,11 @@ the reset). Finding verified and fixed:
   `NIGHTLY_TRACKER_ATTEMPTS=1 NIGHTLY_TRACKER_SEARCH_LIMIT=50` inherited,
   17/17 in `ubuntu:26.04` podman (`/bin/sh` → dash, 1.09 s); ctest 2/2;
   actionlint green.
+- Follow-up from the same push: the SonarCloud gate failed on `910ea01` with
+  two new `shell:S7679` issues in `tracker_has_run` ("Assign this positional
+  parameter to a local variable" — `"$1"` used directly in several lines).
+  Fix: `has_run_tracker=$1` at entry, as `gh_retry` already does; the gate
+  re-runs on the next push.
 
 ### 21. CI: mandatory ASan/LSan/UBSan gate (issue #100, landed)
 

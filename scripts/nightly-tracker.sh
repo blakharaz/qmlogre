@@ -194,26 +194,27 @@ tracker_landed_direct() {
 # the comments too). Returns 0 when present, 1 when absent; a view that
 # cannot be read exits non-zero instead of creating again.
 tracker_has_run() {
+  has_run_tracker=$1
   has_run_attempt=1
   while :; do
-    if has_run_json=$(gh issue view "$1" -R "$GITHUB_REPOSITORY" \
+    if has_run_json=$(gh issue view "$has_run_tracker" -R "$GITHUB_REPOSITORY" \
           --json body,comments); then
       if ! has_run=$(printf '%s' "$has_run_json" | jq -r --arg u "$run_url" \
             '((.body // "") + "\n" + ([.comments[]?.body // ""] | join("\n"))) | contains($u)'); then
-        printf '::error::cannot parse the tracker issue view (#%s) after a failed create - not creating again\n' "$1" >&2
+        printf '::error::cannot parse the tracker issue view (#%s) after a failed create - not creating again\n' "$has_run_tracker" >&2
         exit 1
       fi
       case "$has_run" in
         true) return 0 ;;
         false) return 1 ;;
         *)
-          printf '::error::unexpected tracker issue view result (#%s) after a failed create - not creating again\n' "$1" >&2
+          printf '::error::unexpected tracker issue view result (#%s) after a failed create - not creating again\n' "$has_run_tracker" >&2
           exit 1 ;;
       esac
     fi
     if [ "$has_run_attempt" -ge "$attempts" ]; then
       printf '::error::cannot verify whether tracker #%s already carries this run after %s attempt(s) - not creating again; re-run the report job if the report is missing\n' \
-        "$1" "$has_run_attempt" >&2
+        "$has_run_tracker" "$has_run_attempt" >&2
       exit 1
     fi
     has_run_attempt=$((has_run_attempt + 1))
