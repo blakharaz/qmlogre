@@ -90,8 +90,20 @@ COVERAGE_NOTE = (
 )
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-GIT_OCTAL_RE = re.compile(r"\\([0-7]{3})")
 INCLUDE_RE = re.compile(r'#include\s*"([^"\n]+)"')
+# Git's C-style path quoting escapes (quote.c): \a \b \f \n \r \t \v \" \\,
+# plus octal \NNN for raw bytes (non-ASCII / other control bytes).
+_GIT_C_ESCAPES = {
+    "a": b"\a",
+    "b": b"\b",
+    "f": b"\f",
+    "n": b"\n",
+    "r": b"\r",
+    "t": b"\t",
+    "v": b"\v",
+    "\\": b"\\",
+    '"': b'"',
+}
 # --base whitelist (pythonsecurity:S8705, CWE-88): a value git could parse as
 # an option - a leading '-' is the injection shape - or carrying shell/path
 # metacharacters is rejected before any subprocess call sees it. Ref-shaped
@@ -107,13 +119,36 @@ class ParityError(Exception):
 
 
 def _unquote_git_path(path):
-    """Undo git's C-style quoting of paths with special characters."""
-    if len(path) >= 2 and path.startswith('"') and path.endswith('"'):
-        body = path[1:-1]
-        body = GIT_OCTAL_RE.sub(lambda m: chr(int(m.group(1), 8)), body)
-        body = body.replace('\\"', '"').replace("\\\\", "\\")
-        return body
-    return path
+    """Undo git's C-style quoting of paths with special characters.
+
+    The escapes are assembled into bytes first and then decoded with the
+    filesystem encoding: git writes non-ASCII bytes as octal escapes
+    (`Caf\\303\\251.cpp` for UTF-8 "Café.cpp"), so chr() per byte would
+    mojibake the path and miss the compile-database entry (CodeRabbit finding
+    on PR #113).
+    """
+    if not (len(path) >= 2 and path.startswith('"') and path.endswith('"')):
+        return path
+    body = path[1:-1]
+    decoded = bytearray()
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char != "\\" or index + 1 >= len(body):
+            decoded += os.fsencode(char)
+            index += 1
+            continue
+        next_char = body[index + 1]
+        if next_char in "01234567":
+            end = index + 1
+            while end < len(body) and end < index + 4 and body[end] in "01234567":
+                end += 1
+            decoded.append(int(body[index + 1 : end], 8))
+            index = end
+            continue
+        decoded += _GIT_C_ESCAPES.get(next_char, os.fsencode(next_char))
+        index += 2
+    return os.fsdecode(bytes(decoded))
 
 
 def _new_side_path(raw):
@@ -139,19 +174,27 @@ def parse_diff_ranges(diff_text):
 
     Ranges are 1-based inclusive (start, end) pairs, one per hunk with at
     least one added line; deletions and deleted files contribute nothing.
+    A `+++ ` line is a new-side file header only before the first hunk of
+    the current file: inside hunk content it is an added line such as
+    `++ counter;` and must not replace `current` (CodeRabbit finding).
     """
     ranges = {}
     current = None
+    in_hunks = False
     for raw in diff_text.splitlines():
         if raw.startswith("diff --git "):
             current = None
+            in_hunks = False
             continue
-        if raw.startswith("+++ "):
+        if raw.startswith("+++ ") and not in_hunks:
             current = _new_side_path(raw)
             if current is not None:
                 ranges.setdefault(current, [])
             continue
-        if raw.startswith("--- ") or not raw.startswith("@@") or current is None:
+        if not raw.startswith("@@"):
+            continue
+        in_hunks = True
+        if current is None:
             continue
         hunk = _hunk_new_lines(raw)
         if hunk is None:
@@ -372,6 +415,9 @@ def changed_ranges(repo_root, base):
     merge_base = git(repo_root, "merge-base", base, "HEAD")
     if merge_base.returncode != 0:
         return None, f"cannot merge-base '{base}' against HEAD: {merge_base.stderr.strip()}"
+    # Explicit prefixes: diff.mnemonicPrefix / diff.noprefix in the user's
+    # git config would otherwise rewrite the `+++ ` header paths (measured:
+    # mnemonicPrefix emits `+++ w/<path>`, which is_parity_path rejects).
     diff = git(
         repo_root,
         "diff",
@@ -379,6 +425,8 @@ def changed_ranges(repo_root, base):
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         merge_base.stdout.strip(),
     )
     if diff.returncode != 0:

@@ -197,6 +197,52 @@ class ParityScriptTest(unittest.TestCase):
         ranges = self.parity.parse_diff_ranges(diff)
         self.assertEqual(ranges["tests/test_new.cpp"], [(1, 5)])
 
+    def test_parse_diff_ranges_decodes_git_c_quoted_paths_as_bytes(self):
+        # Git quotes non-ASCII paths as C-style escapes of the UTF-8 bytes
+        # (`Caf\303\251.cpp`); decoding them as bytes and then with the
+        # filesystem encoding must yield the path the compile database carries.
+        diff = (
+            'diff --git "a/ogreqml/src/Caf\\303\\251.cpp" "b/ogreqml/src/Caf\\303\\251.cpp"\n'
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            '+++ "b/ogreqml/src/Caf\\303\\251.cpp"\n'
+            "@@ -0,0 +1,2 @@\n"
+            "+int a() { return 0; }\n"
+            "+int b() { return 0; }\n"
+        )
+        ranges = self.parity.parse_diff_ranges(diff)
+        self.assertEqual(ranges, {"ogreqml/src/Café.cpp": [(1, 2)]})
+
+    def test_parse_diff_ranges_decodes_git_control_escapes(self):
+        diff = (
+            'diff --git "a/ogreqml/src/tab\\there.cpp" "b/ogreqml/src/tab\\there.cpp"\n'
+            '--- "a/ogreqml/src/tab\\there.cpp"\n'
+            '+++ "b/ogreqml/src/tab\\there.cpp"\n'
+            "@@ -0,0 +1,1 @@\n"
+            "+int a() { return 0; }\n"
+        )
+        ranges = self.parity.parse_diff_ranges(diff)
+        self.assertEqual(ranges, {"ogreqml/src/tab\there.cpp": [(1, 1)]})
+
+    def test_parse_diff_ranges_keeps_hunk_lines_that_start_like_file_headers(self):
+        # An added line `++ counter;` renders as `+++ counter;` in the patch;
+        # it must not be mistaken for the next file's new-side header, or the
+        # later hunks of A.cpp would be attributed to `counter;`.
+        diff = (
+            "diff --git a/ogreqml/src/A.cpp b/ogreqml/src/A.cpp\n"
+            "--- a/ogreqml/src/A.cpp\n"
+            "+++ b/ogreqml/src/A.cpp\n"
+            "@@ -2,0 +3,1 @@\n"
+            "+++ counter;\n"
+            "@@ -6,1 +7,1 @@\n"
+            "-int old = 0;\n"
+            "+++ counter;\n"
+            "@@ -10,0 +11,1 @@\n"
+            "+int x = 0;\n"
+        )
+        ranges = self.parity.parse_diff_ranges(diff)
+        self.assertEqual(ranges, {"ogreqml/src/A.cpp": [(3, 3), (7, 7), (11, 11)]})
+
     # -- base-ref sanitization (pythonsecurity:S8705 argument-injection shape) --
 
     def test_sanitize_base_ref_returns_the_ref_shaped_value(self):
@@ -362,6 +408,55 @@ class ParityScriptTest(unittest.TestCase):
         result, _ = self.run_checker(mode="diagnostic", base=base, diag_line=1)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cppcoreguidelines-prefer-member-initializer", result.stdout)
+
+    def test_non_ascii_changed_source_is_analyzed_end_to_end(self):
+        rel = "ogreqml/src/Café.cpp"
+        self.write(rel, "int a() { return 0; }\n")
+        self.add_db_entries(rel)
+        base = self.commit_all()
+        self.write(rel, "int a() { return 1; }\n")
+        result, lines = self.run_checker(mode="diagnostic", base=base, diag_line=1)
+        invoked = [line for line in lines if line.startswith("INVOKED ")]
+        self.assertEqual(
+            invoked,
+            [f"INVOKED {self.root / 'ogreqml' / 'src' / 'Café.cpp'}"],
+            result.stdout + result.stderr,
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_hunk_content_that_looks_like_a_header_keeps_later_hunks_gated(self):
+        self.write("ogreqml/src/A.cpp", "int a() { return 0; }\nint b() { return 0; }\n")
+        self.add_db_entries("ogreqml/src/A.cpp")
+        base = self.commit_all()
+        self.write(
+            "ogreqml/src/A.cpp",
+            "int a() { return 0; }\n"
+            "++ counter;\n"
+            "int b() { return 0; }\n"
+            "int c() { return 0; }\n",
+        )
+        result, _ = self.run_checker(mode="diagnostic", base=base, diag_line=4)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("prefer-member-initializer", result.stdout)
+
+    def test_user_diff_prefix_config_cannot_hide_changed_files(self):
+        self.write("ogreqml/src/A.cpp", "int a() { return 0; }\n")
+        self.add_db_entries("ogreqml/src/A.cpp")
+        base = self.commit_all()
+        self.write("ogreqml/src/A.cpp", "int a() { return 1; }\n")
+        for key, value in (("diff.mnemonicPrefix", "true"), ("diff.noprefix", "true")):
+            with self.subTest(config=key):
+                self.git("config", key, value)
+                (self.root / "invocations.log").unlink(missing_ok=True)
+                try:
+                    result, lines = self.run_checker(mode="diagnostic", base=base, diag_line=1)
+                finally:
+                    self.git("config", "--unset", key)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                invoked = [line for line in lines if line.startswith("INVOKED ")]
+                self.assertEqual(
+                    invoked, [f"INVOKED {self.root / 'ogreqml' / 'src' / 'A.cpp'}"]
+                )
 
     def test_drops_third_party_diagnostics(self):
         self.write("ogreqml/src/A.cpp", "int a() { return 0; }\n")
