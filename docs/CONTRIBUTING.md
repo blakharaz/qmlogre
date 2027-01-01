@@ -140,8 +140,9 @@ TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0 \
   ctest --test-dir build-tsan --output-on-failure -LE smoke
 ```
 
-`report_thread_leaks=0` suppresses only TSan's thread-leak diagnostic for
-QtTest's uninstrumented Watchdog thread at process exit; data races and
+`report_thread_leaks=0` disables TSan's thread-leak reports for **all**
+threads at process exit — not only QtTest's uninstrumented Watchdog thread —
+so leaked first-party threads are not detected by this gate; data races and
 deadlocks remain fatal. Only this repository's translation units are
 instrumented — Qt, Ogre and the GL/Vulkan drivers are not — so a green TSan run
 is not proof of race freedom in or through those libraries. The `tsan` gate
@@ -278,7 +279,12 @@ needs which environment.
   the Sonar rules without an equivalent (`S3608`, `S1188`, `S6004`, `S3624`)
   stay a Sonar responsibility and the script says so on every run. Its
   behaviour is pinned by `tests/test_sonar_parity_check.py` (also a CTest case
-  and run in the CI `clang-tidy` job).
+  and run in the CI `clang-tidy` job). The gate keeps only diagnostics
+  reported on changed lines: clang-tidy reports
+  `readability-function-cognitive-complexity` on the function's declaration
+  line (measured: line 1 of a complexity-28 probe), so a body-only change
+  that crosses the threshold without touching the declaration line is dropped
+  — a clean local result is not a Sonar verdict for that rule.
 - Comments and docs in this repo **record measured facts** ("measured: 768
   calls per frame", "re-probed: `GL_PACK_ROW_LENGTH` is honoured") — when you
   measure something, write the number and the setup down, in the code comment
@@ -332,8 +338,9 @@ needs which environment.
   tests under `TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0`; findings
   are fatal. Only first-party translation units are instrumented (Qt, Ogre and
   the drivers are not), and the GL smoke path is not run under TSan.
-  `report_thread_leaks=0` removes only QtTest's uninstrumented Watchdog
-  thread-leak diagnostic at process exit.
+  `report_thread_leaks=0` disables thread-leak reports for all threads at
+  process exit (not only QtTest's uninstrumented Watchdog), so leaked
+  first-party threads are not detected by this gate.
 - `sonar` — one gcc/Release build with `OGREQML_COVERAGE=ON`, gcovr → Sonar
   Cloud, quality gate waits. A merge gate on every same-repo PR or push.
   **Fork PRs are the exception**: GitHub hides the secrets, so the scan step is
