@@ -97,8 +97,8 @@ inline bool copyFrameRows(std::span<unsigned char> dst, std::size_t dstRowBytes,
     // fits after it, checked without adding.
     if (std::size_t(height - 1) > std::numeric_limits<std::size_t>::max() / dstRowBytes)
         return false;
-    const std::size_t lastRowStart = dstRowBytes * std::size_t(height - 1);
-    if (lastRowStart > dst.size() || frameBytes > dst.size() - lastRowStart)
+    if (const std::size_t lastRowStart = dstRowBytes * std::size_t(height - 1);
+        lastRowStart > dst.size() || frameBytes > dst.size() - lastRowStart)
         return false;
 
     for (int row = 0; row < height; ++row)

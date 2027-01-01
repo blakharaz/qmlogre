@@ -35,8 +35,8 @@ inline bool swapRedBlueInPlace(std::span<unsigned char> locked, std::size_t dstR
     // large that the product would wrap is rejected first.
     if (std::size_t(h - 1) > std::numeric_limits<std::size_t>::max() / dstRowBytes)
         return false;
-    const std::size_t lastRowStart = dstRowBytes * std::size_t(h - 1);
-    if (lastRowStart > locked.size() || frameBytes > locked.size() - lastRowStart)
+    if (const std::size_t lastRowStart = dstRowBytes * std::size_t(h - 1);
+        lastRowStart > locked.size() || frameBytes > locked.size() - lastRowStart)
         return false;
 
     for (int row = 0; row < h; ++row)
