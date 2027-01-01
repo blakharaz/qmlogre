@@ -3733,6 +3733,23 @@ sink (`check-sonar-parity.py` L332).
   (`copy()` always reads `buffers_[0]`): `failures.load() == 2138` of 5000
   frames (the uniform-only check passed).
 
+Measurement setup: `python3 tests/test_sonar_parity_check.py` (fake clang-tidy
+plus throwaway git repo, no toolchain or display), `python3
+tests/test_clang_tidy_check.py`, and the live `python3
+scripts/check-sonar-parity.py --build-dir <clang compile DB>`; git 2.98.0.
+
+- First round (git path quoting, `+++ ` hunk content, diff prefixes): the 6
+  new diff-parsing tests failed first (mojibake `CafÃ©.cpp`, literal `\t`,
+  `counter;` stealing later hunks, clean rc for the gated diagnostic, no
+  invocation for the non-ASCII source, mnemonic `w/` prefix rejected); after
+  the fixes **29/29 parity tests passed**, driver 13/13, live parity gate
+  clean (rc 0) on the real compile database.
+- Later round (`--inter-hunk-context=0`): the new test failed first (rc 1 for
+  the unchanged-line diagnostic on line 3); after the fix **30/30 parity
+  tests passed**, driver 13/13, live parity gate clean (rc 0). At this head
+  normal ctest 31/31, TSan ctest 31/31, mandatory clang-tidy gate 28
+  translation unit(s) clean, `clang-format` and `git diff --check` clean.
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there
