@@ -146,7 +146,8 @@ renderer/host/overlay path. PRs touching the component (`ogreqml/**`,
 `CMakeLists.txt`, `cmake/**`) also run a compile-only Windows
 cross build with mingw-w64 + Qt6 to catch `#ifdef` rot and wrong API use (never
 port evidence). A scoped `safe-cxx` check-only gate runs pinned `safec++` on the
-explicitly named Qt/Ogre-free first-party headers (`ogreqml/src/RenderTargetRules.h`);
+explicitly named Qt/Ogre-free first-party headers (`RenderTargetRules.h`,
+`PixelLayout.h`, `FusedReadback.h`, `ThreadedHandover.h` under `ogreqml/src/`);
 Qt/Ogre/Vulkan/GL integrations and `__unsafe` wrappers remain trusted/unchecked,
 not Safe C++-verified, and the runtime/other static gates stay required (see
 [docs/SAFE_CXX_PILOT.md](docs/SAFE_CXX_PILOT.md)). A single required check,

@@ -41,6 +41,11 @@ if "--version" in sys.argv:
 mode = os.environ.get("FAKE_SAFECXX_MODE", "clean")
 if mode == "clean":
     sys.exit(0)
+# The driver checks each header in its own stdin TU; the error modes report a
+# diagnostic for RenderTargetRules.h and stay clean for the other checked files.
+tu = sys.stdin.read()
+if mode in ("errors", "fatal") and "RenderTargetRules.h" not in tu:
+    sys.exit(0)
 if mode == "errors":
     print("ogreqml/src/RenderTargetRules.h:42:9: error: pointer arithmetic is not allowed [SCX0055]")
     print("   42 |         p += 4;")
@@ -56,8 +61,7 @@ if mode == "tool-failure":
     print("safec++: error: unable to find resource dir")
     sys.exit(2)
 if mode == "uses-stdin":
-    tu = sys.stdin.read()
-    with open(os.environ["FAKE_SAFECXX_TU_LOG"], "w", encoding="utf-8") as handle:
+    with open(os.environ["FAKE_SAFECXX_TU_LOG"], "a", encoding="utf-8") as handle:
         handle.write(tu)
     sys.exit(0)
 sys.exit(3)
@@ -91,7 +95,12 @@ class SafeCxxCheckTests(unittest.TestCase):
     def test_checked_files_are_explicit_first_party_qt_ogre_free_headers(self):
         self.assertEqual(
             check_safe_cxx.CHECKED_FILES,
-            ("ogreqml/src/RenderTargetRules.h",),
+            (
+                "ogreqml/src/RenderTargetRules.h",
+                "ogreqml/src/PixelLayout.h",
+                "ogreqml/src/FusedReadback.h",
+                "ogreqml/src/ThreadedHandover.h",
+            ),
         )
         for rel in check_safe_cxx.CHECKED_FILES:
             path = REPO_ROOT / rel
@@ -152,7 +161,11 @@ class SafeCxxCheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(check_safe_cxx.CHECKED_FILES[0], result.stdout)
         self.assertIn("-fsafe-c-bounds=proven", result.stdout)
-        self.assertIn("checked files: 1", result.stdout)
+        self.assertIn("checked files: 4", result.stdout)
+        for rel in check_safe_cxx.CHECKED_FILES:
+            self.assertIn(f"CHECK {rel}", result.stdout)
+        self.assertIn("summary: 4 checked file(s), 0 error(s), 0 warning(s)", result.stdout)
+        self.assertIn("Safe C++ check PASSED", result.stdout)
 
     def test_error_diagnostics_fail_with_count(self):
         result = self.run_driver(env={"FAKE_SAFECXX_MODE": "errors"})
@@ -180,19 +193,22 @@ class SafeCxxCheckTests(unittest.TestCase):
     def test_unsafe_in_checked_header_is_rejected(self):
         repo = self.tmp_root / "repo"
         (repo / "ogreqml" / "src").mkdir(parents=True)
-        shutil.copy(REPO_ROOT / check_safe_cxx.CHECKED_FILES[0], repo / check_safe_cxx.CHECKED_FILES[0])
-        unsafe = repo / check_safe_cxx.CHECKED_FILES[0]
+        for rel in check_safe_cxx.CHECKED_FILES:
+            shutil.copy(REPO_ROOT / rel, repo / rel)
+        unsafe = repo / check_safe_cxx.CHECKED_FILES[-1]
         escape = "\n__unsafe int escape() { return 0; }\n"
         unsafe.write_text(unsafe.read_text(encoding="utf-8") + escape, encoding="utf-8")
         result = self.run_driver("--repo-root", str(repo))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("__unsafe", result.stdout + result.stderr)
+        self.assertIn(f"FAIL {check_safe_cxx.CHECKED_FILES[-1]}: __unsafe", result.stdout + result.stderr)
 
     def test_check_receives_single_header_translation_unit(self):
         log = self.tmp_root / "tu.log"
         result = self.run_driver(env={"FAKE_SAFECXX_MODE": "uses-stdin", "FAKE_SAFECXX_TU_LOG": str(log)})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(log.read_text(encoding="utf-8"), '#include "RenderTargetRules.h"\n')
+        expected = "".join(f'#include "{Path(rel).name}"\n' for rel in check_safe_cxx.CHECKED_FILES)
+        self.assertEqual(log.read_text(encoding="utf-8"), expected)
 
     def test_release_pin_and_checksums(self):
         self.assertEqual(check_safe_cxx.RELEASE_TAG, "safe-c-v0.5.32")

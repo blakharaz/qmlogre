@@ -115,7 +115,8 @@ for `QOpenGL` or `OgreGLContext` in `QmlRenderTarget.cpp` is empty by design.
 
 The `safe-cxx` CI job (issue #106) checks **only** the explicitly named
 Qt/Ogre-free first-party headers in `CHECKED_FILES` inside
-`scripts/check-safe-cxx.py` (currently `ogreqml/src/RenderTargetRules.h`) with
+`scripts/check-safe-cxx.py` (currently `RenderTargetRules.h`, `PixelLayout.h`,
+`FusedReadback.h`, `ThreadedHandover.h`) with
 pinned `safec++ -fsafe-cxx -fsyntax-only -fsafe-c-bounds=proven`. Those files
 are compile-time checked and may not contain `__unsafe` escape hatches.
 

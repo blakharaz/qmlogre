@@ -357,8 +357,9 @@ the workflow), runs `tests/test_safe_cxx_check.py` (fake compiler, no toolchain)
 then downloads the pinned Linux x86-64 release assets into
 `$RUNNER_TEMP/safec-v0.5.32/safe-c-v0.5.32` with SHA-256 verification and runs
 `python3 scripts/check-safe-cxx.py --install-dir "$RUNNER_TEMP/safec-v0.5.32"`.
-The driver checks exactly the files named in `CHECKED_FILES` — currently only
-`ogreqml/src/RenderTargetRules.h` — with `-fsafe-cxx -fsyntax-only
+The driver checks exactly the files named in `CHECKED_FILES` — currently
+`RenderTargetRules.h`, `PixelLayout.h`, `FusedReadback.h` and
+`ThreadedHandover.h` under `ogreqml/src/` — with `-fsafe-cxx -fsyntax-only
 -fsafe-c-bounds=proven -std=c++20 -ferror-limit=0`, refuses `__unsafe` escape
 hatches, checks the pinned `Safe C 0.5.32` version, and fails closed on any Safe
 C++ error diagnostic, tool error, version mismatch or checksum mismatch. It is

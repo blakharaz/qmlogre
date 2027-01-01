@@ -3520,6 +3520,38 @@ found by actionlint while wiring this: a `run:` value starting with a double
 quote and trailing text (`run: "$X" check .`) is invalid YAML and the parser
 reported it at a neighbouring line — the step now uses a block scalar.
 
+Helper span track (2027-01-01, same branch): the three pure helpers that failed
+the pilot sweep were rewritten to span-based checked code and added to
+`CHECKED_FILES` (now **4 files**). TDD: each suite was changed first and failed
+against the old API, then the implementation landed.
+- `PixelLayout.h`: `swapRedBlueInPlace(std::span<unsigned char> locked,
+  std::size_t dstRowBytes, int w, int h) -> bool`, extent validated up front;
+  Safe C++ rejected upfront validation alone (`SCX0228`) for span indexing, so
+  each access also carries a locally matching `if (off >= locked.size()) return
+  false;` guard. `tests/test_pixel_layout.cpp` rewritten (6/6, includes
+  `rejectsFramesThatDoNotFitTheLockedRegion`).
+- `FusedReadback.h`: `copyFrameRows()` and `IFusedDestination::writeFrame()`
+  take spans and return `bool`; new `FusedReadbackResult::WriteFailed`
+  (validation-first, lock balanced by unlock, nothing written);
+  `runFusedReadback()` takes `std::span<unsigned char> staging` and hands it to
+  the read callback. `tests/test_fused_readback.cpp` extended first (12/12,
+  adds the failed-write and rejected-extent cases).
+- `ThreadedHandover.h`: internal refactor only — `claimNewest()` tracks the
+  winner by value instead of an `optional<SlotRecord*>`/address comparison;
+  member-vector accesses use `.at()` after the explicit index guard; no
+  raw-pointer slots. 12 pilot errors -> 0.
+- Adapters: `QtGlBackend.cpp/.h` `readFboRect()`/`readFboRectEs()` take
+  `std::span<uchar>`, verify the frame extent (`frameFitsInSpan`) before any GL
+  call (warn once, fail closed), handle `WriteFailed`; `OverlayScaling.h` gets
+  default member initializers on `QmlPanelUvRect`/`TextureGrowPlan`.
+- Measured: full build exit 0, `ctest` **31/31 passed**, driver on pinned
+  `safe-c-v0.5.32` over all 4 files **exit 0, 4 checked file(s), 0 error(s), 0
+  warning(s)**; `tests/test_safe_cxx_check.py` updated first (red on 1-file
+  `CHECKED_FILES` and "checked files: 1"), then **15/15 OK (1 skipped)** without
+  `SAFECXX` (real-toolchain case enabled in CI). `changes.safe-cxx` filter and
+  docs updated to the 4 headers. Pilot-time "1 file" statements stay in the
+  report as history with explicit corrections.
+
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).
   Keyboard forwarding/ownership **is** in scope since §16, with the bridge limits recorded there

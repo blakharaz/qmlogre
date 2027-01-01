@@ -23,10 +23,10 @@
 /// current UVs when the allocation has no measured size.
 struct QmlPanelUvRect
 {
-    float left;
-    float top;
-    float right;
-    float bottom;
+    float left = 0.0f;
+    float top = 0.0f;
+    float right = 0.0f;
+    float bottom = 0.0f;
 };
 
 inline QmlPanelUvRect qmlPanelUvRect(int winW, int winH, int texW, int texH, bool flipV = false)
@@ -42,9 +42,9 @@ inline QmlPanelUvRect qmlPanelUvRect(int winW, int winH, int texW, int texH, boo
 /// region is blitted over). `curW`/`curH` are 0 when no texture exists yet.
 struct TextureGrowPlan
 {
-    bool recreate;
-    int width;
-    int height;
+    bool recreate = false;
+    int width = 0;
+    int height = 0;
 };
 
 inline TextureGrowPlan planTextureGrow(int curW, int curH, int winW, int winH)

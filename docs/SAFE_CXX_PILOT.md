@@ -1,6 +1,6 @@
 # Safe C++ pilot report (issue #106)
 
-Status: **pilot complete, scoped CI gate adopted**. Date: 2026-12-31.
+Status: **pilot complete, scoped CI gate adopted (4 checked helpers)**. Date: 2026-12-31; helper scope expanded 2027-01-01.
 Baseline commit: `cd51200` (`GL overlay: transactional fused readback publish`).
 Measured on Linux x86-64 (`glibc` ≥ 2.35), using an isolated toolchain unpacked
 under `/tmp/opencode/safec-v0.5.32` — nothing was installed system-wide.
@@ -66,7 +66,27 @@ Measured command/flag facts with `safe-c-v0.5.32`:
   use `python3 scripts/check-safe-cxx.py --install-dir /tmp/opencode/safec-bootstrap`
   (the compiler lands in `/tmp/opencode/safec-bootstrap/safe-c-v0.5.32/safe-c-linux-x86_64/bin/safec++`).
   Fail-closed probe with `CHECKED_FILES` pointed in-process at `PixelLayout.h`
-  on the same compiler: **exit 1, 4 error(s), 0 warning(s)**.
+  on the same compiler, **at pilot time**: **exit 1, 4 error(s), 0 warning(s)**
+  (corrected by the rewrite in §2.1: the same probe now exits 0).
+
+## 2.1 Helper span rewrites (scope expanded to 4 files)
+
+Follow-up on the same branch: the three pure helpers that failed the pilot were
+rewritten to `std::span`-based checked code (no `__unsafe`, no annotations) and
+their headless test suites extended first:
+
+| Header | Pilot errors | After rewrite (exit / errors / warnings) | Change |
+|---|---:|---|---|
+| `PixelLayout.h` | 4 | **0 / 0 / 0** | `swapRedBlueInPlace(std::span<unsigned char>, …)` returns `bool`; extent verified up front and per-access guards the checker accepts (SCX0228) |
+| `FusedReadback.h` | 3 | **0 / 0 / 0** | `copyFrameRows()` / `writeFrame()` take spans and return `bool`; new `FusedReadbackResult::WriteFailed`; `runFusedReadback()` takes the staging span |
+| `ThreadedHandover.h` | 12 | **0 / 0 / 0** | value-based `claimNewest()` winner tracking, `.at()` member-vector access, no raw-pointer slots |
+
+`QtGlBackend.cpp/.h` adapt (`readFboRect()`/`readFboRectEs()` take a span,
+verify the frame extent before any GL call, handle `WriteFailed`);
+`OverlayScaling.h` gets default member initializers. Headless suites:
+`test_pixel_layout` 6/6, `test_fused_readback` 12/12, full `ctest` 31/31.
+Driver run with all four files in `CHECKED_FILES`:
+`summary: 4 checked file(s), 0 error(s), 0 warning(s)`, exit **0**.
 
 ## 3. Compatibility and porting estimate
 
@@ -93,11 +113,12 @@ Two of them pull `OverlayBackend.h` (and thus Qt) in transitively. Results on
 | `VulkanBackend.h` | 1 | 1 | `ogreqml/include/OverlayBackend.h:3:10: fatal error: 'QImage' file not found` (Qt include path absent) |
 
 That is **8/13 clean with zero rewrites**, **19 diagnostics in the three pure
-helpers** that fail, and **2 headers uncheckable without the Qt 6.8+ include
-tree** (this box has Qt 6.4, which also lacks `QQuickGraphicsDevice`, so even
-adding Qt `-isystem` paths cannot complete those two). No annotations or
-`__unsafe` appear in the 8 clean headers. Estimated work to bring the remaining
-pure helpers into scope:
+helpers** that failed at pilot time (**all three rewritten to 0/0/0, see §2.1**),
+and **2 headers uncheckable without the Qt 6.8+ include tree** (this box has Qt
+6.4, which also lacks `QQuickGraphicsDevice`, so even adding Qt `-isystem` paths
+cannot complete those two). No annotations or `__unsafe` appear in the clean
+headers. Pilot-time estimate to bring the remaining pure helpers into scope
+(superseded by §2.1 for these three):
 
 * `PixelLayout.h` (~1 function): replace the `unsigned char*` row walk with a
   `std::span<unsigned char>` plus bounds-checked indexing, or keep the raw
@@ -143,7 +164,7 @@ Boundary plan for the four integration surfaces (assessment, not implemented):
 | **Qt** (`QString`, `QByteArray`, `QList`, `QImage`, `QObject`, `QQuickWindow`, `QOpenGLContext`) | `APINotes.apinotes` next to Qt headers: `SafeCXXKind: owner` for owning containers, `SafeCXXEffect` for methods that invalidate borrows, `ThreadAccess: one_thread` for `QObject`/GUI/thread-affine types, `TrustedInterface: true` for pure event/executor types; `Lifetimebound: true` on functions returning borrowed views | Thin `__unsafe` wrappers converting `QString`/`QByteArray` to `std::string`/`std::span` and back at the QML input/overlay edges; Qt's own implementation stays **unchecked/trusted** |
 | **Ogre** (`Ogre::TexturePtr`, `SceneManager`, `OverlaySystem`, Bites, `ManualObject`) | `APINotes.apinotes` with `SafeCXXKind: owner` for smart pointers and `ThreadAccess: one_thread`/`shared_owner` for manager-owned resources; annotate returned references with `Lifetimebound: true` | Keep Ogre's raw-pointer API behind `OverlayBackend`/`QmlRenderTarget` trusted wrappers with `[[clang::lifetimebound]]` where a reference escapes; Ogre's implementation stays **unchecked/trusted** |
 | **Vulkan** (`VkImage`, `VkDevice`, `VkQueue`, fences, `VkMemAlloc`) | External ownership/queue-family/lifetime facts cannot be inferred from C handles: `TrustedInterface: true` + `ThreadAccess` for wrapper handles, `[[clang::lifetime_capture_by]]` where a handle captures a borrow | `DirectHandover`/`DirectFenceGate` checked arithmetic stays in pure C++ (`DirectHandover.h` and `DirectFenceGate.h` already pass); all `vk*` calls and driver handles stay in `__unsafe` functions/classes |
-| **GL** (`GLuint`, `glReadPixels`, `glDeleteTextures`, EGL/GLX contexts) | Context affinity and deletion-after-drain are not expressible in Safe C++ types | `PixelLayout.h`/`FusedReadback.h` byte loops rewritten to `std::span` where cheap, or isolated in `__unsafe` blocks with the row-size/context-active invariant in a comment; GL calls stay **unchecked/trusted** |
+| **GL** (`GLuint`, `glReadPixels`, `glDeleteTextures`, EGL/GLX contexts) | Context affinity and deletion-after-drain are not expressible in Safe C++ types | `PixelLayout.h`/`FusedReadback.h` byte loops were rewritten to `std::span` (§2.1, checked clean); GL calls and their context invariants remain **unchecked/trusted** |
 
 Rules applied to any adopted scope:
 
@@ -168,9 +189,12 @@ without Qt/Ogre or a display:
   "$RUNNER_TEMP/safec-v0.5.32"` (download verified against the SHA-256 pins in
   §1, unpacked into an isolated runner-temp directory as
   `$RUNNER_TEMP/safec-v0.5.32/safe-c-v0.5.32`).
-* **Exact checked files**: `ogreqml/src/RenderTargetRules.h` (1 file). No other
-  file is checked; adding one requires an explicit edit to `CHECKED_FILES` in
-  `scripts/check-safe-cxx.py` and an update to this report.
+* **Exact checked files**: `ogreqml/src/RenderTargetRules.h`,
+  `ogreqml/src/PixelLayout.h`, `ogreqml/src/FusedReadback.h`,
+  `ogreqml/src/ThreadedHandover.h` (4 files). No other file is checked; adding
+  one requires an explicit edit to `CHECKED_FILES` in
+  `scripts/check-safe-cxx.py`, the `changes.safe-cxx` path filter in CI, and an
+  update to this report.
 * Fails closed on any Safe C++ error diagnostic, `__unsafe` in a checked file,
   a nonzero tool exit with no parsed diagnostics, a version mismatch or a
   checksum mismatch. Warnings are printed and counted.
@@ -178,4 +202,4 @@ without Qt/Ogre or a display:
   TSan build, `smoke` matrix, `sonar`, `build` and `mingw` keep their conditions
   and failure criteria. The job adds coverage; it weakens nothing.
 * The alpha status of upstream and the API-notes effort in §4 are why the scope
-  stays at one verified Qt/Ogre-free helper for 1.0.
+  stays at four verified Qt/Ogre-free helpers for 1.0.

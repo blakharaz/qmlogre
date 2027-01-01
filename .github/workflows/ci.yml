@@ -196,6 +196,9 @@ jobs:
             # workflow that wires the gate.
             safe-cxx:
               - 'ogreqml/src/RenderTargetRules.h'
+              - 'ogreqml/src/PixelLayout.h'
+              - 'ogreqml/src/FusedReadback.h'
+              - 'ogreqml/src/ThreadedHandover.h'
               - 'scripts/check-safe-cxx.py'
               - 'tests/test_safe_cxx_check.py'
               - '.github/workflows/ci.yml'

@@ -320,7 +320,9 @@ needs which environment.
   `tests/test_safe_cxx_check.py`, then downloads the pinned `safe-c-v0.5.32`
   Linux x86-64 release into `$RUNNER_TEMP` (SHA-256 verified) and runs
   `scripts/check-safe-cxx.py` on the explicitly named Qt/Ogre-free first-party
-  headers in `CHECKED_FILES` (currently `ogreqml/src/RenderTargetRules.h`).
+  headers in `CHECKED_FILES` (currently `RenderTargetRules.h`,
+  `PixelLayout.h`, `FusedReadback.h`, `ThreadedHandover.h` under
+  `ogreqml/src/`).
   `__unsafe` escape hatches and any diagnostic or tool failure fail the job.
   Qt/Ogre/Vulkan/GL code and trusted wrappers are **not** Safe C++-verified;
   ASan/LSan/UBSan, TSan, clang-tidy and smoke remain required. See

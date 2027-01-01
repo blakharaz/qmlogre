@@ -46,7 +46,12 @@ TOOLCHAIN_SUBDIR = "safe-c-linux-x86_64"
 # The exact checked files. Adding a file here is a deliberate decision: it must
 # be first-party, Qt/Ogre-free and free of __unsafe escape hatches. See
 # docs/SAFE_CXX_PILOT.md for the measured scope and the exclusion rationale.
-CHECKED_FILES = ("ogreqml/src/RenderTargetRules.h",)
+CHECKED_FILES = (
+    "ogreqml/src/RenderTargetRules.h",
+    "ogreqml/src/PixelLayout.h",
+    "ogreqml/src/FusedReadback.h",
+    "ogreqml/src/ThreadedHandover.h",
+)
 
 SAFE_CXX_FLAGS = (
     "-fsafe-cxx",
