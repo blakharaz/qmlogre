@@ -437,6 +437,21 @@ bool QmlRenderTarget::initialize(const QString& qmlFile, int winW, int winH)
     if (mInitialized)
         return true;
 
+    // Fail fast on a programming error instead of dereferencing a null window
+    // below (the size fallback reads it) or handing a null window/backend to
+    // createQuickResources(): the constructor contract is a live render window
+    // with a chosen render system, and the host always supplies one.
+    if (!mWindow)
+    {
+        qCritical() << "QmlRenderTarget: cannot initialize without a render window";
+        return false;
+    }
+    if (!mBackend)
+    {
+        qCritical() << "QmlRenderTarget: no graphics backend for this render system";
+        return false;
+    }
+
     // The logical window size: the caller's when it knows one (the Qt host and
     // the Vulkan RS describe their window in physical pixels at DPR > 1), the
     // render window's own extent otherwise.
@@ -738,6 +753,11 @@ bool QmlRenderTarget::render()
     if (!mBackend->finalizeDirectFrame())
     {
         qWarning() << "QmlRenderTarget: the shared image was not handed to Ogre's sampler";
+        // Release the context the same way the prepareDirectFrame() failure
+        // above does: render() made it current, and a future direct backend
+        // with per-thread context state must not leak it on this exit either.
+        // (Vulkan's doneCurrent() is a no-op, so this changes nothing there.)
+        mBackend->doneCurrent();
         return false;
     }
     return true;
@@ -1006,8 +1026,16 @@ void QmlRenderTarget::resizeDirect(int w, int h, qreal dpr, bool deferredReplay)
         mTexture = oldTex;
         mTexW = oldTexW;
         mTexH = oldTexH;
-        // Put the scene graph's target back on the old image.
-        mBackend->renderTargetForOgreTexture(oldTex.get(), oldTexW, oldTexH);
+        // Put the scene graph's target back on the old image. A rejected
+        // rollback leaves the backend's record untouched (DirectHandover:
+        // describeImage(0) keeps the accepted state), so the texture state
+        // restored above stays consistent - but the scene graph would still
+        // point at the just-destroyed new image, which nothing can fix here;
+        // report it instead of silently keeping a dead target.
+        if (mBackend->renderTargetForOgreTexture(oldTex.get(), oldTexW, oldTexH).isNull())
+            qWarning() << "QmlRenderTarget: the old overlay texture could not be re-described"
+                       << "after the resize rollback; the scene graph still points at the"
+                       << "rejected replacement";
         return;
     }
 

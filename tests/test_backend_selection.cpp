@@ -86,6 +86,29 @@ private slots:
         QVERIFY(directFallback.unknownFellBackToGl);
     }
 
+    void plannedPlatformRenderSystemsStayOffWithoutFallback() const
+    {
+        // Ogre 14.5.2 names, verified from the plugin sources: no backend exists
+        // for Direct3D11 or Metal yet (docs/ARCHITECTURE.md, "Platform extension
+        // points"), so without a fallback the overlay stays off - the scene still
+        // renders - and with the GL fallback the decision is the same "assume
+        // OpenGL 3+" as any unknown renderer, which then fails loudly at texture
+        // allocation when the window exposes no GLCONTEXT. Pinning both halves
+        // keeps a future backend from silently changing the degradation contract.
+        for (const char* name : {"Direct3D11 Rendering Subsystem", "Metal Rendering Subsystem"})
+        {
+            const OverlayBackendDecision noFallback = selectOverlayBackend(name, false, false, true);
+            QCOMPARE(noFallback.choice, OverlayBackendChoice::None);
+            QVERIFY(noFallback.unknownStayedOff);
+            QVERIFY(!noFallback.unknownFellBackToGl);
+
+            const OverlayBackendDecision fallback = selectOverlayBackend(name, false, true, true);
+            QCOMPARE(fallback.choice, OverlayBackendChoice::Gl3Plus);
+            QVERIFY(fallback.unknownFellBackToGl);
+            QVERIFY(!fallback.unknownStayedOff);
+        }
+    }
+
     void desktopGles2IsReportedUnsupported() const
     {
         QVERIFY(overlayUnsupportedReasonFor("OpenGL ES 2.x Rendering Subsystem").contains("EAGL/Android"));
