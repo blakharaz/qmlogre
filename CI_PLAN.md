@@ -477,9 +477,21 @@ coverage (see 2b). The harness arrived in this order:
      configured/built against the fresh trees + the unit suites (`ctest -LE smoke`), with a
      report artifact (base-image record, pkg-config versions, logs).
    - `report`: per-category green/red in the run summary; a red creates or comments a
-     single rolling tracking issue (deduplicated by its exact title, labels `ci` +
-     `infrastructure`) — #8's acceptance rule: a nightly red never blocks a PR merge, but
-     is triaged via a tracked issue.
+     single rolling tracking issue (labels `ci` + `infrastructure`) — #8's acceptance rule:
+     a nightly red never blocks a PR merge, but is triaged via a tracked issue. The
+     tracker logic lives in `scripts/nightly-tracker.sh` (extracted from the inline step
+     so `tests/test_nightly_tracker.py` can drive it against a fake `gh`): every `gh` call
+     is retried (3 attempts) and a lookup that still fails exits non-zero *without*
+     creating a tracker (a blind create after a failed lookup splits the queue); the
+     tracker is matched by exact title **and** both labels, and a same-titled issue
+     without the labels is a loud collision error, never a comment target; the search
+     carries an explicit `--limit` so gh's 30-result default window cannot hide the
+     existing tracker behind `in:title` substring matches. A failed create is checked
+     for landing via a direct label-filtered listing before any retry (a lost response
+     must not file a second tracker); if the found tracker does not yet carry this
+     run's report (the search index missed it and the create failed before
+     acceptance), the report is commented on it instead; a check that cannot run exits
+     non-zero instead of creating again.
 4. **Optional / non-gating:** Screenshot artifacts per smoke run *shipped* with the `smoke`
    job — free visual regression eyeballing for a rendering prototype — captured by two
    `timeout`-bounded grabbers and never gating: a session that will not hand over its root

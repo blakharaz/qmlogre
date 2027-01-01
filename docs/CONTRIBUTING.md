@@ -185,7 +185,12 @@ suites under `tests/` — Qt only, no Ogre, no display, no GPU, run by `ctest`
 in every CI matrix leg. **When you add or change logic in that category, add a
 test.** The `clang-tidy` driver has its own pure-Python suite
 (`tests/test_clang_tidy_check.py`, fake `clang-tidy`, no toolchain/Qt), added
-to `ctest` as `test_clang_tidy_check` when Python 3 is found. Beyond those, the
+to `ctest` as `test_clang_tidy_check` when Python 3 is found. The nightly
+tracker script has the same shape (`scripts/nightly-tracker.sh`,
+`tests/test_nightly_tracker.py` with a fake `gh`, no network/token), added as
+`test_nightly_tracker` when `jq` is also found — the script filters `gh`'s
+JSON with jq (preinstalled on the GitHub ubuntu images), so a machine without
+it gets a configure-time status message instead of a failing test. Beyond those, the
 CTest smoke matrix drives the real binary — the eight
 `smoke_overlay_*_{qt,sdl}` cases covering GL3Plus, legacy GL, Vulkan readback
 and Vulkan `--direct` with both Qt and SDL hosts, registered when `xvfb-run`
