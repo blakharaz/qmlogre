@@ -2818,90 +2818,48 @@ POSIX-sh compliance — the runner's `/bin/sh` is dash, not bash); actionlint
 1.7.12 (the fast-lane pin) green on all workflows. The fake-`gh` probe that
 demonstrated the three pre-change failures is the same harness the suite uses.
 
-CodeRabbit review round (PR #114; manual `@coderabbitai review` trigger
-15:43 UTC, formal review 15:47 UTC — `CHANGES_REQUESTED`, two inline
-findings). Both verified against the code, both fixed:
+Runtime wiring and failure handling learned while hardening (each pinned by
+the suite):
 
-- Major — the `report` job never checked the repository out: its steps are
-  `run:`-only, and the pre-extraction inline step needed no repo files while
-  `scripts/nightly-tracker.sh` does. On a fresh runner every red nightly would
-  have died with "No such file or directory" — the extraction would have
-  silently broken the very rule it hardened (caught by review, not by any
-  local gate: no local surface runs the report job). Fix: `actions/checkout@v5`
-  with the tracker step's `if:` (green nights skip both); actionlint green.
-- Amber — `test_nightly_tracker` was registered on Python availability alone,
-  but the script filters gh's JSON with real `jq`, which the documented dev
-  prerequisites do not mention. Fix: `find_program(OGREQML_JQ jq)` gate in
-  `tests/CMakeLists.txt` — the same idiom as the smoke matrix's
-  `OGREQML_XVFB_RUN` gate — with a `message(STATUS ...)` naming the missing
-  prerequisite instead of a silent gap. Paired probes: with jq absent from
-  PATH the suite fails 8/14 (independently reproducing the review's count —
-  the dependency is real at runtime, the harness inherits PATH); with jq
-  present the test registers (ctest #31) and the full suite is 31/31; the
-  gate's else-branch (program found nowhere) prints the status message and
-  skips registration, exercised with a stand-in program name. Known residual
-  of the repo's `find_program` idiom: jq installed but off PATH still
-  registers the test (find_program searches system prefixes), same as the
-  xvfb-run gate.
+- the `report` job checks the repository out (`actions/checkout@v5` with the
+  tracker step's `if:`): the extracted script is a repo file, the pre-extraction
+  inline step needed none, and no local gate runs the report job;
+- `test_nightly_tracker` needs a real `jq` (the script filters gh's JSON with
+  it); `tests/CMakeLists.txt` gates its registration on
+  `find_program(OGREQML_JQ jq)` with a `message(STATUS ...)` naming the missing
+  prerequisite — the same idiom as the smoke matrix's `OGREQML_XVFB_RUN` gate
+  (known residual of that idiom: jq installed but off PATH still registers
+  because find_program searches system prefixes). Measured with jq absent from
+  PATH: the suite fails (it inherits PATH), which makes the dependency real at
+  runtime rather than only in setup docs;
+- `gh issue create` can land server-side while gh exits non-zero on a lost
+  response, so a create error is checked before any retry via a direct
+  label-filtered listing (`gh issue list --state open --label ci --label
+  infrastructure`, **not** `--search` — a just-created issue may not be
+  search-indexed). A landing check that cannot run exits non-zero and never
+  creates again; the create itself does not go through `gh_retry` (comments
+  do);
+- after a failed create, an owned tracker found by the direct listing is
+  reused only when it already carries this run's report; otherwise the report
+  is commented on that tracker (the search index missed a pre-existing tracker)
+  and no second create is attempted. The report is matched by its complete
+  header line (`Nightly run <url> ended red.`), not the bare run URL: run
+  `123`'s URL is a string prefix of run `1234`'s. A re-run keeps the run ID
+  (and the header), so a comment match counts; an unreadable issue view exits
+  non-zero (fail closed);
+- `run_tracker` in the test harness clears `NIGHTLY_TRACKER_ATTEMPTS`,
+  `NIGHTLY_TRACKER_RETRY_DELAY_S` and `NIGHTLY_TRACKER_SEARCH_LIMIT` from the
+  inherited environment before applying its defaults, so caller env cannot
+  change what the suite runs (measured before: `NIGHTLY_TRACKER_ATTEMPTS=1`
+  and `NIGHTLY_TRACKER_SEARCH_LIMIT=50` each broke one test);
+- SonarCloud's `shell:S7679` requires positional parameters to be assigned to
+  a local variable at function entry (`has_run_tracker=$1`, as `gh_retry`
+  already does with `gh_retry_label=$1`).
 
-Second CodeRabbit review round (PR #114, review 17:16:44 UTC on `ec4b8af`,
-state `COMMENTED`, one inline finding + one additional comment). Both
-verified, both fixed:
-
-- Inline, `scripts/nightly-tracker.sh:161` — `gh_retry` retried
-  `gh issue create` blindly: GitHub can accept the create while gh exits
-  non-zero on a lost response, so the retry filed a second tracker and the
-  script exited 0 (the pre-extraction inline step exited non-zero and the next
-  run reused the landed issue). Reproduced against the committed script
-  (`ec4b8af`) with a fake `gh` whose first create lands and exits 1:
-  **returncode 0, two create calls, zero direct listings**. Fix: after a
-  failed create, `tracker_landed_direct` lists the open issues by label
-  (`gh issue list --state open --label ci --label infrastructure`, **not
-  `--search`** — a just-created issue may not be search-indexed) and treats an
-  exact-title match as success; if the check cannot run after its retries the
-  script exits non-zero and never retries the create. New tests: lost response
-  → exit 0, exactly 1 create call, direct listing used; landing-check failure
-  → non-zero, exactly 1 create call. The old script against the same tests:
-  creates=2/returncode=0 and creates=3/returncode=1.
-- Additional comment, `tests/test_nightly_tracker.py:136` — `run_tracker`
-  inherited tracker policy variables from the caller's environment. Measured:
-  `NIGHTLY_TRACKER_ATTEMPTS=1` → 1/14 failure, `NIGHTLY_TRACKER_SEARCH_LIMIT=50`
-  → 1/14 failure. Fix: the harness pops
-  `NIGHTLY_TRACKER_ATTEMPTS`/`NIGHTLY_TRACKER_RETRY_DELAY_S`/`NIGHTLY_TRACKER_SEARCH_LIMIT`
-  from the inherited env before applying its defaults.
-- Measured after the fix: 16/16 on the dev box, 16/16 with
-  `NIGHTLY_TRACKER_ATTEMPTS=1 NIGHTLY_TRACKER_SEARCH_LIMIT=50` inherited,
-  and 16/16 in `ubuntu:26.04` podman (`/bin/sh` → dash, 0.92 s).
-
-Third CodeRabbit review round (PR #114, 2027-01-01 09:29:35 UTC on `ac74a94`,
-state `COMMENTED`, one additional comment — no inline comments; the round's
-first trigger was answered by the quota message "included review limit is
-reached …, next included review in 50 minutes", so the review only ran after
-the reset). Finding verified and fixed:
-
-- `scripts/nightly-tracker.sh` (`tracker_landed_direct` branch) — after a
-  failed create, any found owned tracker was treated as "the create landed".
-  If the search index omitted a pre-existing tracker and the create then
-  failed before acceptance, the script exited 0 without recording this run
-  (the found tracker carries older runs only): silently untracked. Pre-fix
-  probe (search `[]`, direct `[existing #7]`, create rejected): exit 0, one
-  create call, zero comment calls; the new test failed 0 != 1. Fix:
-  `tracker_landed_direct` returns the oldest tracker number
-  (`landed_tracker`), and `tracker_has_run` reads the issue via
-  `gh issue view --json body,comments` and checks for this run's URL (unique
-  per run; a re-run keeps the run ID, so a comment match counts). Present →
-  success with the "landed" warning; absent → the report is commented on that
-  tracker (with a warning naming the stale search) and no second create is
-  attempted; a view that cannot be read exits non-zero (fail closed).
-- Measured after the fix: 17/17 on the dev box, 17/17 with
-  `NIGHTLY_TRACKER_ATTEMPTS=1 NIGHTLY_TRACKER_SEARCH_LIMIT=50` inherited,
-  17/17 in `ubuntu:26.04` podman (`/bin/sh` → dash, 1.09 s); ctest 2/2;
-  actionlint green.
-- Follow-up from the same push: the SonarCloud gate failed on `910ea01` with
-  two new `shell:S7679` issues in `tracker_has_run` ("Assign this positional
-  parameter to a local variable" — `"$1"` used directly in several lines).
-  Fix: `has_run_tracker=$1` at entry, as `gh_retry` already does; the gate
-  re-runs on the next push.
+Measured (final suite, 18 cases): 18/18 on the dev box, 18/18 with
+`NIGHTLY_TRACKER_ATTEMPTS=1 NIGHTLY_TRACKER_SEARCH_LIMIT=50` inherited,
+18/18 in `ubuntu:26.04` podman (`/bin/sh` → dash, 1.18 s); ctest 2/2;
+actionlint 1.7.12 green.
 
 ### 21. CI: mandatory ASan/LSan/UBSan gate (issue #100, landed)
 

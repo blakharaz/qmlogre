@@ -189,18 +189,21 @@ tracker_landed_direct() {
 
 # Does the tracker already carry this run's report? A freshly created issue
 # has it in its body; a pre-existing tracker that the search index missed
-# does not. The report names the run URL, which is unique per workflow run
-# (a re-run keeps the run ID, so an already-recorded report is recognized in
-# the comments too). Returns 0 when present, 1 when absent; a view that
-# cannot be read exits non-zero instead of creating again.
+# does not. Match the report's complete header line, not the bare run URL:
+# run 123's URL is a string prefix of run 1234's, so a URL substring match
+# would mistake another run's report for this one. A re-run keeps the run ID
+# (and with it the header), so an already-recorded comment counts too.
+# Returns 0 when present, 1 when absent; a view that cannot be read exits
+# non-zero instead of creating again.
 tracker_has_run() {
   has_run_tracker=$1
+  has_run_header="Nightly run $run_url ended red."
   has_run_attempt=1
   while :; do
     if has_run_json=$(gh issue view "$has_run_tracker" -R "$GITHUB_REPOSITORY" \
           --json body,comments); then
-      if ! has_run=$(printf '%s' "$has_run_json" | jq -r --arg u "$run_url" \
-            '((.body // "") + "\n" + ([.comments[]?.body // ""] | join("\n"))) | contains($u)'); then
+      if ! has_run=$(printf '%s' "$has_run_json" | jq -r --arg h "$has_run_header" \
+            '((.body // "") + "\n" + ([.comments[]?.body // ""] | join("\n"))) | contains($h)'); then
         printf '::error::cannot parse the tracker issue view (#%s) after a failed create - not creating again\n' "$has_run_tracker" >&2
         exit 1
       fi

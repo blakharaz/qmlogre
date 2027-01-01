@@ -21,9 +21,11 @@ it inline before the extraction); only `gh` is faked.
 
 The retry tests also pin that a create whose response was lost is checked for
 landing (direct label-filtered listing) before any retry, that a tracker found
-there without this run's report gets the report commented on it, and that
-tracker policy variables inherited from the caller's environment cannot change
-what the suite runs (run_tracker clears them before applying its own defaults).
+there without this run's report gets the report commented on it (matched by
+the report's complete header line, so a longer run ID is not taken for a
+prefix match), and that tracker policy variables inherited from the caller's
+environment cannot change what the suite runs (run_tracker clears them before
+applying its own defaults).
 """
 
 import json
@@ -102,7 +104,7 @@ if argv[:2] == ["issue", "list"]:
     elif mode in ("create-lost-response", "create-lost-response-check-fail"):
         # The search index has not caught up with the just-filed issue.
         issues = []
-    elif mode == "create-rejected-stale-search":
+    elif mode in ("create-rejected-stale-search", "create-rejected-prefix-run"):
         # The search index omits the existing tracker; the direct listing
         # (label-filtered) still returns it.
         issues = [owned] if direct else []
@@ -138,6 +140,14 @@ if argv[:2] == ["issue", "view"]:
                           "Nightly run https://github.com/o/r/actions/runs/2 ended red."}],
         }))
         sys.exit(0)
+    if mode == "create-rejected-prefix-run" and argv[2] == "7":
+        # The tracker records run 1234, whose URL has this run's URL (run
+        # 123) as a string prefix - but it is a different run.
+        print(json.dumps({
+            "body": "Nightly run https://github.com/o/r/actions/runs/1234 ended red.",
+            "comments": [],
+        }))
+        sys.exit(0)
     print(f"fake-gh: unhandled issue view {argv}", file=sys.stderr)
     sys.exit(2)
 
@@ -152,7 +162,7 @@ if argv[:2] == ["issue", "create"]:
     if mode == "create-fail":
         print("gh: HTTP 502: Bad gateway (simulated)", file=sys.stderr)
         sys.exit(1)
-    if mode == "create-rejected-stale-search":
+    if mode in ("create-rejected-stale-search", "create-rejected-prefix-run"):
         # GitHub rejected the create before acceptance: nothing was filed.
         print("gh: HTTP 500: Internal Server Error (simulated)", file=sys.stderr)
         sys.exit(1)
@@ -372,6 +382,22 @@ class NightlyTrackerScriptTest(unittest.TestCase):
         # exiting success would silently leave the red nightly untracked.
         # The script must comment the report on it, with no second create.
         result = self.run_tracker(mode="create-rejected-stale-search")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        creates = [c for c in self.gh_calls() if c[:2] == ["issue", "create"]]
+        self.assertEqual(len(creates), 1)
+        comments = [c for c in self.gh_calls() if c[:2] == ["issue", "comment"]]
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0][2], "7")
+        comment_entry = [e for e in self.gh_entries()
+                         if e["argv"][:2] == ["issue", "comment"]][0]
+        self.assert_body_reports_run(comment_entry)
+
+    def test_create_rejected_with_prefix_run_url_reports_to_existing_tracker(self):
+        # A tracker mentioning run 1234 carries this run's URL (run 123) as a
+        # string prefix. Treating that as this run's report would exit 0
+        # without recording the current run; the match must not accept a URL
+        # prefix. The script must comment the report on the tracker.
+        result = self.run_tracker(mode="create-rejected-prefix-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         creates = [c for c in self.gh_calls() if c[:2] == ["issue", "create"]]
         self.assertEqual(len(creates), 1)
