@@ -217,9 +217,11 @@ Notes:
   suite (`ctest -LE smoke`, including the concurrent producer/consumer handover
   tests `test_threaded_handover` and `test_threaded_frame_slots`) with
   `TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0`, so a race report is
-  fatal. `report_thread_leaks=0` suppresses only TSan's thread-leak diagnostic
-  for QtTest's uninstrumented Watchdog thread at process exit (measured on
-  every QtTest binary here); race and deadlock detection stay active. Only
+  fatal. `report_thread_leaks=0` disables TSan's thread-leak reports for all
+  threads at process exit (set because QtTest's uninstrumented Watchdog thread
+  is reported on every QtTest binary here, measured), so leaks in first-party
+  threads are not detected by this gate; race and deadlock detection stay
+  active. Only
   first-party translation units are instrumented — Qt, Ogre and the GL/Vulkan
   drivers remain uninstrumented third-party code, so a green run is not proof
   of race freedom in or through them. The job is in `ci-gate` (`needs`, result
@@ -562,8 +564,10 @@ coverage (see 2b). The harness arrived in this order:
    real concurrent producer/consumer tests in `test_threaded_handover` (slot
    acquisition/publication/abort against claim/completion) and
    `test_threaded_frame_slots` (CPU payload coherence). TSan findings are fatal.
-   `report_thread_leaks=0` only removes the QtTest Watchdog thread-leak
-   diagnostic from uninstrumented Qt; races and deadlocks remain fatal. Qt, Ogre
+   `report_thread_leaks=0` disables thread-leak reports for all threads at
+   process exit (including first-party; set because QtTest's uninstrumented
+   Watchdog thread is reported on every QtTest binary here); races and
+   deadlocks remain fatal. Qt, Ogre
    and the GL/Vulkan drivers are uninstrumented, so the gate covers first-party
    translation units only and is not proof of race freedom in or through them;
    the GL smoke path is therefore not part of the TSan gate. Section 6 includes
