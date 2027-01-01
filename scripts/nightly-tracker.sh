@@ -18,6 +18,12 @@
 #     lookup that still fails exits non-zero WITHOUT creating a tracker -
 #     a blind create after a failed lookup duplicates the queue; a red
 #     nightly must stay visibly untracked instead.
+#   - a failed create is checked for landing before any retry (a direct
+#     label-filtered listing, not the lagging search index): GitHub can
+#     accept the create while gh exits non-zero on a lost response, and a
+#     blind retry would file a second tracker. A landed tracker counts as
+#     success; if the landing check itself fails, the script exits non-zero
+#     instead of creating again.
 #   - the search carries an explicit --limit: `in:title` is substring
 #     matching and gh's default 30-result window could hide the existing
 #     tracker behind decoy matches.
@@ -71,11 +77,12 @@ trap 'rm -f "$body"' EXIT
 # Retry a gh API call: transient runner-network failures are the measured
 # failure mode this script exists to survive. The final failure prints an
 # ::error:: annotation and returns non-zero; callers run under `set -e`, so
-# the step dies visibly instead of silently skipping the tracking. Writes are
-# retried too (a lost comment is the same untracked-red gap): the residual
-# risk is at-least-once — a create that landed server-side but answered with
-# a timeout would be filed twice — which the duplicate-trackers warning on the
-# next red run surfaces.
+# the step dies visibly instead of silently skipping the tracking. Comments
+# go through here (the residual at-least-once risk is a duplicate comment on
+# the same tracker, harmless). Creates do NOT: `gh issue create` can succeed
+# server-side and still exit non-zero when the response is lost, so a blind
+# retry would file a second tracker; the create retry below runs a landing
+# check (`tracker_landed_direct`) before trying again.
 gh_retry() {
   gh_retry_label=$1
   shift
@@ -142,6 +149,38 @@ exact_count=$(printf '%s' "$summary" | cut -d' ' -f3)
 foreign_first=$(printf '%s' "$summary" | cut -d' ' -f4)
 foreign_count=$((exact_count - owned_count))
 
+# After a failed `gh issue create`, the issue may still exist: GitHub can
+# accept the create while gh exits non-zero because the response was lost.
+# Check the open issues directly — label-filtered, NOT `--search` (a
+# just-created issue may not be search-indexed yet). Returns 0 when an owned
+# tracker (exact title) exists, 1 when none does; a check that still fails
+# after retries exits non-zero instead of letting the create be retried.
+tracker_landed_direct() {
+  landed_attempt=1
+  while :; do
+    if landed_json=$(gh issue list -R "$GITHUB_REPOSITORY" \
+          --state open --label ci --label infrastructure \
+          --limit 100 --json number,title,labels); then
+      if ! landed_count=$(printf '%s' "$landed_json" | jq -r --arg t "$tracker_title" \
+            '[.[] | select(.title == $t)] | length'); then
+        printf '::error::cannot parse the tracker issue listing after a failed create - not creating again\n' >&2
+        exit 1
+      fi
+      if [ "$landed_count" -ge 1 ]; then
+        return 0
+      fi
+      return 1
+    fi
+    if [ "$landed_attempt" -ge "$attempts" ]; then
+      printf '::error::cannot verify whether the failed tracker create landed after %s attempt(s) - not creating again; check the open trackers by hand (a duplicate tracker is worse than an untracked red)\n' \
+        "$landed_attempt" >&2
+      exit 1
+    fi
+    landed_attempt=$((landed_attempt + 1))
+    sleep "$delay"
+  done
+}
+
 if [ "$tracker" -ge 1 ]; then
   if [ "$owned_count" -gt 1 ]; then
     printf '::warning::%s open issues carry the tracker title and labels; reporting on the oldest (#%s) - close the duplicates\n' \
@@ -158,8 +197,30 @@ elif [ "$foreign_count" -gt 0 ]; then
     "$foreign_count" "$tracker_title" "$foreign_first" >&2
   exit 1
 else
-  gh_retry "tracker create" gh issue create -R "$GITHUB_REPOSITORY" \
-    --title "$tracker_title" \
-    --label ci --label infrastructure \
-    --body-file "$body"
+  # Create with a landing check between attempts: a failed create may have
+  # landed (lost response), and filing a second tracker is worse than one
+  # retry's delay. A landed tracker counts as success; a check that cannot
+  # run exits non-zero.
+  create_attempt=1
+  while :; do
+    if gh issue create -R "$GITHUB_REPOSITORY" \
+         --title "$tracker_title" \
+         --label ci --label infrastructure \
+         --body-file "$body"; then
+      break
+    fi
+    if tracker_landed_direct; then
+      printf '::warning::tracker create: the failed attempt landed server-side - reusing that tracker instead of creating another\n' >&2
+      break
+    fi
+    if [ "$create_attempt" -ge "$attempts" ]; then
+      printf '::error::tracker create failed after %s attempt(s) - this red nightly is NOT tracked; see the gh error above\n' \
+        "$create_attempt" >&2
+      exit 1
+    fi
+    printf '::warning::tracker create: attempt %s failed, retrying\n' \
+      "$create_attempt" >&2
+    create_attempt=$((create_attempt + 1))
+    sleep "$delay"
+  done
 fi

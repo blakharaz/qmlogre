@@ -2844,6 +2844,35 @@ findings). Both verified against the code, both fixed:
   registers the test (find_program searches system prefixes), same as the
   xvfb-run gate.
 
+Second CodeRabbit review round (PR #114, review 17:16:44 UTC on `ec4b8af`,
+state `COMMENTED`, one inline finding + one additional comment). Both
+verified, both fixed:
+
+- Inline, `scripts/nightly-tracker.sh:161` — `gh_retry` retried
+  `gh issue create` blindly: GitHub can accept the create while gh exits
+  non-zero on a lost response, so the retry filed a second tracker and the
+  script exited 0 (the pre-extraction inline step exited non-zero and the next
+  run reused the landed issue). Reproduced against the committed script
+  (`ec4b8af`) with a fake `gh` whose first create lands and exits 1:
+  **returncode 0, two create calls, zero direct listings**. Fix: after a
+  failed create, `tracker_landed_direct` lists the open issues by label
+  (`gh issue list --state open --label ci --label infrastructure`, **not
+  `--search`** — a just-created issue may not be search-indexed) and treats an
+  exact-title match as success; if the check cannot run after its retries the
+  script exits non-zero and never retries the create. New tests: lost response
+  → exit 0, exactly 1 create call, direct listing used; landing-check failure
+  → non-zero, exactly 1 create call. The old script against the same tests:
+  creates=2/returncode=0 and creates=3/returncode=1.
+- Additional comment, `tests/test_nightly_tracker.py:136` — `run_tracker`
+  inherited tracker policy variables from the caller's environment. Measured:
+  `NIGHTLY_TRACKER_ATTEMPTS=1` → 1/14 failure, `NIGHTLY_TRACKER_SEARCH_LIMIT=50`
+  → 1/14 failure. Fix: the harness pops
+  `NIGHTLY_TRACKER_ATTEMPTS`/`NIGHTLY_TRACKER_RETRY_DELAY_S`/`NIGHTLY_TRACKER_SEARCH_LIMIT`
+  from the inherited env before applying its defaults.
+- Measured after the fix: 16/16 on the dev box, 16/16 with
+  `NIGHTLY_TRACKER_ATTEMPTS=1 NIGHTLY_TRACKER_SEARCH_LIMIT=50` inherited,
+  and 16/16 in `ubuntu:26.04` podman (`/bin/sh` → dash, 0.92 s).
+
 ### 21. CI: mandatory ASan/LSan/UBSan gate (issue #100, landed)
 
 Design: CMake option `OGREQML_SANITIZE=ON` instruments the component, demo and

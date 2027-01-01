@@ -18,6 +18,11 @@ These tests pin the hardened behaviour of the extracted script with a fake
 tests/test_clang_tidy_check.py). The script's `jq` filtering runs against the
 real `jq` (preinstalled on the GitHub ubuntu runner images — nightly.yml used
 it inline before the extraction); only `gh` is faked.
+
+The retry tests also pin that a create whose response was lost is checked for
+landing (direct label-filtered listing) before any retry, and that tracker
+policy variables inherited from the caller's environment cannot change what
+the suite runs (run_tracker clears them before applying its own defaults).
 """
 
 import json
@@ -72,27 +77,42 @@ dupe = {"number": 13, "title": title,
 foreign = {"number": 42, "title": title, "labels": [{"name": "bug"}]}
 decoy = {"number": 9, "title": title + " follow-up",
          "labels": [{"name": "ci"}, {"name": "infrastructure"}]}
+# What a "lost response" create leaves behind: the issue exists on GitHub.
+landed = {"number": 99, "title": title,
+          "labels": [{"name": "ci"}, {"name": "infrastructure"}]}
 
 if argv[:2] == ["issue", "list"]:
+    # Search-index listing (--search) vs direct listing (label-filtered).
+    direct = "--search" not in argv
     failing = False
     if mode == "list-fail-always":
         failing = True
     elif mode == "list-fail-then-owned":
         failing = count < int(os.environ.get("FAKE_GH_FAIL_N", "2"))
+    elif mode == "create-lost-response-check-fail" and direct:
+        failing = True
     if failing:
         print("gh: HTTP 502: Bad gateway (simulated)", file=sys.stderr)
         sys.exit(1)
-    issues = {
-        "none": [],
-        "owned": [owned],
-        "foreign": [foreign],
-        "decoy": [decoy],
-        "dupes": [owned, dupe],
-        "owned-and-foreign": [owned, foreign],
-        "list-fail-then-owned": [owned],
-        "comment-fail": [owned],
-        "create-fail": [],
-    }.get(mode, [])
+    created_path = os.environ.get("FAKE_GH_CREATED")
+    created = bool(created_path) and os.path.exists(created_path)
+    if mode == "create-lost-response" and direct:
+        issues = [landed] if created else []
+    elif mode in ("create-lost-response", "create-lost-response-check-fail"):
+        # The search index has not caught up with the just-filed issue.
+        issues = []
+    else:
+        issues = {
+            "none": [],
+            "owned": [owned],
+            "foreign": [foreign],
+            "decoy": [decoy],
+            "dupes": [owned, dupe],
+            "owned-and-foreign": [owned, foreign],
+            "list-fail-then-owned": [owned],
+            "comment-fail": [owned],
+            "create-fail": [],
+        }.get(mode, [])
     print(json.dumps(issues))
     sys.exit(0)
 
@@ -106,6 +126,27 @@ if argv[:2] == ["issue", "comment"]:
 if argv[:2] == ["issue", "create"]:
     if mode == "create-fail":
         print("gh: HTTP 502: Bad gateway (simulated)", file=sys.stderr)
+        sys.exit(1)
+    if mode == "create-lost-response":
+        # First create: GitHub accepts it, gh loses the response and exits 1.
+        # A retried create would be accepted too — a second tracker.
+        created_path = os.environ.get("FAKE_GH_CREATED")
+        if created_path and not os.path.exists(created_path):
+            with open(created_path, "w", encoding="utf-8") as handle:
+                handle.write("99")
+            print("gh: error reading response from api.github.com (simulated)",
+                  file=sys.stderr)
+            sys.exit(1)
+        print("https://github.com/o/r/issues/100")
+        sys.exit(0)
+    if mode == "create-lost-response-check-fail":
+        # Same lost response, but the landing check cannot run either.
+        created_path = os.environ.get("FAKE_GH_CREATED")
+        if created_path:
+            with open(created_path, "w", encoding="utf-8") as handle:
+                handle.write("99")
+        print("gh: error reading response from api.github.com (simulated)",
+              file=sys.stderr)
         sys.exit(1)
     print("https://github.com/o/r/issues/99")
     sys.exit(0)
@@ -127,6 +168,7 @@ class NightlyTrackerScriptTest(unittest.TestCase):
         self.log = self.root / "gh.log"
         self.state = self.root / "gh-state"
         self.state.write_text("0", encoding="utf-8")
+        self.created = self.root / "gh-created"
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -134,11 +176,18 @@ class NightlyTrackerScriptTest(unittest.TestCase):
     def run_tracker(self, mode="none", vulkan="failure", refresh="success",
                     extra_args=None, attempts=None):
         env = dict(os.environ)
+        # Inherited tracker policy must not leak into the tests: e.g. an
+        # exported NIGHTLY_TRACKER_ATTEMPTS=1 would break the retry tests,
+        # and an exported search limit would break the --limit assertion.
+        for knob in ("NIGHTLY_TRACKER_ATTEMPTS", "NIGHTLY_TRACKER_RETRY_DELAY_S",
+                     "NIGHTLY_TRACKER_SEARCH_LIMIT"):
+            env.pop(knob, None)
         env["PATH"] = str(self.fake_bin) + os.pathsep + env["PATH"]
         env["FAKE_GH_MODE"] = mode
         env["FAKE_GH_LOG"] = str(self.log)
         env["FAKE_GH_STATE"] = str(self.state)
         env["FAKE_GH_FAIL_N"] = "2"
+        env["FAKE_GH_CREATED"] = str(self.created)
         # No sleeping in tests; the retry policy itself stays pinned.
         env["NIGHTLY_TRACKER_RETRY_DELAY_S"] = "0"
         if attempts is not None:
@@ -269,6 +318,28 @@ class NightlyTrackerScriptTest(unittest.TestCase):
         result = self.run_tracker(mode="create-fail")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("::error::", result.stderr)
+
+    def test_create_lost_response_does_not_file_a_second_tracker(self):
+        # GitHub accepted the create but gh lost the response (exit 1). A
+        # blind retry would file a second tracker; the script must detect
+        # the landed issue via a direct (non-search) listing and treat it
+        # as success. Exactly one create call, exit 0.
+        result = self.run_tracker(mode="create-lost-response")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        creates = [c for c in self.gh_calls() if c[:2] == ["issue", "create"]]
+        self.assertEqual(len(creates), 1)
+        directs = [c for c in self.gh_calls()
+                   if c[:2] == ["issue", "list"] and "--search" not in c]
+        self.assertGreaterEqual(len(directs), 1)
+
+    def test_create_landing_check_failure_does_not_create_again(self):
+        # If the post-failure landing check cannot run, the script must fail
+        # closed instead of retrying a create that may already have landed.
+        result = self.run_tracker(mode="create-lost-response-check-fail")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("::error::", result.stderr)
+        creates = [c for c in self.gh_calls() if c[:2] == ["issue", "create"]]
+        self.assertEqual(len(creates), 1)
 
     def test_search_carries_an_explicit_limit(self):
         # gh's default 30-result window can hide the existing tracker behind
