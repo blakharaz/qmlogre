@@ -65,6 +65,7 @@ DIAGNOSTIC_RE = re.compile(
 )
 CODE_RE = re.compile(r"\[([A-Z]+\d+)\]\s*$")
 UNSAFE_RE = re.compile(r"\b__unsafe\b")
+VERSION_RE = re.compile(r"\bSafe C (?P<version>\S+)")
 
 
 class DriverError(Exception):
@@ -88,9 +89,13 @@ def checked_files(repo_root):
     return files
 
 
-def is_digit_separator(text, i):
-    """C++ single quotes between digits are digit separators, not char literals."""
-    return i > 0 and i + 1 < len(text) and text[i - 1].isdigit() and text[i + 1].isdigit()
+def splice_lines(text):
+    """Apply C++ translation phase 2: remove backslash-newline splices.
+
+    Tokens such as `__un\\` + newline + `safe` become `__unsafe`, and a `//`
+    comment continued by a trailing backslash keeps running onto the next line.
+    """
+    return text.replace("\\\r\n", "").replace("\\\n", "")
 
 
 def strip_comments(text):
@@ -110,16 +115,43 @@ def strip_comments(text):
 
 def _scan_one(text, i, out):
     """Consume the token starting at text[i] (line comment, block comment,
-    literal or plain character), appending its blanked stand-in to `out`;
-    return the index to continue scanning at."""
+    number, literal or plain character), appending its blanked stand-in to
+    `out`; return the index to continue scanning at."""
     if text.startswith("//", i):
         return _skip_line_comment(text, i, out)
     if text.startswith("/*", i):
         return _skip_block_comment(text, i, out)
-    if text[i] == '"' or (text[i] == "'" and not is_digit_separator(text, i)):
+    if text[i].isdigit() or (text[i] == "." and i + 1 < len(text) and text[i + 1].isdigit()):
+        return _skip_number(text, i, out)
+    if text[i] == '"':
+        if _raw_string_prefix_start(text, i) is not None:
+            return _skip_raw_string(text, i, out)
+        return _skip_literal(text, i, out)
+    if text[i] == "'":
         return _skip_literal(text, i, out)
     out.append(text[i])
     return i + 1
+
+
+def _skip_number(text, i, out):
+    """Consume a C++ pp-number token, keeping its characters as they are.
+
+    Apostrophes inside a numeric token (`1'000`, `0xAB'CD`) are digit
+    separators, so consuming the token first keeps them from opening a bogus
+    character literal that would blank the rest of the file.
+    """
+    j = i
+    while j < len(text):
+        ch = text[j]
+        if ch.isalnum() or ch in "_.'":
+            out.append(ch)
+            j += 1
+        elif ch in "+-" and j > i and text[j - 1] in "eEpP":
+            out.append(ch)
+            j += 1
+        else:
+            break
+    return j
 
 
 def _skip_line_comment(text, i, out):
@@ -136,6 +168,36 @@ def _skip_block_comment(text, i, out):
         return len(text)  # an unterminated block comment swallows the rest
     out.append(re.sub(r"[^\n]", " ", text[i : end + 2]))
     return end + 2
+
+
+def _raw_string_prefix_start(text, quote_index):
+    """Return the prefix start of a raw string literal ending at `quote_index`,
+    or None when the quote is an ordinary string literal.
+
+    Handles `R"`, `u8R"`, `uR"`, `UR"` and `LR"`, provided the prefix is not
+    glued to a preceding identifier character.
+    """
+    for prefix in ("u8R", "uR", "UR", "LR", "R"):
+        start = quote_index - len(prefix)
+        if start >= 0 and text[start:quote_index] == prefix:
+            if start == 0 or not (text[start - 1].isalnum() or text[start - 1] == "_"):
+                return start
+    return None
+
+
+def _skip_raw_string(text, i, out):
+    """Blank a raw string literal: `R"delim(...)delim"` runs to its matching
+    `)delim"` and may contain quotes and newlines."""
+    open_paren = text.find("(", i + 1)
+    if open_paren == -1:
+        out.append(" ")
+        return len(text)  # malformed prefix; blank to EOF rather than guess
+    delimiter = text[i + 1 : open_paren]
+    closing = ")" + delimiter + '"'
+    close_at = text.find(closing, open_paren + 1)
+    end = len(text) if close_at == -1 else close_at + len(closing)
+    out.append(re.sub(r"[^\n]", " ", text[i:end]))
+    return end
 
 
 def _skip_literal(text, i, out):
@@ -161,7 +223,7 @@ def _skip_literal(text, i, out):
 
 
 def contains_unsafe(text):
-    return UNSAFE_RE.search(strip_comments(text)) is not None
+    return UNSAFE_RE.search(strip_comments(splice_lines(text))) is not None
 
 
 def parse_diagnostics(output):
@@ -217,7 +279,8 @@ def verify_version(compiler):
     """
     result = subprocess.run([str(compiler), "--version"], capture_output=True, text=True, check=False)  # NOSONAR
     output = result.stdout + result.stderr
-    if result.returncode != 0 or f"Safe C {EXPECTED_VERSION}" not in output:
+    match = VERSION_RE.search(output)
+    if result.returncode != 0 or match is None or match.group("version") != EXPECTED_VERSION:
         raise DriverError(
             f"{compiler} is not the pinned Safe C++ release "
             f"({RELEASE_TAG}, Safe C {EXPECTED_VERSION}):\n{output.strip()}"
@@ -255,17 +318,30 @@ def download_asset(name, expected_sha256, dest):
         raise DriverError(f"checksum mismatch for {name}: expected {expected_sha256}, got {actual}")
 
 
+def is_within(path, root):
+    """Python 3.8-compatible containment check (Path.is_relative_to is 3.9+)."""
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
 def extract_tarball(archive, dest):
+    dest_root = Path(dest).resolve()
     try:
         with tarfile.open(archive, "r:gz") as tar:
             # filter="data" (Python >= 3.12) rejects absolute paths, traversal
             # and symlink/hardlink escapes; check member names before extraction
-            # so a bad archive fails with a clear diagnostic.
+            # so a bad archive fails with a clear diagnostic on older Pythons
+            # too (where the fallback extraction has no filter argument).
             for member in tar.getmembers():
-                target = (Path(dest) / member.name).resolve()
-                if not target.is_relative_to(Path(dest).resolve()):
+                if not is_within((dest_root / member.name).resolve(), dest_root):
                     raise DriverError(f"unsafe path in tarball: {member.name}")
-            tar.extractall(dest, filter="data")
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(dest, filter="data")
+            else:
+                tar.extractall(dest)
     except tarfile.TarError as exc:
         raise DriverError(f"could not extract {archive}: {exc}") from exc
 

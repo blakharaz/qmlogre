@@ -156,6 +156,29 @@ class SafeCxxCheckTests(unittest.TestCase):
         self.assertTrue(check_safe_cxx.contains_unsafe("__unsafe int f() { return 0; }\n"))
         self.assertTrue(check_safe_cxx.contains_unsafe("int x = 1'000;\n__unsafe int f() { return 0; }\n"))
 
+    def test_hexadecimal_digit_separators_do_not_hide_escape_hatches(self):
+        self.assertTrue(
+            check_safe_cxx.contains_unsafe("constexpr auto mask = 0xAB'CD;\n__unsafe int f() { return 0; }\n")
+        )
+        self.assertFalse(check_safe_cxx.contains_unsafe("constexpr auto mask = 0xAB'CD;\n"))
+
+    def test_raw_strings_are_consumed_through_their_delimiter(self):
+        # A quote inside a raw string must not end the literal early and hide a
+        # later escape hatch; __unsafe inside a raw string is not code.
+        self.assertTrue(
+            check_safe_cxx.contains_unsafe('constexpr auto text = R"(a"b)";\n__unsafe int f() { return 0; }\n')
+        )
+        self.assertTrue(
+            check_safe_cxx.contains_unsafe('constexpr auto text = R"tag(a"b)tag";\n__unsafe int f() { return 0; }\n')
+        )
+        self.assertFalse(check_safe_cxx.contains_unsafe('constexpr auto text = R"(__unsafe)";\n'))
+
+    def test_backslash_newline_splicing_runs_before_tokenization(self):
+        # The preprocessor joins __un\ + newline + safe into __unsafe.
+        self.assertTrue(check_safe_cxx.contains_unsafe("__un\\\nsafe int f() { return 0; }\n"))
+        # A line comment continued across a splice stays a comment.
+        self.assertFalse(check_safe_cxx.contains_unsafe("// note \\\n__unsafe int f() { return 0; }\n"))
+
     def test_clean_fake_compiler_passes(self):
         result = self.run_driver()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -189,6 +212,11 @@ class SafeCxxCheckTests(unittest.TestCase):
         result = self.run_driver(env={"FAKE_SAFECXX_VERSION": "Safe C 0.5.31 clang version 24.0.0git"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(check_safe_cxx.EXPECTED_VERSION, result.stdout + result.stderr)
+
+    def test_version_prefix_with_extra_digits_is_rejected(self):
+        result = self.run_driver(env={"FAKE_SAFECXX_VERSION": "Safe C 0.5.320 clang version 24.0.0git"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not the pinned Safe C++ release", result.stdout + result.stderr)
 
     def test_unsafe_in_checked_header_is_rejected(self):
         repo = self.tmp_root / "repo"

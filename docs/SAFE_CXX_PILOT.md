@@ -172,8 +172,9 @@ Rules applied to any adopted scope:
   SDL2, XCB) and `__unsafe` regions are **never** described as Safe C++
   verified. The check applies only to explicitly named first-party files.
 * `safec++ -fsafe-cxx` is static/compile-time analysis: it must **not** replace
-  runtime coverage. ASan/LSan/UBSan (#100), TSan (#101), clang-tidy (#102) and
-  the renderer/host smoke matrix (#99) remain required gates.
+  runtime coverage. ASan/LSan/UBSan (#100), clang-tidy (#102) and the
+  renderer/host smoke matrix (#99) remain required gates; ThreadSanitizer
+  (#101) is a planned separate build, not an existing CI gate.
 * To audit trusted code, search for `__unsafe` in first-party sources (or use
   `clang -Rsafe-c-unsafe` for C code).
 
@@ -199,7 +200,8 @@ without Qt/Ogre or a display:
   a nonzero tool exit with no parsed diagnostics, a version mismatch or a
   checksum mismatch. Warnings are printed and counted.
 * Existing 1.0 gates are untouched: `clang-tidy`, `sanitize` (ASan/LSan/UBSan),
-  TSan build, `smoke` matrix, `sonar`, `build` and `mingw` keep their conditions
-  and failure criteria. The job adds coverage; it weakens nothing.
+  `smoke` matrix, `sonar`, `build` and `mingw` keep their conditions and
+  failure criteria. The job adds coverage; it weakens nothing. A TSan build
+  remains planned under issue #101 and is not an existing CI gate.
 * The alpha status of upstream and the API-notes effort in §4 are why the scope
   stays at four verified Qt/Ogre-free helpers for 1.0.

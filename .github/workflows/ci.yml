@@ -1359,8 +1359,9 @@ jobs:
   # Scoped Safe C++ check-only gate (issue #106). It checks only the explicitly
   # named first-party Qt/Ogre-free headers in scripts/check-safe-cxx.py, with
   # the pinned safe-c-v0.5.32 release unpacked into an isolated runner-temp dir.
-  # It is additional to, never a replacement for, clang-tidy, ASan/LSan/UBSan
-  # and TSan: third-party Qt/Ogre/Vulkan/GL code is not checked here.
+  # It is additional to, never a replacement for, clang-tidy and ASan/LSan/UBSan
+  # (ThreadSanitizer is planned under issue #101): third-party
+  # Qt/Ogre/Vulkan/GL code is not checked here.
   safe-cxx:
     runs-on: ubuntu-26.04
     needs: [validate, changes]

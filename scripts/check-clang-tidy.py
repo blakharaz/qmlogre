@@ -349,8 +349,9 @@ def run_checks(clang_tidy, config_file, build_dir, selected, repo_root, jobs):
             for source, (_compiler, compile_dirs) in selected
         ]
         # selected and futures are built from the same list, so the lengths
-        # must match; strict=True turns a future drift into a loud error.
-        for (source, _), future in zip(selected, futures, strict=True):
+        # already match. No strict=True: zip() only accepts it on Python 3.10+,
+        # and the registered test suite runs on whatever Python 3 CMake finds.
+        for (source, _), future in zip(selected, futures):
             try:
                 result = future.result()
             except Exception as error:  # pragma: no cover - defensive harness error

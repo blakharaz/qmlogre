@@ -105,18 +105,21 @@ inline bool copyFrameRows(std::span<unsigned char> dst, std::size_t dstRowBytes,
     {
         const std::size_t dstRow = dstRowBytes * std::size_t(row);
         const std::size_t srcRow = frameBytes * std::size_t(row);
+        // Per-row slices, so the inner loop copies through bounds-known spans
+        // instead of two guarded byte indexes per byte. Safe C++ v0.5.32
+        // rejects std::memcpy/copy_n/copy to an output iterator (SCX0028 /
+        // SCX0140) but accepts subspan slices; the compiler still turns the
+        // inner loop into bulk moves (g++ -O3 probe, 1920x1080: per-byte 5.18
+        // ms -> sliced 1.05 ms; clang++ -O3 already vectorized both at ~1.0
+        // ms; memcpy baseline 0.72 ms).
+        if (dstRow > dst.size() || frameBytes > dst.size() - dstRow)
+            return false;
+        if (srcRow > staging.size() || frameBytes > staging.size() - srcRow)
+            return false;
+        const std::span<unsigned char> dstSlice = dst.subspan(dstRow, frameBytes);
+        const std::span<const unsigned char> srcSlice = staging.subspan(srcRow, frameBytes);
         for (std::size_t b = 0; b < frameBytes; ++b)
-        {
-            const std::size_t di = dstRow + b;
-            // Unreachable after the extent validation above - the guards are
-            // the local proofs Safe C++ (SCX0228) needs for the span accesses.
-            if (di >= dst.size())
-                return false;
-            const std::size_t si = srcRow + b;
-            if (si >= staging.size())
-                return false;
-            dst[di] = staging[si];
-        }
+            dstSlice[b] = srcSlice[b];
     }
     return true;
 }

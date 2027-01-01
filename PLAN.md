@@ -3487,8 +3487,9 @@ Bootstrap via `--install-dir` was also exercised offline against the two pinned
 assets with SHA-256 verification. Gate checks: `cmake -S . -B build -G Ninja &&
 cmake --build build -j` exit 0, `ctest --test-dir build --output-on-failure`
 **31/31 passed**, `actionlint .github/workflows/ci.yml` exit 0, `git diff
---check` clean. clang-tidy (#102), ASan/LSan/UBSan (#100), TSan
-(#101) and the smoke matrix (#99) remain required and untouched.
+--check` clean. clang-tidy (#102), ASan/LSan/UBSan (#100) and the smoke
+matrix (#99) remain required and untouched; ThreadSanitizer (#101) is a
+planned separate build, not an existing gate.
 Full report: `docs/SAFE_CXX_PILOT.md`.
 
 PR #115's Sonar leg then failed on **9 open findings, all in
@@ -3535,7 +3536,12 @@ against the old API, then the implementation landed.
   (validation-first, lock balanced by unlock, nothing written);
   `runFusedReadback()` takes `std::span<unsigned char> staging` and hands it to
   the read callback. `tests/test_fused_readback.cpp` extended first (12/12,
-  adds the failed-write and rejected-extent cases).
+  adds the failed-write and rejected-extent cases). `copyFrameRows()` copies
+  per row through `subspan` slices: the pinned checker rejects
+  `std::memcpy`/`copy_n`/`std::copy` to an output iterator (SCX0028/SCX0140)
+  but accepts the sliced loop; a standalone `-O3` probe at 1920x1080 measured
+  g++ per-byte 5.18 ms -> sliced 1.05 ms (memcpy baseline 0.72 ms), clang++
+  already vectorized at ~1.0 ms for both.
 - `ThreadedHandover.h`: internal refactor only — `claimNewest()` tracks the
   winner by value instead of an `optional<SlotRecord*>`/address comparison;
   member-vector accesses use `.at()` after the explicit index guard; no

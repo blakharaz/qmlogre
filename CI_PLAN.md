@@ -365,9 +365,10 @@ hatches, checks the pinned `Safe C 0.5.32` version, and fails closed on any Safe
 C++ error diagnostic, tool error, version mismatch or checksum mismatch. It is
 included in `ci-gate` with a skip guard on `changes.safe-cxx`. Third-party
 Qt/Ogre/Vulkan/GL code and `__unsafe` trusted wrappers are outside its scope and
-are not described as Safe C++-verified; ASan/LSan/UBSan (#100), TSan (#101),
-clang-tidy (#102) and the smoke matrix (#99) remain required runtime/correctness
-gates. Driver tests are also registered as `test_safe_cxx_check` in CTest when
+are not described as Safe C++-verified; ASan/LSan/UBSan (#100), clang-tidy
+(#102) and the smoke matrix (#99) remain required runtime/correctness gates.
+ThreadSanitizer (#101) is a planned separate build, not an existing CI gate.
+Driver tests are also registered as `test_safe_cxx_check` in CTest when
 Python 3 is found.
 
 ## 3. Caching and cost

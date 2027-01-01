@@ -124,8 +124,8 @@ Everything else is **trusted / unchecked**, not Safe C++-verified: Qt, Ogre,
 Vulkan/GL driver calls, third-party headers, and any `__unsafe` wrappers that
 bridge external ownership or thread-affine APIs (API notes and boundary plan in
 [SAFE_CXX_PILOT.md](SAFE_CXX_PILOT.md)). Static Safe C++ checking complements,
-and never replaces, clang-tidy, ASan/LSan/UBSan, TSan and the renderer/host
-smoke matrix.
+and never replaces, clang-tidy, ASan/LSan/UBSan and the renderer/host smoke
+matrix; ThreadSanitizer is planned under issue #101, not an existing CI gate.
 
 ## Two size spaces (HiDPI)
 

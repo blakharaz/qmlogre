@@ -323,9 +323,11 @@ needs which environment.
   headers in `CHECKED_FILES` (currently `RenderTargetRules.h`,
   `PixelLayout.h`, `FusedReadback.h`, `ThreadedHandover.h` under
   `ogreqml/src/`).
-  `__unsafe` escape hatches and any diagnostic or tool failure fail the job.
-  Qt/Ogre/Vulkan/GL code and trusted wrappers are **not** Safe C++-verified;
-  ASan/LSan/UBSan, TSan, clang-tidy and smoke remain required. See
+  `__unsafe` escape hatches and any error diagnostic or tool failure fail the
+  job. Qt/Ogre/Vulkan/GL code and trusted wrappers are **not** Safe
+  C++-verified; ASan/LSan/UBSan, clang-tidy and smoke remain required;
+  ThreadSanitizer is a planned separate build under issue #101, not an existing
+  CI gate. See
   [SAFE_CXX_PILOT.md](SAFE_CXX_PILOT.md).
 - `ci-gate` — the single required check for branch protection; aggregates all
   jobs. Skipped jobs count as ok, except the required-job guards: `mingw` must

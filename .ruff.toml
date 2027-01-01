@@ -7,6 +7,9 @@
 #
 # Run locally:  ruff check .        (CI: the `style` job, pinned version)
 line-length = 120
+# The test drivers run on whatever Python 3 CMake finds; keep syntax/rules
+# compatible with 3.8+ (e.g. no zip(strict=), no Path.is_relative_to).
+target-version = "py38"
 
 [lint]
 select = [
