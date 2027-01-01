@@ -3703,54 +3703,35 @@ sink (`check-sonar-parity.py` L332).
   `sonar.issue.ignore.multicriteria` exclusion for the file, or a
   false-positive mark in SonarCloud (needs a logged-in session).
 
-### 25e. CodeRabbit review round on PR #113 — parity-script diff parsing, the frame-slot test and two doc notes (issue #101)
+### 25e. Parity-script diff parsing: measured git and clang-tidy facts (issue #101)
 
-The CodeRabbit review of head `a1a0fdd` posted 4 inline findings and 2 minor
-doc findings; all 6 were verified against the code and incorporated.
-
-- **`_unquote_git_path` octal/control escapes** (`check-sonar-parity.py`): git
-  C-quotes non-ASCII paths as raw-byte escapes, e.g. `Caf\303\251.cpp` for
-  UTF-8 "Café.cpp"; `chr(int(octal, 8))` per byte mojibaked it to `CafÃ©.cpp`,
-  which missed the compile-database entry (the isolated probe returned a clean
-  run with zero invocations). Other C-style escapes (`\t`, `\n`, `\"`, ...)
-  were not decoded at all. Fixed by assembling bytes (octal + C escapes) and
-  decoding with the filesystem encoding (`os.fsdecode`).
-- **`+++ ` lines inside hunk content** (`parse_diff_ranges`): an added C++
-  line `++ counter;` renders as `+++ counter;` and was mistaken for a new-side
-  file header, so later hunks of the changed file were attributed to
-  `counter;` and their diagnostics dropped (probe: only line 3 of 3+7 kept,
-  line 7 dropped, clean exit). Fixed with an `in_hunks` flag: `+++ ` is a file
-  header only before the first `@@` of the current file; `diff --git ` resets
-  it.
-- **diff prefixes from user git config** (`changed_ranges`): with
-  `diff.mnemonicPrefix=true` git emits `+++ w/<path>` and `is_parity_path`
-  rejects the file (probe: "no changed first-party C++ lines", clean exit);
-  `diff.noprefix=true` emits `+++ <path>` which happened to work. Fixed by
-  passing `--src-prefix=a/ --dst-prefix=b/` (measured with git 2.98.0:
-  overrides both configs).
-- **Frame-slot payload check** (`tests/test_threaded_frame_slots.cpp`): the
-  consumer's check only required uniform pixels, so a `copy()` that returned
-  the wrong slot's buffer passed whenever the pixels were uniform. It now
-  derives the producer's expected color from `frame.sequence - 1` (producer
-  formula `(i * 37) % 256`, `(i * 17) % 256`, `(i * 7) % 256`) and compares
-  every pixel. Mutation probe: changing `copy()` to always read `buffers_[0]`
-  failed the test with `failures.load() == 2138` of 5000 frames (the old
-  uniform-only check would have passed that mutation); reverted.
-- **Doc notes** (`docs/CONTRIBUTING.md`): `report_thread_leaks=0` is described
-  in both places as disabling thread-leak reports for all threads (including
-  first-party), not only QtTest's Watchdog; and the parity section notes that
-  clang-tidy reports `readability-function-cognitive-complexity` on the
-  function's declaration line (measured: line 1 of a complexity-28 probe), so
-  a body-only change that crosses the threshold is dropped by changed-line
-  gating — a clean local run is not a Sonar verdict for that rule.
-
-Measured (TDD red->green): the 6 new parity-script tests failed first for the
-right reasons (mojibake `CafÃ©.cpp`, literal `\t`, `counter;` stealing the
-later hunks, clean rc for the gated diagnostic, no invocation for the
-non-ASCII source, mnemonic `w/` prefix rejected); after the fixes **29/29
-parity tests pass**, driver tests 13/13, live parity gate clean (rc 0) on the
-real compile database, and the frame-slot test passes with the strengthened
-check (mutation probe failed as expected).
+- **Git path quoting**: non-ASCII paths are C-quoted as raw-byte octal escapes
+  (`Caf\303\251.cpp` for UTF-8 "Café.cpp"); decoding with `chr()` per byte
+  mojibakes the path (`CafÃ©.cpp`) and misses the compile-database entry.
+  Other C escapes (`\t`, `\n`, `\"`, `\\`, ...) also occur. Decode by
+  assembling bytes and applying `os.fsdecode`.
+- **`+++ ` in hunk content**: an added `++ counter;` line renders as
+  `+++ counter;`. Header recognition must apply only before the first `@@` of
+  the current file (`diff --git ` resets), otherwise later hunks are
+  attributed to `counter;` and their diagnostics are dropped.
+- **Git config changes diff output** (measured git 2.98.0):
+  `diff.mnemonicPrefix=true` emits `+++ w/<path>` (rejected by the path
+  check); `diff.noprefix=true` emits `+++ <path>`; `diff.interHunkContext=4`
+  merges changed lines 1 and 5 into one `+1,5` hunk despite `--unified=0`, so
+  unchanged line 3 is treated as changed (fake diagnostic on line 3 went from
+  exit 0 to exit 1). Fix: explicit `--src-prefix=a/ --dst-prefix=b/` and
+  `--inter-hunk-context=0`.
+- **clang-tidy location**: `readability-function-cognitive-complexity` is
+  reported on the function's declaration line (probe: complexity 28 at 1:5),
+  so changed-line gating drops a body-only change that crosses the threshold.
+  A clean local parity run is not a Sonar verdict for that rule.
+- **Thread-leak suppression**: `report_thread_leaks=0` disables thread-leak
+  reports for all threads at process exit, not only QtTest's Watchdog.
+- **Frame-slot payload check**: uniform pixels alone accept a wrong-slot
+  payload; expected color must come from `frame.sequence - 1` using the
+  producer formula `((i*37)%256, (i*17)%256, (i*7)%256)`. Mutation probe
+  (`copy()` always reads `buffers_[0]`): `failures.load() == 2138` of 5000
+  frames (the uniform-only check passed).
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).

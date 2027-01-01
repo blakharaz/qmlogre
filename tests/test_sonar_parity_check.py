@@ -458,6 +458,32 @@ class ParityScriptTest(unittest.TestCase):
                     invoked, [f"INVOKED {self.root / 'ogreqml' / 'src' / 'A.cpp'}"]
                 )
 
+    def test_user_inter_hunk_context_cannot_widen_changed_ranges(self):
+        # diff.interHunkContext merges nearby hunks even with --unified=0
+        # (measured: changed lines 1 and 5 yield one `+1,5` hunk with
+        # interHunkContext=4), which would mark unchanged line 3 as changed.
+        self.write(
+            "ogreqml/src/A.cpp",
+            "int a = 0;\nint b = 0;\nint c = 0;\nint d = 0;\nint e = 0;\n",
+        )
+        self.add_db_entries("ogreqml/src/A.cpp")
+        base = self.commit_all()
+        self.write(
+            "ogreqml/src/A.cpp",
+            "int a = 1;\nint b = 0;\nint c = 0;\nint d = 0;\nint e = 1;\n",
+        )
+        self.git("config", "diff.interHunkContext", "4")
+        try:
+            result, _ = self.run_checker(mode="diagnostic", base=base, diag_line=3)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("prefer-member-initializer", result.stdout)
+            (self.root / "invocations.log").unlink(missing_ok=True)
+            changed, _ = self.run_checker(mode="diagnostic", base=base, diag_line=1)
+            self.assertNotEqual(changed.returncode, 0, changed.stdout + changed.stderr)
+            self.assertIn("prefer-member-initializer", changed.stdout)
+        finally:
+            self.git("config", "--unset", "diff.interHunkContext")
+
     def test_drops_third_party_diagnostics(self):
         self.write("ogreqml/src/A.cpp", "int a() { return 0; }\n")
         self.add_db_entries("ogreqml/src/A.cpp")

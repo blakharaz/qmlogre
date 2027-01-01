@@ -415,13 +415,17 @@ def changed_ranges(repo_root, base):
     merge_base = git(repo_root, "merge-base", base, "HEAD")
     if merge_base.returncode != 0:
         return None, f"cannot merge-base '{base}' against HEAD: {merge_base.stderr.strip()}"
-    # Explicit prefixes: diff.mnemonicPrefix / diff.noprefix in the user's
-    # git config would otherwise rewrite the `+++ ` header paths (measured:
-    # mnemonicPrefix emits `+++ w/<path>`, which is_parity_path rejects).
+    # Explicit prefixes and inter-hunk context: diff.mnemonicPrefix /
+    # diff.noprefix would rewrite the `+++ ` header paths (measured:
+    # mnemonicPrefix emits `+++ w/<path>`, which is_parity_path rejects), and
+    # diff.interHunkContext merges hunks despite --unified=0 (measured:
+    # changed lines 1 and 5 become one `+1,5` hunk with interHunkContext=4,
+    # marking unchanged line 3 as changed).
     diff = git(
         repo_root,
         "diff",
         "--unified=0",
+        "--inter-hunk-context=0",
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
