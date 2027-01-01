@@ -2873,6 +2873,31 @@ verified, both fixed:
   `NIGHTLY_TRACKER_ATTEMPTS=1 NIGHTLY_TRACKER_SEARCH_LIMIT=50` inherited,
   and 16/16 in `ubuntu:26.04` podman (`/bin/sh` → dash, 0.92 s).
 
+Third CodeRabbit review round (PR #114, 2027-01-01 09:29:35 UTC on `ac74a94`,
+state `COMMENTED`, one additional comment — no inline comments; the round's
+first trigger was answered by the quota message "included review limit is
+reached …, next included review in 50 minutes", so the review only ran after
+the reset). Finding verified and fixed:
+
+- `scripts/nightly-tracker.sh` (`tracker_landed_direct` branch) — after a
+  failed create, any found owned tracker was treated as "the create landed".
+  If the search index omitted a pre-existing tracker and the create then
+  failed before acceptance, the script exited 0 without recording this run
+  (the found tracker carries older runs only): silently untracked. Pre-fix
+  probe (search `[]`, direct `[existing #7]`, create rejected): exit 0, one
+  create call, zero comment calls; the new test failed 0 != 1. Fix:
+  `tracker_landed_direct` returns the oldest tracker number
+  (`landed_tracker`), and `tracker_has_run` reads the issue via
+  `gh issue view --json body,comments` and checks for this run's URL (unique
+  per run; a re-run keeps the run ID, so a comment match counts). Present →
+  success with the "landed" warning; absent → the report is commented on that
+  tracker (with a warning naming the stale search) and no second create is
+  attempted; a view that cannot be read exits non-zero (fail closed).
+- Measured after the fix: 17/17 on the dev box, 17/17 with
+  `NIGHTLY_TRACKER_ATTEMPTS=1 NIGHTLY_TRACKER_SEARCH_LIMIT=50` inherited,
+  17/17 in `ubuntu:26.04` podman (`/bin/sh` → dash, 1.09 s); ctest 2/2;
+  actionlint green.
+
 ### 21. CI: mandatory ASan/LSan/UBSan gate (issue #100, landed)
 
 Design: CMake option `OGREQML_SANITIZE=ON` instruments the component, demo and

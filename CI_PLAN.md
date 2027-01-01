@@ -488,8 +488,10 @@ coverage (see 2b). The harness arrived in this order:
      carries an explicit `--limit` so gh's 30-result default window cannot hide the
      existing tracker behind `in:title` substring matches. A failed create is checked
      for landing via a direct label-filtered listing before any retry (a lost response
-     must not file a second tracker); a check that cannot run exits non-zero instead of
-     creating again.
+     must not file a second tracker); if the found tracker does not yet carry this
+     run's report (the search index missed it and the create failed before
+     acceptance), the report is commented on it instead; a check that cannot run exits
+     non-zero instead of creating again.
 4. **Optional / non-gating:** Screenshot artifacts per smoke run *shipped* with the `smoke`
    job — free visual regression eyeballing for a rendering prototype — captured by two
    `timeout`-bounded grabbers and never gating: a session that will not hand over its root

@@ -20,9 +20,10 @@ real `jq` (preinstalled on the GitHub ubuntu runner images — nightly.yml used
 it inline before the extraction); only `gh` is faked.
 
 The retry tests also pin that a create whose response was lost is checked for
-landing (direct label-filtered listing) before any retry, and that tracker
-policy variables inherited from the caller's environment cannot change what
-the suite runs (run_tracker clears them before applying its own defaults).
+landing (direct label-filtered listing) before any retry, that a tracker found
+there without this run's report gets the report commented on it, and that
+tracker policy variables inherited from the caller's environment cannot change
+what the suite runs (run_tracker clears them before applying its own defaults).
 """
 
 import json
@@ -101,6 +102,10 @@ if argv[:2] == ["issue", "list"]:
     elif mode in ("create-lost-response", "create-lost-response-check-fail"):
         # The search index has not caught up with the just-filed issue.
         issues = []
+    elif mode == "create-rejected-stale-search":
+        # The search index omits the existing tracker; the direct listing
+        # (label-filtered) still returns it.
+        issues = [owned] if direct else []
     else:
         issues = {
             "none": [],
@@ -116,6 +121,26 @@ if argv[:2] == ["issue", "list"]:
     print(json.dumps(issues))
     sys.exit(0)
 
+if argv[:2] == ["issue", "view"]:
+    run_url = "{}/{}/actions/runs/{}".format(
+        os.environ["GITHUB_SERVER_URL"], os.environ["GITHUB_REPOSITORY"],
+        os.environ["GITHUB_RUN_ID"])
+    if mode == "create-lost-response" and argv[2] == "99":
+        # The issue this create landed: its body carries this run's report.
+        print(json.dumps({"body": f"Nightly run {run_url} ended red.",
+                          "comments": []}))
+        sys.exit(0)
+    if mode == "create-rejected-stale-search" and argv[2] == "7":
+        # A pre-existing tracker: only older runs are recorded on it.
+        print(json.dumps({
+            "body": "Nightly run https://github.com/o/r/actions/runs/1 ended red.",
+            "comments": [{"body":
+                          "Nightly run https://github.com/o/r/actions/runs/2 ended red."}],
+        }))
+        sys.exit(0)
+    print(f"fake-gh: unhandled issue view {argv}", file=sys.stderr)
+    sys.exit(2)
+
 if argv[:2] == ["issue", "comment"]:
     if mode == "comment-fail":
         print("gh: HTTP 502: Bad gateway (simulated)", file=sys.stderr)
@@ -126,6 +151,10 @@ if argv[:2] == ["issue", "comment"]:
 if argv[:2] == ["issue", "create"]:
     if mode == "create-fail":
         print("gh: HTTP 502: Bad gateway (simulated)", file=sys.stderr)
+        sys.exit(1)
+    if mode == "create-rejected-stale-search":
+        # GitHub rejected the create before acceptance: nothing was filed.
+        print("gh: HTTP 500: Internal Server Error (simulated)", file=sys.stderr)
         sys.exit(1)
     if mode == "create-lost-response":
         # First create: GitHub accepts it, gh loses the response and exits 1.
@@ -331,6 +360,27 @@ class NightlyTrackerScriptTest(unittest.TestCase):
         directs = [c for c in self.gh_calls()
                    if c[:2] == ["issue", "list"] and "--search" not in c]
         self.assertGreaterEqual(len(directs), 1)
+        # The landed issue already carries this run's report (its body): no
+        # duplicate comment is needed.
+        comments = [c for c in self.gh_calls() if c[:2] == ["issue", "comment"]]
+        self.assertEqual(comments, [])
+
+    def test_create_rejected_with_stale_search_reports_to_existing_tracker(self):
+        # The search index omitted an existing tracker, and the create then
+        # failed before acceptance. The direct landing check finds the
+        # existing tracker - but it does NOT contain this run's report, so
+        # exiting success would silently leave the red nightly untracked.
+        # The script must comment the report on it, with no second create.
+        result = self.run_tracker(mode="create-rejected-stale-search")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        creates = [c for c in self.gh_calls() if c[:2] == ["issue", "create"]]
+        self.assertEqual(len(creates), 1)
+        comments = [c for c in self.gh_calls() if c[:2] == ["issue", "comment"]]
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0][2], "7")
+        comment_entry = [e for e in self.gh_entries()
+                         if e["argv"][:2] == ["issue", "comment"]][0]
+        self.assert_body_reports_run(comment_entry)
 
     def test_create_landing_check_failure_does_not_create_again(self):
         # If the post-failure landing check cannot run, the script must fail

@@ -21,9 +21,11 @@
 #   - a failed create is checked for landing before any retry (a direct
 #     label-filtered listing, not the lagging search index): GitHub can
 #     accept the create while gh exits non-zero on a lost response, and a
-#     blind retry would file a second tracker. A landed tracker counts as
-#     success; if the landing check itself fails, the script exits non-zero
-#     instead of creating again.
+#     blind retry would file a second tracker. If the found tracker already
+#     carries this run's report (its body), the run is tracked; if the
+#     search had merely missed a pre-existing tracker, the report is commented
+#     on it instead. A landing check that fails exits non-zero instead of
+#     creating again.
 #   - the search carries an explicit --limit: `in:title` is substring
 #     matching and gh's default 30-result window could hide the existing
 #     tracker behind decoy matches.
@@ -152,21 +154,25 @@ foreign_count=$((exact_count - owned_count))
 # After a failed `gh issue create`, the issue may still exist: GitHub can
 # accept the create while gh exits non-zero because the response was lost.
 # Check the open issues directly — label-filtered, NOT `--search` (a
-# just-created issue may not be search-indexed yet). Returns 0 when an owned
-# tracker (exact title) exists, 1 when none does; a check that still fails
-# after retries exits non-zero instead of letting the create be retried.
+# just-created issue may not be search-indexed yet). Returns 0 with
+# `landed_tracker` set to the oldest owned tracker number (exact title), 1
+# when none exists; a check that still fails after retries exits non-zero
+# instead of letting the create be retried.
+landed_tracker=""
 tracker_landed_direct() {
+  landed_tracker=""
   landed_attempt=1
   while :; do
     if landed_json=$(gh issue list -R "$GITHUB_REPOSITORY" \
           --state open --label ci --label infrastructure \
           --limit 100 --json number,title,labels); then
-      if ! landed_count=$(printf '%s' "$landed_json" | jq -r --arg t "$tracker_title" \
-            '[.[] | select(.title == $t)] | length'); then
+      if ! landed_number=$(printf '%s' "$landed_json" | jq -r --arg t "$tracker_title" \
+            '[.[] | select(.title == $t) | .number] | sort | .[0] // empty'); then
         printf '::error::cannot parse the tracker issue listing after a failed create - not creating again\n' >&2
         exit 1
       fi
-      if [ "$landed_count" -ge 1 ]; then
+      if [ -n "$landed_number" ]; then
+        landed_tracker=$landed_number
         return 0
       fi
       return 1
@@ -177,6 +183,40 @@ tracker_landed_direct() {
       exit 1
     fi
     landed_attempt=$((landed_attempt + 1))
+    sleep "$delay"
+  done
+}
+
+# Does the tracker already carry this run's report? A freshly created issue
+# has it in its body; a pre-existing tracker that the search index missed
+# does not. The report names the run URL, which is unique per workflow run
+# (a re-run keeps the run ID, so an already-recorded report is recognized in
+# the comments too). Returns 0 when present, 1 when absent; a view that
+# cannot be read exits non-zero instead of creating again.
+tracker_has_run() {
+  has_run_attempt=1
+  while :; do
+    if has_run_json=$(gh issue view "$1" -R "$GITHUB_REPOSITORY" \
+          --json body,comments); then
+      if ! has_run=$(printf '%s' "$has_run_json" | jq -r --arg u "$run_url" \
+            '((.body // "") + "\n" + ([.comments[]?.body // ""] | join("\n"))) | contains($u)'); then
+        printf '::error::cannot parse the tracker issue view (#%s) after a failed create - not creating again\n' "$1" >&2
+        exit 1
+      fi
+      case "$has_run" in
+        true) return 0 ;;
+        false) return 1 ;;
+        *)
+          printf '::error::unexpected tracker issue view result (#%s) after a failed create - not creating again\n' "$1" >&2
+          exit 1 ;;
+      esac
+    fi
+    if [ "$has_run_attempt" -ge "$attempts" ]; then
+      printf '::error::cannot verify whether tracker #%s already carries this run after %s attempt(s) - not creating again; re-run the report job if the report is missing\n' \
+        "$1" "$has_run_attempt" >&2
+      exit 1
+    fi
+    has_run_attempt=$((has_run_attempt + 1))
     sleep "$delay"
   done
 }
@@ -210,7 +250,15 @@ else
       break
     fi
     if tracker_landed_direct; then
-      printf '::warning::tracker create: the failed attempt landed server-side - reusing that tracker instead of creating another\n' >&2
+      if tracker_has_run "$landed_tracker"; then
+        printf '::warning::tracker create: the failed attempt landed server-side - reusing #%s instead of creating another\n' \
+          "$landed_tracker" >&2
+      else
+        printf '::warning::tracker create: the search index missed the existing tracker #%s - recording this run on it instead of creating another\n' \
+          "$landed_tracker" >&2
+        gh_retry "tracker comment" gh issue comment "$landed_tracker" \
+          -R "$GITHUB_REPOSITORY" --body-file "$body"
+      fi
       break
     fi
     if [ "$create_attempt" -ge "$attempts" ]; then
