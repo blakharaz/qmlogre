@@ -70,6 +70,8 @@ ctest --test-dir build -L smoke                          # the same matrix; CI s
                                                          # build legs use -LE smoke, sonar: -LE vulkan
 python3 scripts/check-clang-tidy.py --build-dir build    # mandatory clang-tidy correctness gate (#102);
                                                          # needs a Clang compile_commands.json (see CONTRIBUTING)
+python3 scripts/check-sonar-parity.py --build-dir build  # local diff-aware Sonar-parity gate (#101, PLAN §25b):
+                                                         # existing checks only, changed lines only; not a CI step
 scripts/verify-installed-package.sh                      # install + external-consumer chain
                                                          # (export CMAKE_PREFIX_PATH when Qt is outside system paths)
 scripts/verify-dependency-paths.sh                       # both dependency paths + non-X11/imported-target probes
@@ -79,7 +81,8 @@ scripts/verify-mingw-compile.sh <qt-mingw> <ogre> <sdl2-root> <vulkan-include>
 
 CMake options: `OGREQML_SHARED`, `OGREQML_BUILD_DEMO`,
 `OGREQML_BUILD_TESTS`, `OGREQML_COVERAGE`, `OGREQML_SANITIZE` (ASan + LSan +
-UBSan, issue #100), `OGREQML_VULKAN_DIRECT` (ON default),
+UBSan, issue #100), `OGREQML_THREAD_SANITIZE` (ThreadSanitizer, issue #101;
+never combined with `OGREQML_SANITIZE`), `OGREQML_VULKAN_DIRECT` (ON default),
 `OGREQML_REQUIRE_SMOKE_MATRIX` (ON in the CI smoke job; fails configure when a
 mandatory renderer/host smoke dependency is missing).
 Dependencies: Qt via `CMAKE_PREFIX_PATH`; Ogre/SDL2/X11 through CMake packages

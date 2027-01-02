@@ -217,6 +217,11 @@ option(OGREQML_BUILD_DEMO "Build the prototype demo application" ON)
 option(OGREQML_BUILD_TESTS "Build the headless CTest unit tests" ON)
 option(OGREQML_COVERAGE "Instrument the component and tests with gcov (CI coverage leg)" OFF)
 option(OGREQML_SANITIZE "Instrument the component, demo and tests with ASan + UBSan (issue #100)" OFF)
+option(OGREQML_THREAD_SANITIZE "Instrument the component, demo and tests with ThreadSanitizer (issue #101)" OFF)
+
+if(OGREQML_SANITIZE AND OGREQML_THREAD_SANITIZE)
+    message(FATAL_ERROR "ogreqml: OGREQML_SANITIZE (ASan/UBSan) and OGREQML_THREAD_SANITIZE (TSan) are separate builds and cannot be combined")
+endif()
 
 if(OGREQML_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # PUBLIC: a static lib archives instrumented objects, and every consumer
@@ -247,6 +252,20 @@ if(OGREQML_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         set_source_files_properties(ogreqml/src/VulkanDirectBackend.cpp PROPERTIES
             COMPILE_OPTIONS "-fno-sanitize=vptr")
     endif()
+endif()
+
+if(OGREQML_THREAD_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # One ThreadSanitizer configuration (issue #101): the slot handover runs
+    # producer and consumer on separate threads, and TSan findings are fatal via
+    # TSAN_OPTIONS=halt_on_error=1 at run time. PUBLIC so the demo and every
+    # consumer link the TSan runtime; the headless tests do not link ogreqml and
+    # get the same flags in tests/CMakeLists.txt. Never combined with ASan/UBSan
+    # (the option check above rejects that).
+    target_compile_options(ogreqml PUBLIC
+        -fsanitize=thread
+        -fno-omit-frame-pointer
+        -g)
+    target_link_options(ogreqml PUBLIC -fsanitize=thread)
 endif()
 
 if(OGREQML_SHARED)

@@ -3,7 +3,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <optional>
+#include <utility>
 #include <vector>
 
 /// Which side of a handover slot currently owns it.
@@ -80,23 +82,69 @@ struct HandoverFrame
 /// The consumer takes the newest published frame and releases the older ones: with an
 /// overlay, skipping ahead is correct, but a skipped slot must return to the free pool or
 /// the producer starves after slotCount skips.
+/// All slot-state access is synchronized by an internal mutex (issue #101): the lock makes
+/// acquire/publish/abort and claim/complete safe concurrently, while the program-wide atomic
+/// stamp counter only keeps identities unique across machines. The backend still calls this
+/// from two threads (the GL worker and the scene thread), so the records themselves are
+/// shared state, not just the stamps.
 class ThreadedHandover
 {
+private:
+    struct MoveState
+    {
+        std::vector<SlotRecord> records;
+        std::uint64_t lastSequence;
+        int dropped;
+    };
+
+    static MoveState takeMoveState(ThreadedHandover& other)
+    {
+        std::scoped_lock lock(other.mutex_);
+        return MoveState{std::move(other.slots_), other.lastSequence_, other.dropped_};
+    }
+
+    explicit ThreadedHandover(MoveState state)
+        : slots_(std::move(state.records)), lastSequence_(state.lastSequence), dropped_(state.dropped)
+    {
+    }
+
 public:
     explicit ThreadedHandover(int slotCount = 2) : slots_(std::size_t(clampCount(slotCount)))
     {
         refreshIndexes();
     }
 
+    /// The slot records and the mutex are RAII-managed, so there is no resource to
+    /// release here; the body still participates in resource management by taking the
+    /// slot mutex, so member destruction starts only after any critical section that
+    /// was in flight at teardown time has finished (cpp:S3624, issue #101).
+    ~ThreadedHandover()
+    {
+        std::scoped_lock lock(mutex_);
+    }
+
     /// Not copyable: a copy would duplicate the `Producing` records - stamps included -
-    /// and then accept the original's tokens. Moving relocates the machine instead.
+    /// and then accept the original's tokens. Moving relocates the machine instead, under
+    /// both mutexes so a concurrent access on either side cannot observe a half-move.
     ThreadedHandover(const ThreadedHandover&) = delete;
     ThreadedHandover& operator=(const ThreadedHandover&) = delete;
-    ThreadedHandover(ThreadedHandover&&) = default;
-    ThreadedHandover& operator=(ThreadedHandover&&) = default;
+    ThreadedHandover(ThreadedHandover&& other) noexcept : ThreadedHandover(takeMoveState(other))
+    {
+    }
+    ThreadedHandover& operator=(ThreadedHandover&& other) noexcept
+    {
+        if (this == &other)
+            return *this;
+        std::scoped_lock lock(mutex_, other.mutex_);
+        slots_ = std::move(other.slots_);
+        lastSequence_ = other.lastSequence_;
+        dropped_ = other.dropped_;
+        return *this;
+    }
 
     int slotCount() const
     {
+        std::scoped_lock lock(mutex_);
         return int(slots_.size());
     }
 
@@ -108,12 +156,14 @@ public:
     /// AcquireTokens, whose stamps never repeat.
     void setSlotCount(int count)
     {
+        std::scoped_lock lock(mutex_);
         slots_.assign(std::size_t(clampCount(count)), SlotRecord{});
         refreshIndexes();
     }
 
     SlotRecord slot(int index) const
     {
+        std::scoped_lock lock(mutex_);
         if (index < 0 || std::size_t(index) >= slots_.size())
             return SlotRecord{index, 0, SlotPhase::Free};
         return slots_[std::size_t(index)];
@@ -121,6 +171,7 @@ public:
 
     std::uint64_t lastPublishedSequence() const
     {
+        std::scoped_lock lock(mutex_);
         return lastSequence_;
     }
 
@@ -128,6 +179,7 @@ public:
     /// `slotCount() - inFlight()`.
     int inFlight() const
     {
+        std::scoped_lock lock(mutex_);
         int busy = 0;
         for (const SlotRecord& s : slots_)
         {
@@ -141,6 +193,7 @@ public:
     /// correctness signal: skipping is the intended "newest wins" behaviour.
     int droppedFrames() const
     {
+        std::scoped_lock lock(mutex_);
         return dropped_;
     }
 
@@ -149,6 +202,7 @@ public:
     /// way back: publish()/abort() accept nothing else for this slot.
     std::optional<AcquireToken> acquireForWriting()
     {
+        std::scoped_lock lock(mutex_);
         for (SlotRecord& s : slots_)
         {
             if (s.phase == SlotPhase::Free)
@@ -166,6 +220,7 @@ public:
     /// token was handed out for can return it.
     bool abort(const AcquireToken& token)
     {
+        std::scoped_lock lock(mutex_);
         if (token.slot < 0 || std::size_t(token.slot) >= slots_.size())
             return false;
         SlotRecord& s = slots_[std::size_t(token.slot)];
@@ -180,6 +235,7 @@ public:
     /// either side of a rebuild) is rejected and moves no counters.
     bool publish(const AcquireToken& token)
     {
+        std::scoped_lock lock(mutex_);
         if (token.slot < 0 || std::size_t(token.slot) >= slots_.size())
             return false;
         SlotRecord& s = slots_[std::size_t(token.slot)];
@@ -195,6 +251,7 @@ public:
     /// frame is the identity the consumer must hand back to complete().
     std::optional<HandoverFrame> claimNewest()
     {
+        std::scoped_lock lock(mutex_);
         using enum SlotPhase;
         std::optional<SlotRecord*> newest;
         for (SlotRecord& s : slots_)
@@ -226,6 +283,7 @@ public:
     /// and a doubled notification is a no-op, not a state change.
     bool complete(const HandoverFrame& frame)
     {
+        std::scoped_lock lock(mutex_);
         if (frame.slot < 0 || std::size_t(frame.slot) >= slots_.size())
             return false;
         SlotRecord& s = slots_[std::size_t(frame.slot)];
@@ -244,8 +302,8 @@ private:
     /// Stamps are program-wide, not per-machine: tokens of one flow can never be mistaken
     /// for another's, and rebuilding a machine (assignment) cannot rewind the stamp space.
     /// The counter itself is shared across machines - acquisitions on separate machines
-    /// from separate threads touch it - so it is atomic. No ordering with the per-machine
-    /// state is needed (the backend serializes that), hence the plain default.
+    /// from separate threads touch it - so it is atomic; the per-machine slot records are
+    /// protected separately by `mutex_`.
     static std::uint64_t nextStamp()
     {
         static std::atomic<std::uint64_t> counter{0};
@@ -258,6 +316,7 @@ private:
             slots_[i].index = int(i);
     }
 
+    mutable std::mutex mutex_;
     std::vector<SlotRecord> slots_;
     std::uint64_t lastSequence_ = 0;
     int dropped_ = 0;

@@ -2878,8 +2878,8 @@ is named `smoke_overlay_gl3plus_qt` since §23's matrix) with
 runs without suppressions), and the uploaded `sanitize-run` artifact carries
 the two console logs plus `build/Testing/**`. The job is wired into `ci-gate`
 (`needs`, result loop and skipped-while-build-changed guard).
-ThreadSanitizer remains a separate build (issue #101) and is never combined
-with this flag set.
+ThreadSanitizer remains a separate build (issue #101, landed in §25) and is
+never combined with this flag set.
 
 Measured locally (gcc 16.2.1, Qt 6.12.1, Ogre 14.5.2, Mesa 26.3.3; x86-64
 Linux/X11, worktree `ci/100-asan-ubsan`):
@@ -3434,6 +3434,332 @@ overlay frames (budget 60)`, `Overlay path:` logged, no `failed to initialize
 the QML overlay`; `clang-format --dry-run --Werror` clean under the CI-pinned
 21.1.8 (`ubuntu:26.04` container); clang-tidy **28 translation unit(s) clean**
 (clang 23.1.7, Debug shared, after the fixes).
+
+### 25. 1.0 gate: mandatory ThreadSanitizer and concurrent handover (issue #101, landed)
+
+Design: CMake option `OGREQML_THREAD_SANITIZE=ON` instruments `ogreqml`, the
+demo and the headless test targets with
+`-fsanitize=thread -fno-omit-frame-pointer -g` and links the TSan runtime
+(`ogreqml` PUBLIC; the headless targets get the flags separately in
+`tests/CMakeLists.txt` because they include inline seams directly and do not
+link `ogreqml`). Configuring with both `OGREQML_SANITIZE=ON` and
+`OGREQML_THREAD_SANITIZE=ON` is a configure error. The `.github/workflows/ci.yml`
+job `tsan` builds one gcc/Debug configuration on the pinned Qt + Ogre toolchain,
+verifies the flag set on every `compile_commands.json` entry, and runs
+`ctest -LE smoke` with `TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0`;
+the job is wired into `ci-gate` (`needs`, result loop, skipped-while-build-changed
+guard), has its own ccache key (`ccache-gcc-Debug-tsan-v1`) and uploads
+`tsan-run`.
+
+Slot-state ownership: `ThreadedHandover` previously exposed plain
+`std::vector<SlotRecord>` fields while only the program-wide stamp counter was
+atomic; `ThreadedFrameSlots` held a mutex over the buffers and handover calls.
+`ThreadedHandover` now protects every slot-state access and counter with an
+internal mutable mutex (and moves under lock so the move operations still
+exist), so the public handover methods are safe when the producer and consumer
+threads call them concurrently. The new concurrent tests are
+`TestThreadedHandover::concurrentProducerConsumerKeepsSlotsExclusive`
+(10000 producer iterations mixing publish and abort while the consumer claims
+and completes, asserting slot ownership, monotonic sequences and dropped-frame
+accounting) and
+`TestThreadedFrameSlots::concurrentProducerConsumerKeepsPayloadsCoherent`
+(5000 frames with uniform-pixel payload checks across the copy/complete
+handover). Both drain the last publish after observing `producerDone` before
+joining, so the test itself cannot leave a published frame unclaimed.
+
+Measured locally (gcc 16.2.1, Qt 6.12.1, Ogre 14.5.2; x86-64 Linux/X11,
+worktree `ci/101-tsan`, build directories under `/tmp/opencode`):
+
+- Red run before the synchronization change: TSan-instrumented
+  `test_threaded_handover concurrentProducerConsumerKeepsSlotsExclusive` failed
+  with `WARNING: ThreadSanitizer: data race` on a 4-byte read in
+  `ThreadedHandover::claimNewest()` (`ogreqml/src/ThreadedHandover.h:202`), exit
+  code 66; the frame-slot test's first run also exited 66 on TSan's thread-leak
+  report for QtTest's uninstrumented `QtTest Watchdog` thread, and passed with
+  `report_thread_leaks=0`.
+- Green after the mutex change and test drain fix, same environment:
+  `TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0 ctest --test-dir
+  /tmp/opencode/ogreqml-101-tsan --output-on-failure -LE smoke` →
+  **30/30 passed in 4.97 s**, exit 0; the two concurrent cases individually
+  passed in 196 ms and 123 ms. The full TSan build (demo included) had **90
+  translation units with zero missing flags** in `compile_commands.json`.
+- Combination guard: configuring with both `-DOGREQML_SANITIZE=ON` and
+  `-DOGREQML_THREAD_SANITIZE=ON` exited 1 with
+  `ogreqml: OGREQML_SANITIZE (ASan/UBSan) and OGREQML_THREAD_SANITIZE (TSan)
+  are separate builds and cannot be combined`.
+- Non-sanitized control build: `ctest --test-dir /tmp/opencode/ogreqml-101-normal
+  --output-on-failure -LE smoke` → **30/30 passed in 1.20 s**, exit 0.
+- `clang-format --dry-run --Werror` (clang-format 23.1.7) clean on the three
+  changed C++ files; `actionlint` 1.7.12 clean on
+  `.github/workflows/ci.yml`; `git diff --check` clean; clang-tidy gate
+  (`scripts/check-clang-tidy.py`, clang 23.1.7, Debug shared) **28 translation
+  unit(s) clean**.
+- Branch protection queried with `gh api
+  repos/blakharaz/qmlogre/branches/main/protection`: the sole required status
+  check is `ci-gate`; adding `tsan` to `ci-gate` therefore puts it under the
+  existing required branch check.
+
+Limitations recorded explicitly: only this repository's translation units are
+instrumented. Qt, Ogre and the GL/Vulkan driver stack remain uninstrumented
+third-party code, so TSan cannot observe races wholly inside them and their
+internal synchronization is outside the instrumented proof; the TSan gate runs
+the headless concurrent handover tests only, not the real GL smoke path through
+the driver stack. TSan's `report_thread_leaks=0` is set only because QtTest's
+uninstrumented Watchdog thread is reported as a thread leak at process exit on
+every QtTest binary here (measured: all 29 QtTest binaries failed with exit 66
+without it). Races, deadlocks and other TSan findings remain fatal via
+`halt_on_error=1`; a green TSan run is not proof of race freedom in or through
+Qt, Ogre or the driver stack.
+
+### 25b. Sonar round on PR #113 and the local parity gate (issue #101, review pending)
+
+The first SonarCloud scan of PR #113's head (`6b32a02`) reported **17 new
+issues in 7 rule classes** (`/tmp/opencode/sonar-issues.json`,
+`SonarSource/sonarqube` scan): cpp:S3624 ×1 and cpp:S3230 ×2 in
+`ogreqml/src/ThreadedHandover.h`; cpp:S3776 ×2, cpp:S3608 ×4, cpp:S1188 ×5,
+cpp:S6004 ×2 and cpp:S3630 ×1 across the two new concurrent test files. All
+17 were fixed directly, no suppressions:
+
+- cpp:S3230/S3624 (`ThreadedHandover.h`): the move constructor assigned
+  `slots_`/`lastSequence_`/`dropped_` in its body; it now delegates to a
+  private `MoveState` struct via `takeMoveState(other)` (locks `other.mutex_`
+  once, initializes through the member-init list), and the destructor is
+  declared `= default` so the rule-of-five family is explicit (round 2 found
+  `= default` insufficient for cpp:S3624 — see §25c).
+- cpp:S3776: the two 50+/57-complexity test bodies were split into named
+  private helper functions per thread role.
+- cpp:S3608: every `[&]`/`[=]` lambda in the two tests names its captures
+  explicitly.
+- cpp:S3630: the pixel scan in `test_threaded_frame_slots.cpp` uses
+  `QImage::pixel()` instead of `reinterpret_cast<const QRgb*>` over
+  `constBits()`.
+
+Local parity tool (`scripts/check-sonar-parity.py`, new): a diff-aware local
+gate so these rule classes surface before the CI scan, not after. Design
+decisions and their measurements:
+
+- **Existing built-in checks only; no custom check logic.** The gate enables
+  exactly three pinned clang-tidy checks mirroring the Sonar rules it can
+  reproduce: cpp:S3230 → `cppcoreguidelines-prefer-member-initializer`,
+  cpp:S3630 → `cppcoreguidelines-pro-type-reinterpret-cast`, cpp:S3776 →
+  `readability-function-cognitive-complexity` (Threshold 25, matching Sonar).
+  cpp:S3608/S1188/S6004/S3624 have no built-in equivalent and stay a
+  Sonar/CI responsibility; the script prints this coverage note on every run.
+  An earlier draft with an experimental clang-query custom check and a text
+  lambda-length scanner was dropped per review ("don't write own checks").
+- **Enabling all of `cppcoreguidelines-*` was measured and rejected.** Across
+  5 representative TUs (component/demo/tests) the full family reports **172
+  findings, ~95% pure style** that Sonar does not implement:
+  `avoid-magic-numbers` 106, `pro-bounds-avoid-unchecked-container-access` 21,
+  `special-member-functions` 14, `pro-bounds-pointer-arithmetic` 10,
+  `pro-bounds-array-to-pointer-decay` 8, `pro-type-reinterpret-cast` 8,
+  `pro-type-static-cast-downcast` 3, `avoid-const-or-ref-data-members` 2.
+  That would be a stricter style gate, not parity, and it reintroduces the
+  existing-code debt the whole-tree style gate was rejected for. The
+  mandatory gate (`.clang-tidy`, issue #102) remains the home for any broader
+  correctness check.
+- **Scope**: `git diff --unified=0 <merge-base(origin/main, HEAD)>` (tracked
+  committed+staged+unstaged; untracked files invisible), filtered to
+  `ogreqml/`, `demo/`, `tests/` (vulkan-shim excluded); headers map to their
+  includers by basename (the repo includes internal headers basename-only).
+- **Changed-line gating is done in Python, not via clang-tidy `--line-filter`
+  (measured)**: the test targets' compile commands carry
+  `-I<repo>/tests/../ogreqml/src`, so clang-tidy 23.1.7 reports header
+  diagnostics with the `..` segment and its lexically-matching `--line-filter`
+  silently dropped them — the first red run caught only 3 of the reproducible
+  findings and missed both cpp:S3230 groups. The gate now normalizes each
+  diagnostic path (`os.path.normpath`, the driver's `normalize_repo_path`) and
+  keeps a diagnostic only when file+line fall inside a changed range, through
+  a new additive `line_gate` parameter on `check-clang-tidy.py`'s
+  `OutputFilter`/`filter_output` (default `None`; the mandatory gate is
+  unaffected).
+
+Measured (clang/clang-tidy 23.1.7, Qt 6.12.1, Ogre 14.5.2, Python 3.14.10,
+compile DB `/tmp/opencode/ogreqml-101-tidy`, 90 TUs):
+
+- Red run with the three fixed C++ files stashed back to `6b32a02`: exit 1,
+  **9 diagnostics** — 3 × cpp:S3230 in `ThreadedHandover.h:106-108` (each
+  reported once per including TU), 2 × cpp:S3776 (complexity 57 and 50),
+  1 × cpp:S3630. Green on the fixed worktree: exit 0, "clean - 2 translation
+  unit(s), 3 changed first-party file(s)".
+- `tests/test_sonar_parity_check.py`: **19 tests, all pass** (diff parsing,
+  the `set_first_party_roots` seam, changed-line gating inside/outside ranges
+  for sources and headers, third-party drop, tool-error fail-closed, config
+  contents incl. a guard that no custom-check logic is generated, warning
+  paths, non-Clang DB rejection). Registered in `tests/CMakeLists.txt`
+  (Python3 block, runs under `ctest`) and in the CI `clang-tidy` job
+  ("Test the Sonar-parity gate" step); the `tidy` changes filter now includes
+  both parity paths. `actionlint` 1.7.12 clean on the edited workflow.
+
+### 25c. Sonar round 2 on PR #113 — the scan's own Python and the surviving C++ (issue #101, review pending)
+
+The second scan (head `83ffa98`) cleared the original 17 C++ findings, but the
+quality gate still failed with **5 new issues**: four in the new parity script
+itself, one in `ThreadedHandover.h`.
+
+- **cpp:S3624 again (`ThreadedHandover.h:90`)**: `~ThreadedHandover() = default;`
+  did not satisfy it. The rule is external with no public docs (old name
+  "Classes should have regular copy and move semantic"); measured context:
+  clang-tidy's rule-of-five analogue `cppcoreguidelines-special-member-functions`
+  is silent on the class (all five special members are declared), and the
+  `origin/main` version (no mutex, `= default` moves, no destructor) is clean —
+  the trigger is the new `std::mutex` member plus user-defined move ops with a
+  destructor that is not customized. The message ("Customize this class'
+  destructor to participate in resource management") is answered with a
+  user-provided destructor that takes the slot mutex, so member destruction
+  starts only after any critical section in flight at teardown time; the
+  comment records that the members themselves are RAII-managed and the body
+  exists for participation (cpp:S3624) — no invented cleanup. No member
+  function self-destructs or calls out under the lock, so no deadlock path.
+- **pythonsecurity:S8705 (`check-sonar-parity.py`, VULNERABILITY/HIGH,
+  CWE-20/88)**: "Command Argument Injection via faulty LLM-supplied CLI
+  arguments"; taint flow `args.base` → `git()` → `subprocess.run(["git", *args])`.
+  A `--base` value starting with `-` would be parsed by git as an option.
+  Fixed with a ref-shaped whitelist (`SAFE_BASE_REF = [A-Za-z0-9][A-Za-z0-9._/-]*`;
+  the alphanumeric first character also excludes every leading-dash value),
+  checked by `validate_base_ref` before any subprocess call; argparse itself
+  refuses leading-dash values as missing arguments (defence in depth).
+- **Python S3776 ×2**: `parse_diff_ranges` (complexity 24) and `main` (36)
+  over the 15 budget. Both decomposed into named helpers
+  (`_new_side_path`, `_hunk_new_lines`; `validate_args`, `validate_tool`,
+  `changed_ranges`, `collect_tu_dirs`, `_source_entries`, `_header_entries`,
+  `run_parity_pass`) in the same named-helper style as the C++ fixes; `main`
+  is orchestration only.
+- **Python consecutive `append()`** in `generate_tidy_config`: replaced with
+  `list.extend()`; the new `test_generated_config_text_is_pinned` pins the
+  generated config byte-for-byte so the refactor cannot drift the check
+  selection silently.
+
+Measured (TDD, red→green): the new tests failed first for the right reasons —
+`validate_base_ref` missing (2 errors) and a malicious `--base` reaching
+`git merge-base` (1 failure); after implementation **23/23 parity tests pass**
+(the original 19 pin behaviour through the refactor), driver tests 13/13,
+normal ctest **31/31**, TSan ctest **31/31**, live parity gate on the
+refactored tree exit 0 ("clean - 2 translation unit(s), 3 changed first-party
+file(s)"), `clang-format --dry-run --Werror` and `git diff --check` clean.
+
+Documentation dead ends recorded for the next round: SonarCloud exposes
+cpp:S3624 as "This is external rule ... No details are available";
+pythonsecurity:S8705 has no public docs (anonymous `api/rules/show`: created
+2026-06-17, CWE-20/88, HIGH security impact); the analyzer source is private
+(no SonarSource/sonar-cpp repo); neither the new S3624 message nor the rule
+has forum or archive coverage. The one assumption only the next scan can
+confirm — that the S8705 taint engine treats the regex whitelist as a
+sanitizer — was answered by the round-3 measurement: **no**, not in the
+void-validator shape used here (§25d).
+
+### 25d. Sonar round 3 on PR #113 — four of five fixed; S8705 cleared by the return-value sanitizer shape (issue #101, review pending)
+
+The third scan (head `44ecfbe`) confirmed four of the five round-2 fixes and
+left exactly **one issue**: pythonsecurity:S8705 still flagged at the `git()`
+sink (`check-sonar-parity.py` L332).
+
+- Cleared and verified by the scan: cpp:S3624 (the user-provided, mutex-taking
+  destructor satisfies "Customize this class' destructor"), both Python S3776s
+  (`parse_diff_ranges` and `main` under 15 after the helper decomposition), and
+  the consecutive-`append()` finding (`extend()`).
+- Surviving: S8705. Measured: the round-2 shape — whitelist-check the value in
+  a separate function, return an error string, early-return from `main`, but
+  still pass the **original** `args.base` into `git()` — is not accepted; the
+  taint flow `argparse -> git() -> subprocess.run` still reports. The rule
+  family is "Agentic workflows should not be vulnerable to argument injection
+  attacks" (js/ts siblings created 2026-06-16, one day before the Python one);
+  the scan log shows it runs in the Python taint analysis over UCFGs
+  ("Taint analysis for python", 15313 UCFGs).
+- Cross-checked against public evidence (no SonarSource docs exist for the
+  family): ForgeAI-Toolkit's `gate_git_ref.py` documents the exact same dead
+  end with the exact same void-validator shape ("the finding reappears despite
+  the identical validation") and suppressed it via sonar-project.properties;
+  openzim-mcp suppressed per-finding with NOSONAR; Earnie-HEMS ignores the
+  rule globally via `sonar.issue.ignore.multicriteria`; farna-control's
+  `pr_ready.py` uses the return-value shape: the sanitizer returns
+  `matched.group(0)` (a fresh, regex-constrained string) and the sink consumes
+  the return value, never the original tainted variable.
+- Fix applied here (farna-control's shape): `sanitize_base_ref(ref)` returns
+  `SAFE_BASE_REF.fullmatch(ref).group(0)` or raises `ValueError`; `main` passes
+  **that return value** to `changed_ranges`/`git`. The whitelist itself is
+  unchanged (`[A-Za-z0-9][A-Za-z0-9._/-]*`, fullmatch; the alphanumeric first
+  character excludes every leading-dash option shape); argparse still refuses
+  leading-dash values as missing arguments (defence in depth).
+- TDD red->green: the rewritten tests failed first (9 errors,
+  `sanitize_base_ref` missing); after implementation **23/23 parity tests
+  pass**, driver tests 13/13, live parity gate exit 0 on the real compile
+  database ("clean - 2 translation unit(s), 3 changed first-party file(s)"),
+  `--base "foo bar"` rejected with the `--base` message and zero clang-tidy
+  invocations. No C++ changed, so the normal/TSan ctest runs of round 2 still
+  stand for this head's C++ content. No local Python cognitive-complexity
+  tool exists here (radon measures cyclomatic complexity; pycc 2.0 dropped
+  its checker); the margin was checked structurally instead: `main` now
+  holds ~9 incrementing constructs (5 `if`, 2 `except`, 1 `for`, 1
+  comprehension) against the 15 budget, this round's only addition being
+  one `except` clause.
+- Confirmed by the scan of `b04f1e7` (run 53004575124): **S8705 cleared** -
+  the return-value sanitizer shape is accepted by the taint analysis. PR
+  #113 then carries **0 open issues** and the quality gate is **OK** (all six
+  conditions: new reliability/security/maintainability ratings,
+  new duplicated-lines density, new security hotspots reviewed, new
+  violations); the CI rollup is 17 SUCCESS / 1 SKIPPED including `sonar` and
+  `ci-gate`. The fallbacks kept in reserve and not needed: an explicit
+  `sonar.issue.ignore.multicriteria` exclusion for the file, or a
+  false-positive mark in SonarCloud (needs a logged-in session).
+
+### 25e. Parity-script diff parsing: measured git and clang-tidy facts (issue #101)
+
+- **Git path quoting**: non-ASCII paths are C-quoted as raw-byte octal escapes
+  (`Caf\303\251.cpp` for UTF-8 "Café.cpp"); decoding with `chr()` per byte
+  mojibakes the path (`CafÃ©.cpp`) and misses the compile-database entry.
+  Other C escapes (`\t`, `\n`, `\"`, `\\`, ...) also occur. Decode by
+  assembling bytes and applying `os.fsdecode`.
+- **`+++ ` in hunk content**: an added `++ counter;` line renders as
+  `+++ counter;`. Header recognition must apply only before the first `@@` of
+  the current file (`diff --git ` resets), otherwise later hunks are
+  attributed to `counter;` and their diagnostics are dropped.
+- **Git config changes diff output** (measured git 2.98.0):
+  `diff.mnemonicPrefix=true` emits `+++ w/<path>` (rejected by the path
+  check); `diff.noprefix=true` emits `+++ <path>`; `diff.interHunkContext=4`
+  merges changed lines 1 and 5 into one `+1,5` hunk despite `--unified=0`, so
+  unchanged line 3 is treated as changed (fake diagnostic on line 3 went from
+  exit 0 to exit 1). Fix: explicit `--src-prefix=a/ --dst-prefix=b/` and
+  `--inter-hunk-context=0`.
+- **clang-tidy location**: `readability-function-cognitive-complexity` is
+  reported on the function's declaration line (probe: complexity 28 at 1:5),
+  so changed-line gating drops a body-only change that crosses the threshold.
+  A clean local parity run is not a Sonar verdict for that rule.
+- **Thread-leak suppression**: `report_thread_leaks=0` disables thread-leak
+  reports for all threads at process exit, not only QtTest's Watchdog.
+- **Frame-slot payload check**: uniform pixels alone accept a wrong-slot
+  payload; expected color must come from `frame.sequence - 1` using the
+  producer formula `((i*37)%256, (i*17)%256, (i*7)%256)`. Mutation probe
+  (`copy()` always reads `buffers_[0]`): `failures.load() == 2138` of 5000
+  frames (the uniform-only check passed).
+- **Transitive includes**: scanning only the quoted includes written directly
+  in database sources leaves headers reached through wrapper headers with no
+  translation unit (a tests-only compile database exposes this). Follow
+  quoted includes transitively by basename; on the same changed files the
+  live gate now selects 8 translation units instead of 2.
+
+Measurement setup: `python3 tests/test_sonar_parity_check.py` (fake clang-tidy
+plus throwaway git repo, no toolchain or display), `python3
+tests/test_clang_tidy_check.py`, and the live `python3
+scripts/check-sonar-parity.py --build-dir <clang compile DB>`; git 2.98.0.
+
+- First round (git path quoting, `+++ ` hunk content, diff prefixes): the 6
+  new diff-parsing tests failed first (mojibake `CafÃ©.cpp`, literal `\t`,
+  `counter;` stealing later hunks, clean rc for the gated diagnostic, no
+  invocation for the non-ASCII source, mnemonic `w/` prefix rejected); after
+  the fixes **29/29 parity tests passed**, driver 13/13, live parity gate
+  clean (rc 0) on the real compile database.
+- Later round (`--inter-hunk-context=0`): the new test failed first (rc 1 for
+  the unchanged-line diagnostic on line 3); after the fix **30/30 parity
+  tests passed**, driver 13/13, live parity gate clean (rc 0). At this head
+  normal ctest 31/31, TSan ctest 31/31, mandatory clang-tidy gate 28
+  translation unit(s) clean, `clang-format` and `git diff --check` clean.
+- Latest round (transitive includes): the wrapper-header regression test
+  failed first (rc 0 with zero clang-tidy invocations); after the fix
+  **31/31 parity tests passed**, driver 13/13, live parity gate clean
+  (rc 0, 8 translation units), normal ctest 32/32 and TSan ctest 32/32 on
+  the rebased tree, mandatory clang-tidy gate 28 translation unit(s) clean,
+  `git diff --check` clean.
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).

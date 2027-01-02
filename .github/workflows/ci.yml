@@ -162,7 +162,9 @@ jobs:
               - 'scripts/verify-mingw-compile.sh'
             # Mandatory clang-tidy correctness gate (issue #102): first-party
             # component/demo sources, its config and driver, and the driver's
-            # test script.
+            # test script. The Sonar-parity gate (issue #101) is a local
+            # diff-aware tool; its paths are in this filter so its test runs
+            # whenever it or the driver change.
             tidy:
               - 'CMakeLists.txt'
               - 'cmake/**'
@@ -172,7 +174,9 @@ jobs:
               - '!demo/**/*.md'
               - '.clang-tidy'
               - 'scripts/check-clang-tidy.py'
+              - 'scripts/check-sonar-parity.py'
               - 'tests/test_clang_tidy_check.py'
+              - 'tests/test_sonar_parity_check.py'
 
   # Build Qt + Ogre once, so the four matrix legs only compile this repo.
   deps:
@@ -1007,6 +1011,145 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Mandatory ThreadSanitizer gate (issue #101): one gcc/Debug build with
+  # OGREQML_THREAD_SANITIZE=ON, separate from ASan/UBSan and never combined.
+  # The headless CTest suite includes the concurrent producer/consumer
+  # handover tests (test_threaded_handover, test_threaded_frame_slots) and runs
+  # with TSAN_OPTIONS fatal, so a data-race report fails the job. Only this
+  # repository's translation units are instrumented: Qt, Ogre, and the GL/
+  # Vulkan drivers remain uninstrumented third-party code, so a green run is
+  # not proof of race freedom in or through them (PLAN.md §25).
+  # report_thread_leaks=0 disables only TSan's thread-leak diagnostic for
+  # QtTest's uninstrumented Watchdog thread at process exit (measured on every
+  # QtTest binary here); races and deadlocks stay fatal.
+  tsan:
+    runs-on: ubuntu-26.04
+    needs: [deps, validate, changes]
+    if: >-
+      always() && (needs.deps.result == 'success' || needs.deps.result == 'skipped') &&
+      needs.validate.outputs.needs_ogre_qt == 'true' &&
+      needs.validate.outputs.has_sources == 'true' &&
+      needs.changes.outputs.build == 'true'
+    env:
+      TSAN_OPTIONS: halt_on_error=1:report_thread_leaks=0
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config ccache python3 \
+            libglvnd-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxcb1-dev libxrandr2 \
+            libvulkan-dev \
+            libfreetype6-dev libsdl2-dev libpugixml1v5 \
+            xvfb \
+            libegl1 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xinput0 \
+            libxcb-xkb1 libx11-xcb1 libxkbcommon0 libxkbcommon-x11-0
+
+      - name: Prepare install directories
+        run: |
+          sudo mkdir -p "$QT_DIR" "$OGRE_PREFIX"
+          sudo chown -R "$(id -un)" "$QT_DIR" "$OGRE_PREFIX"
+
+      # Restore-only, like sanitize: `deps` is the single producer of these keys.
+      - name: Cache Qt
+        id: cache-qt
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.QT_DIR }}
+          key: qt-${{ env.QT_VERSION }}-gcc_64-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Cache Ogre
+        id: cache-ogre
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.OGRE_PREFIX }}
+          key: ogre-${{ env.OGRE_VERSION }}-qt${{ env.QT_VERSION }}-ubuntu26.04-${{ env.TOOLCHAIN_REVISION }}
+
+      - name: Fetch toolchain packages on a cache miss
+        run: |
+          tag="toolchain-ogre-${OGRE_VERSION#v}-qt-${QT_VERSION}-${TOOLCHAIN_REVISION}"
+          if [ '${{ steps.cache-qt.outputs.cache-hit }}' != 'true' ]; then
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/${{ github.repository }}/releases/download/$tag/qt-${QT_VERSION}-gcc_64.tar.gz" \
+              -o "$RUNNER_TEMP/qt.tgz" \
+              || { echo "::error::no cached Qt and release package '$tag' is unavailable"; exit 1; }
+            tar -xzf "$RUNNER_TEMP/qt.tgz" -C /opt
+          fi
+          if [ '${{ steps.cache-ogre.outputs.cache-hit }}' != 'true' ]; then
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/${{ github.repository }}/releases/download/$tag/ogre-${OGRE_VERSION}.tar.gz" \
+              -o "$RUNNER_TEMP/ogre.tgz" \
+              || { echo "::error::no cached Ogre and release package '$tag' is unavailable"; exit 1; }
+            tar -xzf "$RUNNER_TEMP/ogre.tgz" -C /usr/local
+          fi
+
+      # Distinct from both the release/debug matrix and the ASan/UBSan
+      # sanitize key so the instrumented objects never collide.
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-gcc-Debug-tsan-v1
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_PREFIX_PATH="$QT_DIR/$QT_VERSION/gcc_64"
+          -DOGREQML_THREAD_SANITIZE=ON
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      - name: Build
+        run: cmake --build build --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+      # Fail closed if the option was silently dropped or a target missed the
+      # flags (the headless tests do not link ogreqml, so tests/CMakeLists.txt
+      # instruments them separately). Every translation unit must carry the
+      # issue #101 flag set.
+      - name: Verify ThreadSanitizer instrumentation
+        run: |
+          python3 - <<'PY'
+          import json
+          entries = json.load(open("build/compile_commands.json"))
+          flags = ("-fsanitize=thread", "-fno-omit-frame-pointer", "-g")
+          missing = [e["file"] for e in entries
+                     if not all(f in e.get("command", "").split() for f in flags)]
+          if missing:
+              raise SystemExit("FAIL: uninstrumented translation units: " + ", ".join(missing))
+          print(f"OK: {len(entries)} translation units carry TSan flags")
+          PY
+
+      - name: Headless unit tests (TSan)
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure -LE smoke 2>&1 |
+            tee "$RUNNER_TEMP/tsan-unit.log"
+          grep -q '100% tests passed' "$RUNNER_TEMP/tsan-unit.log" ||
+            { echo "::error::the TSan headless CTest suite did not run or did not pass"; exit 1; }
+
+      - name: Upload TSan logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsan-run
+          path: |
+            ${{ runner.temp }}/tsan-unit.log
+            build/Testing/**
+          if-no-files-found: warn
+          retention-days: 14
+
   # SonarQube Cloud analysis runs on EVERY PR/push, independent of the source
   # path filter: it is a merge gate and must fail closed even on a docs-only PR.
   # It builds one configuration (gcc/Release/static) to get a compilation
@@ -1324,6 +1467,9 @@ jobs:
       - name: Test the clang-tidy driver
         run: python3 tests/test_clang_tidy_check.py
 
+      - name: Test the Sonar-parity gate
+        run: python3 tests/test_sonar_parity_check.py
+
       - name: Mandatory clang-tidy correctness check
         run: python3 scripts/check-clang-tidy.py --build-dir build-tidy --jobs 2
 
@@ -1332,7 +1478,7 @@ jobs:
   # is fragile. This gate aggregates every job's result under a fixed name.
   ci-gate:
     runs-on: ubuntu-26.04
-    needs: [validate, style, changes, deps, build, mingw, smoke, sanitize, sonar, clang-tidy]
+    needs: [validate, style, changes, deps, build, mingw, smoke, sanitize, tsan, sonar, clang-tidy]
     if: always()
     env:
       VALIDATE: ${{ needs.validate.result }}
@@ -1346,6 +1492,7 @@ jobs:
       NEEDS_OGRE_QT: ${{ needs.validate.outputs.needs_ogre_qt }}
       SMOKE: ${{ needs.smoke.result }}
       SANITIZE: ${{ needs.sanitize.result }}
+      TSAN: ${{ needs.tsan.result }}
       SONAR: ${{ needs.sonar.result }}
       CLANG_TIDY: ${{ needs['clang-tidy'].result }}
       CHANGES_TIDY: ${{ needs.changes.outputs.tidy }}
@@ -1353,9 +1500,9 @@ jobs:
       - name: Verify all required jobs passed or were skipped
         run: |
           failed=0
-          # Sonar githubactions:S1192: the literal below is used five times.
+          # Sonar githubactions:S1192: the literal below is used six times.
           SKIPPED=skipped
-          for job in VALIDATE STYLE CHANGES DEPS BUILD MINGW SMOKE SANITIZE SONAR CLANG_TIDY; do
+          for job in VALIDATE STYLE CHANGES DEPS BUILD MINGW SMOKE SANITIZE TSAN SONAR CLANG_TIDY; do
             result="${!job}"
             echo "$job=$result"
             if [ "$result" != "success" ] && [ "$result" != "$SKIPPED" ]; then
@@ -1370,6 +1517,11 @@ jobs:
           if [ "$SANITIZE" = "$SKIPPED" ] && [ "$CHANGES_BUILD" = "true" ] &&
              [ "$NEEDS_OGRE_QT" = "true" ]; then
             echo "::error::SANITIZE was skipped although build inputs changed"
+            failed=1
+          fi
+          if [ "$TSAN" = "$SKIPPED" ] && [ "$CHANGES_BUILD" = "true" ] &&
+             [ "$NEEDS_OGRE_QT" = "true" ]; then
+            echo "::error::TSAN was skipped although build inputs changed"
             failed=1
           fi
           if [ "$CLANG_TIDY" = "$SKIPPED" ] && [ "$CHANGES_TIDY" = "true" ] && [ "$NEEDS_OGRE_QT" = "true" ]; then

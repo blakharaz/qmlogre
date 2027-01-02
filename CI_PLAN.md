@@ -4,9 +4,10 @@ Status: implemented. D1 is resolved: the repo is public, so SonarQube Cloud
 is the Sonar path (§5). `.github/workflows/ci.yml` runs the fast lane
 (`validate` + `style` + `changes`), a 4-leg build matrix, the always-on `sonar`
 job, the mandatory `clang-tidy` correctness gate (issue #102, §2.4), the
-`sanitize` ASan/LSan/UBSan gate (issue #100), the mandatory 8-case headless
-`smoke` renderer/host matrix and the `mingw` compile-only job, all aggregated
-by `ci-gate` (§8). The Ogre/Qt toolchain is built once and published as
+`sanitize` ASan/LSan/UBSan gate (issue #100), the mandatory `tsan`
+ThreadSanitizer gate (issue #101), the mandatory 8-case headless `smoke`
+renderer/host matrix and the `mingw` compile-only job, all aggregated by
+`ci-gate` (§8). The Ogre/Qt toolchain is built once and published as
 versioned release tarballs (§2.3), pinned to the dev machine's Ogre v14.5.2 and
 Qt 6.12.1. The SonarQube Cloud scan uses `sonar-project.properties` and
 `sonarqube-scan-action` (§5); it fails closed until `SONAR_TOKEN` is set.
@@ -26,7 +27,7 @@ The plan is written against what the project actually needs:
 | A running X11/EGL session to *run* the app | `run.sh` (xcb + EGL_PLATFORM=x11) | headless smoke tests need Xvfb + Mesa software GL (llvmpipe) |
 | C/C++ analysis with SonarQube | this plan | edition choice is the one real decision — see §5 |
 
-The test harness now exists: `enable_testing()` plus 27 headless Qt Test suites
+The test harness now exists: `enable_testing()` plus 29 headless Qt Test suites
 and the Python `test_clang_tidy_check` driver suite under `tests/`, run by every
 matrix leg and by the sonar coverage leg (§4).
 
@@ -210,6 +211,24 @@ Notes:
   needed. A distinct ccache key (`ccache-gcc-Debug-sanitize-v1`) keeps
   instrumented objects out of the normal matrix keys. ThreadSanitizer stays a
   separate build (issue #101) and is never combined with ASan/UBSan.
+- `tsan` job (issue #101): one gcc/Debug configuration with
+  `-DOGREQML_THREAD_SANITIZE=ON` (`-fsanitize=thread -fno-omit-frame-pointer -g`),
+  separate from and never combined with ASan/UBSan. Runs the headless CTest
+  suite (`ctest -LE smoke`, including the concurrent producer/consumer handover
+  tests `test_threaded_handover` and `test_threaded_frame_slots`) with
+  `TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0`, so a race report is
+  fatal. `report_thread_leaks=0` disables TSan's thread-leak reports for all
+  threads at process exit (set because QtTest's uninstrumented Watchdog thread
+  is reported on every QtTest binary here, measured), so leaks in first-party
+  threads are not detected by this gate; race and deadlock detection stay
+  active. Only
+  first-party translation units are instrumented — Qt, Ogre and the GL/Vulkan
+  drivers remain uninstrumented third-party code, so a green run is not proof
+  of race freedom in or through them. The job is in `ci-gate` (`needs`, result
+  loop and skipped-while-build-changed guard), has a distinct ccache key
+  (`ccache-gcc-Debug-tsan-v1`), and deliberately has no GL smoke leg: the GPU
+  path runs through the uninstrumented driver stack, while the concurrent
+  handover tests cover the first-party slot state directly.
 - `mingw` compile-only job (issue #68): required when the new `changes.ogreqml`
   output is true (and sources exist), independent of the root `CMakeLists.txt`
   dependency text probe; `ci-gate` fails if it is skipped while
@@ -345,6 +364,22 @@ clang-tidy CI job also runs it directly so changes to the driver are exercised
 even when the build matrix is skipped. Measured baseline and the findings fixed
 on landing are in PLAN.md §22.
 
+The same job also runs `tests/test_sonar_parity_check.py` (CTest case
+`test_sonar_parity_check`), the fake-tool test suite for the local Sonar-parity
+gate `scripts/check-sonar-parity.py` (issue #101, PLAN.md §25b). That gate is a
+developer tool, not a CI step: it re-runs the three existing clang-tidy checks
+that mirror the Sonar rule classes PR #113 exposed (`prefer-member-initializer`,
+`pro-type-reinterpret-cast`, `readability-function-cognitive-complexity` at
+Threshold 25) against the lines a branch changes, so findings surface before
+the Sonar scan. It writes no check logic of its own; the rule classes without
+an existing built-in equivalent (cpp:S3608, S1188, S6004, S3624) stay a
+Sonar responsibility. The driver's `OutputFilter` grew an additive `line_gate`
+parameter for the changed-line filtering (default `None`, mandatory gate
+unaffected); clang-tidy's own `--line-filter` is deliberately not used because
+it matches paths lexically and drops diagnostics from the `..`-containing
+include paths the test targets' compile commands carry (measured, PLAN.md
+§25b). The `tidy` changes filter covers both parity paths.
+
 ## 3. Caching and cost
 
 | What | Mechanism | Key |
@@ -358,8 +393,9 @@ PR wall time: ~5–8 min for the whole matrix in parallel.
 
 ## 4. Test infrastructure (grew with the pipeline)
 
-`CMakeLists.txt` registers 27 headless CTest suites under `tests/` (Qt Test,
-no Ogre, display or GPU; measured 27/27 on the issue #100 tree) plus the Python
+`CMakeLists.txt` registers 29 headless CTest suites under `tests/` (Qt Test,
+no Ogre, display or GPU; 29/29 plus the Python suite on the issue #101 tree)
+plus the Python
 `test_clang_tidy_check` driver suite when Python 3 is found; every matrix leg
 runs them and the sonar leg runs the gcov-instrumented set — unit tests **plus
 the four GL smoke-matrix runs** — for
@@ -520,6 +556,22 @@ coverage (see 2b). The harness arrived in this order:
    carries the source-only `-fno-sanitize=vptr` because Ogre's dlopened Vulkan
    plugin exports no typeinfo). Section 6 includes `sanitize` in `ci-gate`;
    ThreadSanitizer is a separate build (issue #101) and is never combined.
+6. **Mandatory ThreadSanitizer gate — shipped with issue #101.** `tsan` builds
+   one gcc/Debug configuration with `-DOGREQML_THREAD_SANITIZE=ON`
+   (`-fsanitize=thread -fno-omit-frame-pointer -g` on `ogreqml`, the demo and
+   the headless test targets) and runs `ctest -LE smoke` with
+   `TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0`; the output includes the
+   real concurrent producer/consumer tests in `test_threaded_handover` (slot
+   acquisition/publication/abort against claim/completion) and
+   `test_threaded_frame_slots` (CPU payload coherence). TSan findings are fatal.
+   `report_thread_leaks=0` disables thread-leak reports for all threads at
+   process exit (including first-party; set because QtTest's uninstrumented
+   Watchdog thread is reported on every QtTest binary here); races and
+   deadlocks remain fatal. Qt, Ogre
+   and the GL/Vulkan drivers are uninstrumented, so the gate covers first-party
+   translation units only and is not proof of race freedom in or through them;
+   the GL smoke path is therefore not part of the TSan gate. Section 6 includes
+   `tsan` in `ci-gate`.
 
 Gate rule: a PR touching `ogreqml/src/OverlayBackend|Gl*|Vulkan*|QmlRenderTarget` gets the
 smoke log and the grabbed frame automatically — the `smoke` job uploads both as artifacts.
@@ -619,7 +671,7 @@ Variant if a paid self-hosted Server exists later: same workflow, point
 
 `main` requires the single aggregate **`ci-gate`** check, which covers every
 gating job (`validate`, `style`, `changes`, `deps`, `build` matrix, `mingw`,
-`smoke`, `sanitize`, `sonar`, `clang-tidy`). `smoke` carries the mandatory
+`smoke`, `sanitize`, `tsan`, `sonar`, `clang-tidy`). `smoke` carries the mandatory
 8-case renderer/host matrix and `ci-gate` fails if it is skipped while build
 inputs changed. Matrix job
 names are dynamic, so one stable context is required instead. Settings:

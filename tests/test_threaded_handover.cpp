@@ -12,12 +12,80 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <atomic>
 #include <optional>
 #include <thread>
 #include <type_traits>
 #include <vector>
 
 #include "ThreadedHandover.h"
+
+namespace
+{
+    constexpr int kHandoverFrames = 10000;
+
+    void produceHandoverFrames(ThreadedHandover& flow, std::atomic<bool>& producerDone, std::atomic<int>& failures,
+                               std::atomic<int>& published)
+    {
+        for (int i = 0; i < kHandoverFrames; ++i)
+        {
+            std::optional<AcquireToken> token;
+            while (!(token = flow.acquireForWriting()).has_value())
+                std::this_thread::yield();
+            if (const SlotRecord record = flow.slot(token->slot);
+                record.phase != SlotPhase::Producing || record.stamp != token->stamp)
+            {
+                ++failures;
+            }
+            // Mix in aborts so the producer exercises both return paths while the
+            // consumer is actively scanning the same slots.
+            if (i % 64 == 0)
+            {
+                if (!flow.abort(*token))
+                    ++failures;
+            }
+            else if (flow.publish(*token))
+            {
+                ++published;
+            }
+            else
+            {
+                ++failures;
+            }
+        }
+        producerDone.store(true);
+    }
+
+    void consumeHandoverFrames(ThreadedHandover& flow, const std::atomic<bool>& producerDone,
+                               std::atomic<int>& failures, std::atomic<int>& completed)
+    {
+        std::uint64_t lastSequence = 0;
+        while (true)
+        {
+            auto frame = flow.claimNewest();
+            if (!frame)
+            {
+                if (!producerDone.load())
+                {
+                    std::this_thread::yield();
+                    continue;
+                }
+                // Re-check after observing producerDone: the last publish may have
+                // landed between the first claim and the flag load.
+                frame = flow.claimNewest();
+                if (!frame)
+                    break;
+            }
+            if (frame->sequence <= lastSequence)
+                ++failures;
+            lastSequence = frame->sequence;
+            if (flow.complete(*frame))
+                ++completed;
+            else
+                ++failures;
+        }
+    }
+} // namespace
 
 class TestThreadedHandover : public QObject
 {
@@ -284,6 +352,33 @@ private slots:
         all.insert(all.end(), second.begin(), second.end());
         std::ranges::sort(all);
         QVERIFY(std::ranges::adjacent_find(all) == all.end());
+    }
+
+    void concurrentProducerConsumerKeepsSlotsExclusive() const
+    {
+        // The real threaded overlay hands slots from the GL worker (producer) to
+        // the scene thread (consumer): acquire/publish/abort and claim/complete run
+        // on different threads against one machine. The stamp counter is atomic,
+        // but the slot records are shared state - TSan must see synchronization
+        // around them (issue #101), and ownership must stay exclusive under the
+        // interleaving.
+        ThreadedHandover flow(2);
+        std::atomic<bool> producerDone{false};
+        std::atomic<int> failures{0};
+        std::atomic<int> published{0};
+        std::atomic<int> completed{0};
+
+        std::jthread producer([&flow, &producerDone, &failures, &published]
+                              { produceHandoverFrames(flow, producerDone, failures, published); });
+        std::jthread consumer([&flow, &producerDone, &failures, &completed]
+                              { consumeHandoverFrames(flow, producerDone, failures, completed); });
+        producer.join();
+        consumer.join();
+
+        QCOMPARE(failures.load(), 0);
+        QCOMPARE(flow.inFlight(), 0);
+        QCOMPARE(flow.lastPublishedSequence(), std::uint64_t(published.load()));
+        QCOMPARE(flow.droppedFrames(), published.load() - completed.load());
     }
 
     void abortReturnsTheSlotUnused() const

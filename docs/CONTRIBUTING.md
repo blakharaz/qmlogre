@@ -93,6 +93,9 @@ Useful CMake options: `OGREQML_SHARED=ON` (component as shared library),
 `OGREQML_COVERAGE=ON` (gcov instrumentation — the CI coverage leg),
 `OGREQML_SANITIZE=ON` (ASan + LSan + UBSan instrumentation for the component,
 demo and headless tests — the CI `sanitize` gate, issue #100),
+`OGREQML_THREAD_SANITIZE=ON` (ThreadSanitizer instrumentation for the component,
+demo and headless tests — the CI `tsan` gate, issue #101; cannot be combined
+with `OGREQML_SANITIZE`),
 `OGREQML_VULKAN_DIRECT` (ON by default; the zero-copy backend compiles only when
 Vulkan headers resolve), `OGREQML_REQUIRE_SMOKE_MATRIX=ON` (fail configure when
 a mandatory renderer/host smoke dependency is missing — set by the CI `smoke`
@@ -126,6 +129,26 @@ fixed, not suppressed. The pattern is measured against the pinned CI runtime
 (Ubuntu 26.04, Qt 6.12.1, Ogre 14.5.2, Mesa 26.2.4); local runs on a different
 Mesa build or desktop QML style can report additional third-party caches — do
 not turn those into module-wide patterns.
+
+ThreadSanitizer build and run (the same environment as the CI `tsan` job;
+findings are fatal):
+
+```sh
+cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DOGREQML_THREAD_SANITIZE=ON
+cmake --build build-tsan -j
+TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0 \
+  ctest --test-dir build-tsan --output-on-failure -LE smoke
+```
+
+`report_thread_leaks=0` disables TSan's thread-leak reports for **all**
+threads at process exit — not only QtTest's uninstrumented Watchdog thread —
+so leaked first-party threads are not detected by this gate; data races and
+deadlocks remain fatal. Only this repository's translation units are
+instrumented — Qt, Ogre and the GL/Vulkan drivers are not — so a green TSan run
+is not proof of race freedom in or through those libraries. The `tsan` gate
+runs the headless suite (including the concurrent producer/consumer handover
+tests) and does not run the GL smoke path through the uninstrumented driver
+stack.
 
 ### Why `run.sh` is required
 
@@ -244,6 +267,24 @@ needs which environment.
   ```
   `--list-files` prints the selected translation units. Broader Core
   Guidelines style checks are advisory and not part of the gate.
+- Sonar rule-class parity (local tool, not a CI gate): `scripts/check-sonar-
+  parity.py` re-runs the three existing clang-tidy checks that mirror the
+  SonarCloud rules PR #113 exposed (member initializer, reinterpret cast,
+  cognitive complexity at Threshold 25) against the lines your branch changes,
+  so those findings surface before the CI scan:
+  ```sh
+  python3 scripts/check-sonar-parity.py --build-dir build   # clang++ DB from above
+  ```
+  It uses only existing built-in checks — it writes no check logic of its own;
+  the Sonar rules without an equivalent (`S3608`, `S1188`, `S6004`, `S3624`)
+  stay a Sonar responsibility and the script says so on every run. Its
+  behaviour is pinned by `tests/test_sonar_parity_check.py` (also a CTest case
+  and run in the CI `clang-tidy` job). The gate keeps only diagnostics
+  reported on changed lines: clang-tidy reports
+  `readability-function-cognitive-complexity` on the function's declaration
+  line (measured: line 1 of a complexity-28 probe), so a body-only change
+  that crosses the threshold without touching the declaration line is dropped
+  — a clean local result is not a Sonar verdict for that rule.
 - Comments and docs in this repo **record measured facts** ("measured: 768
   calls per frame", "re-probed: `GL_PACK_ROW_LENGTH` is honoured") — when you
   measure something, write the number and the setup down, in the code comment
@@ -291,6 +332,15 @@ needs which environment.
   `tests/lsan.suppressions`, which lists the measured third-party process-exit
   cache call site only. ThreadSanitizer is a separate build (issue #101),
   never combined with this job.
+- `tsan` — one gcc/Debug build with `OGREQML_THREAD_SANITIZE=ON`
+  (`-fsanitize=thread -fno-omit-frame-pointer -g`), running the headless
+  `ctest -LE smoke` suite including the concurrent producer/consumer handover
+  tests under `TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0`; findings
+  are fatal. Only first-party translation units are instrumented (Qt, Ogre and
+  the drivers are not), and the GL smoke path is not run under TSan.
+  `report_thread_leaks=0` disables thread-leak reports for all threads at
+  process exit (not only QtTest's uninstrumented Watchdog), so leaked
+  first-party threads are not detected by this gate.
 - `sonar` — one gcc/Release build with `OGREQML_COVERAGE=ON`, gcovr → Sonar
   Cloud, quality gate waits. A merge gate on every same-repo PR or push.
   **Fork PRs are the exception**: GitHub hides the secrets, so the scan step is
