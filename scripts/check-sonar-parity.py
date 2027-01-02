@@ -308,22 +308,63 @@ def collect_entries(build_dir, repo_root):
     return sorted(selected_by_path.items(), key=lambda item: item[0])
 
 
-def map_headers_to_tus(selected):
+def _header_index(repo_root):
+    """First-party header paths by basename, for transitive include lookup."""
+    index = {}
+    for root in PARITY_ROOTS:
+        directory = repo_root / root
+        if not directory.is_dir():
+            continue
+        for path in directory.rglob("*"):
+            if path.suffix not in HEADER_SUFFIXES:
+                continue
+            normalized = _driver.normalize_repo_path(path, repo_root)
+            if _driver.is_first_party_file(normalized, repo_root):
+                index.setdefault(path.name, set()).add(normalized)
+    return index
+
+
+def _quoted_include_names(path):
+    """Basenames of the quoted includes written directly in a file."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ()
+    return [
+        Path(match.group(1).replace("\\", "/")).name
+        for match in INCLUDE_RE.finditer(text)
+    ]
+
+
+def _transitive_include_names(source, header_index):
+    """Quoted-include basenames reachable from a source, including wrappers."""
+    names = set()
+    seen = {source}
+    pending = [source]
+    while pending:
+        for name in _quoted_include_names(pending.pop()):
+            names.add(name)
+            for header in header_index.get(name, ()):
+                if header not in seen:
+                    seen.add(header)
+                    pending.append(header)
+    return names
+
+
+def map_headers_to_tus(selected, repo_root):
     """Map quoted-include basenames to the database sources that include them.
 
-    The repo includes internal headers by basename only (measured: every
-    `#include "..."` in ogreqml/, demo/ and tests/), so the basename is the
-    mapping key; an ambiguous basename maps to every includer, which only
-    costs extra clang-tidy invocations, never misses a TU.
+    Includes are followed transitively: a changed header reached only through
+    wrapper headers still maps to every source that reaches it. The repo
+    includes internal headers by basename only (measured: every `#include
+    "..."` in ogreqml/, demo/ and tests/), so the basename is the mapping key;
+    an ambiguous basename maps to every matching header and includer, which
+    only costs extra clang-tidy invocations, never misses a TU.
     """
+    header_index = _header_index(repo_root)
     by_basename = {}
     for source, _ in selected:
-        try:
-            text = Path(source).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        for match in INCLUDE_RE.finditer(text):
-            name = Path(match.group(1).replace("\\", "/")).name
+        for name in _transitive_include_names(source, header_index):
             by_basename.setdefault(name, set()).add(source)
     return by_basename
 
@@ -556,7 +597,7 @@ def main(argv=None):
         print(f"error: {problem}", file=sys.stderr)
         return 2
     selected_by_path = dict(selected)
-    header_map = map_headers_to_tus(selected)
+    header_map = map_headers_to_tus(selected, repo_root)
 
     tu_dirs, warnings = collect_tu_dirs(parity_changed, selected_by_path, header_map, repo_root)
     failed = kept_total = 0

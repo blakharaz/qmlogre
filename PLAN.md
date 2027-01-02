@@ -3732,6 +3732,11 @@ sink (`check-sonar-parity.py` L332).
   producer formula `((i*37)%256, (i*17)%256, (i*7)%256)`. Mutation probe
   (`copy()` always reads `buffers_[0]`): `failures.load() == 2138` of 5000
   frames (the uniform-only check passed).
+- **Transitive includes**: scanning only the quoted includes written directly
+  in database sources leaves headers reached through wrapper headers with no
+  translation unit (a tests-only compile database exposes this). Follow
+  quoted includes transitively by basename; on the same changed files the
+  live gate now selects 8 translation units instead of 2.
 
 Measurement setup: `python3 tests/test_sonar_parity_check.py` (fake clang-tidy
 plus throwaway git repo, no toolchain or display), `python3
@@ -3749,6 +3754,12 @@ scripts/check-sonar-parity.py --build-dir <clang compile DB>`; git 2.98.0.
   tests passed**, driver 13/13, live parity gate clean (rc 0). At this head
   normal ctest 31/31, TSan ctest 31/31, mandatory clang-tidy gate 28
   translation unit(s) clean, `clang-format` and `git diff --check` clean.
+- Latest round (transitive includes): the wrapper-header regression test
+  failed first (rc 0 with zero clang-tidy invocations); after the fix
+  **31/31 parity tests passed**, driver 13/13, live parity gate clean
+  (rc 0, 8 translation units), normal ctest 32/32 and TSan ctest 32/32 on
+  the rebased tree, mandatory clang-tidy gate 28 translation unit(s) clean,
+  `git diff --check` clean.
 
 ## Notes / non-goals
 - Double-click forwarding stays out of scope (Ogre's Qt bridge does not deliver double-clicks).

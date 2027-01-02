@@ -400,6 +400,27 @@ class ParityScriptTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, f"line {line}: {result.stdout + result.stderr}")
 
+    def test_transitively_included_header_is_analyzed(self):
+        self.write("ogreqml/src/H.h", "#pragma once\ninline int h() { return 0; }\n")
+        self.write("ogreqml/src/W.h", '#pragma once\n#include "H.h"\n')
+        self.write("ogreqml/src/User.cpp", '#include "W.h"\nint u() { return h(); }\n')
+        self.add_db_entries("ogreqml/src/User.cpp")
+        base = self.commit_all()
+        # Only the header reached through the wrapper changes; mapping just
+        # the source's direct includes would skip the whole clang-tidy pass.
+        self.write("ogreqml/src/H.h", "#pragma once\ninline int h() { return 42; }\n")
+        header = self.root / "ogreqml" / "src" / "H.h"
+        result, lines = self.run_checker(
+            mode="diagnostic", base=base, diag_line=2, diag_path=str(header)
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("prefer-member-initializer", result.stdout)
+        self.assertNotIn("no compile-database translation unit includes it", result.stderr)
+        invoked = [line for line in lines if line.startswith("INVOKED ")]
+        self.assertEqual(
+            invoked, [f"INVOKED {self.root / 'ogreqml' / 'src' / 'User.cpp'}"]
+        )
+
     def test_fails_on_a_first_party_diagnostic(self):
         self.write("ogreqml/src/A.cpp", "int a() { return 0; }\n")
         self.add_db_entries("ogreqml/src/A.cpp")
