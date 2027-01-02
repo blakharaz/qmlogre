@@ -116,7 +116,9 @@ public:
     {
         if (index < 0 || std::size_t(index) >= slots_.size())
             return SlotRecord{index, 0, SlotPhase::Free};
-        return slots_[std::size_t(index)];
+        // The guard above proves the index; at() keeps the access checked in a
+        // form Safe C++ accepts (SCX0228, issue #106).
+        return slots_.at(std::size_t(index));
     }
 
     std::uint64_t lastPublishedSequence() const
@@ -168,7 +170,7 @@ public:
     {
         if (token.slot < 0 || std::size_t(token.slot) >= slots_.size())
             return false;
-        SlotRecord& s = slots_[std::size_t(token.slot)];
+        SlotRecord& s = slots_.at(std::size_t(token.slot));
         if (s.phase != SlotPhase::Producing || s.stamp != token.stamp)
             return false;
         s.phase = SlotPhase::Free;
@@ -182,7 +184,7 @@ public:
     {
         if (token.slot < 0 || std::size_t(token.slot) >= slots_.size())
             return false;
-        SlotRecord& s = slots_[std::size_t(token.slot)];
+        SlotRecord& s = slots_.at(std::size_t(token.slot));
         if (s.phase != SlotPhase::Producing || s.stamp != token.stamp)
             return false;
         s.sequence = ++lastSequence_;
@@ -196,26 +198,40 @@ public:
     std::optional<HandoverFrame> claimNewest()
     {
         using enum SlotPhase;
-        std::optional<SlotRecord*> newest;
+        // The winner is tracked by value (index, sequence, stamp), not by a raw
+        // pointer in an optional or the address of a slot (Safe C++ scope,
+        // issue #106); the index is the slot's identity here.
+        std::optional<int> newestIndex;
+        std::uint64_t newestSequence = 0;
+        std::uint64_t newestStamp = 0;
+        for (const SlotRecord& s : slots_)
+        {
+            if (s.phase != Published)
+                continue;
+            if (!newestIndex.has_value() || s.sequence > newestSequence)
+            {
+                newestIndex = s.index;
+                newestSequence = s.sequence;
+                newestStamp = s.stamp;
+            }
+        }
+        if (!newestIndex.has_value())
+            return std::nullopt;
         for (SlotRecord& s : slots_)
         {
             if (s.phase != Published)
                 continue;
-            if (!newest.has_value() || s.sequence > (*newest)->sequence)
-                newest = &s;
-        }
-        if (!newest.has_value())
-            return std::nullopt;
-        for (SlotRecord& s : slots_)
-        {
-            if (s.phase == Published && &s != *newest)
+            if (s.index == *newestIndex)
+            {
+                s.phase = Consuming;
+            }
+            else
             {
                 s.phase = Free;
                 ++dropped_;
             }
         }
-        (*newest)->phase = Consuming;
-        return HandoverFrame{(*newest)->index, (*newest)->sequence, (*newest)->stamp};
+        return HandoverFrame{*newestIndex, newestSequence, newestStamp};
     }
 
     /// The consumer's GPU work for this frame is done (fence signalled / upload returned):
@@ -228,7 +244,7 @@ public:
     {
         if (frame.slot < 0 || std::size_t(frame.slot) >= slots_.size())
             return false;
-        SlotRecord& s = slots_[std::size_t(frame.slot)];
+        SlotRecord& s = slots_.at(std::size_t(frame.slot));
         if (s.phase != SlotPhase::Consuming || s.sequence != frame.sequence || s.stamp != frame.stamp)
             return false;
         s.phase = SlotPhase::Free;
@@ -254,8 +270,9 @@ private:
 
     void refreshIndexes()
     {
-        for (std::size_t i = 0; i < slots_.size(); ++i)
-            slots_[i].index = int(i);
+        int index = 0;
+        for (SlotRecord& s : slots_)
+            s.index = index++;
     }
 
     std::vector<SlotRecord> slots_;

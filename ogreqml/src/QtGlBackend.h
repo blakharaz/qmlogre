@@ -11,6 +11,7 @@
 #include <QOpenGLFunctions>
 
 #include <memory>
+#include <span>
 
 namespace Ogre
 {
@@ -142,21 +143,26 @@ private:
     bool mEsReadbackWarningReported = false;
     bool mSmallDestinationWarningReported = false;
     bool mFormatWarningReported = false;
+    bool mReadExtentWarningReported = false;
 
-    /// Reads the current FBO rect (bottom-up, readbackIsBottomUp()) into `dst`.
-    /// Desktop GL: one glReadPixels, pitched destinations via GL_PACK_ROW_LENGTH
-    /// (probe-measured honoured on this Mesa). ES contexts delegate to
-    /// readFboRectEs(). Restores the pixel-store state for QRhi, which renders
-    /// through this same context. False means the frame may be only partially
-    /// written (only the ES tier can detect that - see readFboRectEs); the
-    /// transactional readbackInto() publishes nothing on that result.
-    bool readFboRect(uchar* dst, int w, int h, size_t dstRowBytes);
+    /// Reads the current FBO rect (bottom-up, readbackIsBottomUp()) into `dst`,
+    /// a view over the whole destination region the caller owns. The frame
+    /// extent (`dstRowBytes` per row, `w` x `h` pixels of 4 bytes) is verified
+    /// against the span before any GL call; a frame that does not fit is
+    /// rejected (warn once) without touching the destination. Desktop GL: one
+    /// glReadPixels, pitched destinations via GL_PACK_ROW_LENGTH (probe-measured
+    /// honoured on this Mesa). ES contexts delegate to readFboRectEs().
+    /// Restores the pixel-store state for QRhi, which renders through this same
+    /// context. False means the frame may be only partially written (only the
+    /// ES tier can detect that - see readFboRectEs); the transactional
+    /// readbackInto() publishes nothing on that result.
+    bool readFboRect(std::span<uchar> dst, int w, int h, size_t dstRowBytes);
 
     /// ES branch of readFboRect(): per-row reads in a format the ES spec
     /// guarantees (GL_EXT_read_format_bgra when reported, else GL_RGBA with an
     /// in-place R/B swap), then one glGetError() - the only tier where checking
     /// is affordable, and the reason readFboRect() can report a failed read.
-    bool readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes);
+    bool readFboRectEs(QOpenGLFunctions* gl, std::span<uchar> dst, int w, int h, size_t dstRowBytes);
 
     /// Does this context accept the pixel read form readFboRect() would use?
     /// Desktop GL: yes, the pair is core. ES: one 1x1 probe, cached for the

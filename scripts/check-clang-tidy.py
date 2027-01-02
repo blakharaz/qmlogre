@@ -317,7 +317,9 @@ def make_parser():
     parser = argparse.ArgumentParser(description="Run the mandatory clang-tidy correctness gate")
     parser.add_argument("--build-dir", default="build", help="CMake build directory with compile_commands.json")
     parser.add_argument("--repo-root", default=str(Path(__file__).resolve().parent.parent))
-    parser.add_argument("--clang-tidy", default=os.environ.get("CLANG_TIDY") or shutil.which("clang-tidy") or "clang-tidy")
+    parser.add_argument(
+        "--clang-tidy", default=os.environ.get("CLANG_TIDY") or shutil.which("clang-tidy") or "clang-tidy"
+    )
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--list-files", action="store_true", help="print selected translation units and exit")
     return parser
@@ -346,6 +348,9 @@ def run_checks(clang_tidy, config_file, build_dir, selected, repo_root, jobs):
             pool.submit(run_one_file, clang_tidy, config_file, build_dir, source, compile_dirs, repo_root)
             for source, (_compiler, compile_dirs) in selected
         ]
+        # selected and futures are built from the same list, so the lengths
+        # already match. No strict=True: zip() only accepts it on Python 3.10+,
+        # and the registered test suite runs on whatever Python 3 CMake finds.
         for (source, _), future in zip(selected, futures):
             try:
                 result = future.result()

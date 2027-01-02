@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,18 @@ namespace
     constexpr int kWidth = 8;
     constexpr int kHeight = 4;
     constexpr unsigned char kSentinel = 0xA5;
+
+    /// Writable view over a QByteArray, for the span-based helpers.
+    std::span<unsigned char> mutableSpan(QByteArray& bytes)
+    {
+        return {reinterpret_cast<unsigned char*>(bytes.data()), std::size_t(bytes.size())};
+    }
+
+    /// Read-only view over a QByteArray, for the span-based helpers.
+    std::span<const unsigned char> constSpan(const QByteArray& bytes)
+    {
+        return {reinterpret_cast<const unsigned char*>(bytes.constData()), std::size_t(bytes.size())};
+    }
 
     /// Operation names recorded in order, so a failing assertion shows the whole
     /// sequence instead of a bare false.
@@ -83,13 +96,15 @@ namespace
             return !lockFails;
         }
 
-        void writeFrame(const unsigned char* staging, int width, int height) override
+        bool writeFrame(std::span<const unsigned char> staging, int width, int height) override
         {
             opsLog.emplace_back("write");
             ++writeCalls;
+            if (writeFails)
+                return false;
             // The backend adapter copies through copyFrameRows(); the fake does
             // the same, so the published bytes are checkable.
-            copyFrameRows(reinterpret_cast<unsigned char*>(memory.data()), size_t(rowBytes), staging, width, height);
+            return copyFrameRows(mutableSpan(memory), size_t(rowBytes), staging, width, height);
         }
 
         void unlockFrame() override
@@ -104,6 +119,7 @@ namespace
         int lockedWidth = 0;
         int lockedHeight = 0;
         bool lockFails = false;
+        bool writeFails = false;
         QByteArray memory;
         Ops& opsLog;
         int rowBytes = 0;
@@ -122,15 +138,15 @@ namespace
 
         auto read() const
         {
-            return [this](unsigned char* dst)
+            return [this](std::span<unsigned char> dst)
             {
                 ops->emplace_back("read");
                 if (!*readOk)
                 {
-                    std::memset(dst, 0x11, size_t(kWidth) * 4); // one row of garbage
+                    std::memset(dst.data(), 0x11, size_t(kWidth) * 4); // one row of garbage
                     return false;
                 }
-                std::memcpy(dst, frame->constData(), size_t(frame->size()));
+                std::memcpy(dst.data(), frame->constData(), size_t(frame->size()));
                 return true;
             };
         }
@@ -161,8 +177,8 @@ private slots:
         bool activateOk = true;
         const StageScript script{&frame, &ops, &readOk, &activateOk};
 
-        const FusedReadbackResult result = runFusedReadback(dest, reinterpret_cast<unsigned char*>(staging.data()),
-                                                            kWidth, kHeight, script.read(), script.activate());
+        const FusedReadbackResult result =
+            runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate());
 
         QCOMPARE(result, FusedReadbackResult::Published);
         // The publish is last, and nothing touches the destination before both
@@ -187,8 +203,8 @@ private slots:
         bool activateOk = true;
         const StageScript script{&frame, &ops, &readOk, &activateOk};
 
-        const FusedReadbackResult result = runFusedReadback(dest, reinterpret_cast<unsigned char*>(staging.data()),
-                                                            kWidth, kHeight, script.read(), script.activate());
+        const FusedReadbackResult result =
+            runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate());
 
         QCOMPARE(result, FusedReadbackResult::ReadFailed);
         // The transaction stopped at the read: no activation, no destination op.
@@ -211,8 +227,8 @@ private slots:
         bool activateOk = false; // no usable Ogre context
         const StageScript script{&frame, &ops, &readOk, &activateOk};
 
-        const FusedReadbackResult result = runFusedReadback(dest, reinterpret_cast<unsigned char*>(staging.data()),
-                                                            kWidth, kHeight, script.read(), script.activate());
+        const FusedReadbackResult result =
+            runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate());
 
         QCOMPARE(result, FusedReadbackResult::ActivateFailed);
         // The regression this issue is about: the old code ran unlock() anyway,
@@ -235,8 +251,8 @@ private slots:
         bool activateOk = true;
         const StageScript script{&frame, &ops, &readOk, &activateOk};
 
-        const FusedReadbackResult result = runFusedReadback(dest, reinterpret_cast<unsigned char*>(staging.data()),
-                                                            kWidth, kHeight, script.read(), script.activate());
+        const FusedReadbackResult result =
+            runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate());
 
         QCOMPARE(result, FusedReadbackResult::LockFailed);
         // The lock failure keeps the pre-existing backend behaviour: unlock()
@@ -259,8 +275,7 @@ private slots:
         const StageScript script{&frame, &ops, &readOk, &activateOk};
 
         // Attempt 1: the read is rejected - nothing published, no lock opened.
-        QCOMPARE(runFusedReadback(dest, reinterpret_cast<unsigned char*>(staging.data()), kWidth, kHeight,
-                                  script.read(), script.activate()),
+        QCOMPARE(runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate()),
                  FusedReadbackResult::ReadFailed);
         QCOMPARE(dest.writeCalls, 0);
         QCOMPARE(dest.unlockCalls, 0);
@@ -269,8 +284,7 @@ private slots:
         // the complete frame - the failure left no state behind.
         readOk = true;
         ops.clear();
-        QCOMPARE(runFusedReadback(dest, reinterpret_cast<unsigned char*>(staging.data()), kWidth, kHeight,
-                                  script.read(), script.activate()),
+        QCOMPARE(runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate()),
                  FusedReadbackResult::Published);
         QCOMPARE(ops, (Ops{"read", "activate", "lock", "write", "unlock"}));
         QCOMPARE(dest.writeCalls, 1);
@@ -289,8 +303,7 @@ private slots:
         const StageScript script{&frame, &ops, &readOk, &activateOk};
 
         // Attempt 1: no usable Ogre context - the destination stays untouched.
-        QCOMPARE(runFusedReadback(dest, reinterpret_cast<unsigned char*>(staging.data()), kWidth, kHeight,
-                                  script.read(), script.activate()),
+        QCOMPARE(runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate()),
                  FusedReadbackResult::ActivateFailed);
         QCOMPARE(dest.lockCalls, 0);
         QCOMPARE(dest.writeCalls, 0);
@@ -299,8 +312,7 @@ private slots:
         // Attempt 2: the context is usable again; the frame publishes in full.
         activateOk = true;
         ops.clear();
-        QCOMPARE(runFusedReadback(dest, reinterpret_cast<unsigned char*>(staging.data()), kWidth, kHeight,
-                                  script.read(), script.activate()),
+        QCOMPARE(runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate()),
                  FusedReadbackResult::Published);
         QCOMPARE(dest.writeCalls, 1);
         QCOMPARE(dest.unlockCalls, 1);
@@ -319,19 +331,40 @@ private slots:
         const StageScript script{&frame, &ops, &readOk, &activateOk};
 
         // Attempt 1: the lock is refused; the balancing unlock published nothing.
-        QCOMPARE(runFusedReadback(dest, reinterpret_cast<unsigned char*>(staging.data()), kWidth, kHeight,
-                                  script.read(), script.activate()),
+        QCOMPARE(runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate()),
                  FusedReadbackResult::LockFailed);
         QCOMPARE(dest.writeCalls, 0);
 
         // Attempt 2: the lock works; the frame publishes in full.
         dest.lockFails = false;
         ops.clear();
-        QCOMPARE(runFusedReadback(dest, reinterpret_cast<unsigned char*>(staging.data()), kWidth, kHeight,
-                                  script.read(), script.activate()),
+        QCOMPARE(runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate()),
                  FusedReadbackResult::Published);
         QCOMPARE(dest.writeCalls, 1);
         QCOMPARE(dest.memory, frame);
+    }
+
+    void aFailedWriteUnlocksAgainButPublishesNothing() const
+    {
+        Ops ops;
+        FakeDestination dest(kWidth * 4, kHeight, ops);
+        dest.writeFails = true; // the destination rejects the frame before copying
+        QByteArray staging(size_t(kWidth) * 4 * kHeight, '\0');
+        const QByteArray frame = makeFrame(kWidth, kHeight);
+        bool readOk = true;
+        bool activateOk = true;
+        const StageScript script{&frame, &ops, &readOk, &activateOk};
+
+        const FusedReadbackResult result =
+            runFusedReadback(dest, mutableSpan(staging), kWidth, kHeight, script.read(), script.activate());
+
+        QCOMPARE(result, FusedReadbackResult::WriteFailed);
+        // The refused write keeps the lock accounting balanced: unlock() runs,
+        // nothing was copied and the "texture" stays sentinel-only.
+        QCOMPARE(ops, (Ops{"read", "activate", "lock", "write", "unlock"}));
+        QCOMPARE(dest.writeCalls, 1);
+        QCOMPARE(dest.unlockCalls, 1);
+        QCOMPARE(dest.memory, sentinelMemory(int(dest.memory.size())));
     }
 
     void copyFrameRowsStopsAtTheFrameWidthOnAWiderDestination() const
@@ -345,8 +378,7 @@ private slots:
         QByteArray dst(size_t(dstRowBytes) * kHeight, kSentinel);
         const QByteArray frame = makeFrame(kWidth, kHeight);
 
-        copyFrameRows(reinterpret_cast<unsigned char*>(dst.data()), size_t(dstRowBytes),
-                      reinterpret_cast<const unsigned char*>(frame.constData()), kWidth, kHeight);
+        QVERIFY(copyFrameRows(mutableSpan(dst), size_t(dstRowBytes), constSpan(frame), kWidth, kHeight));
 
         const auto* rows = reinterpret_cast<const unsigned char*>(dst.constData());
         const auto* frameRows = reinterpret_cast<const unsigned char*>(frame.constData());
@@ -360,6 +392,33 @@ private slots:
             for (int b = kWidth * 4; b < dstRowBytes; ++b)
                 QCOMPARE(dstRow[b], kSentinel);
         }
+    }
+
+    void copyFrameRowsRejectsRegionsThatDoNotFit() const
+    {
+        const QByteArray frame = makeFrame(kWidth, kHeight);
+        const QByteArray before = sentinelMemory(int(size_t(kWidth) * 4 * kHeight));
+
+        // Destination too small for the pitched frame: rejected, nothing written.
+        QByteArray dst(kWidth * 4 * kHeight - 1, kSentinel);
+        QVERIFY(!copyFrameRows(mutableSpan(dst), size_t(kWidth) * 4, constSpan(frame), kWidth, kHeight));
+        QCOMPARE(dst, sentinelMemory(int(dst.size())));
+
+        // Staging smaller than the tight frame: rejected, nothing written.
+        QByteArray smallDst(size_t(kWidth) * 4 * kHeight, kSentinel);
+        QByteArray smallStaging(size_t(kWidth) * 4 * kHeight - 1, '\0');
+        QVERIFY(!copyFrameRows(mutableSpan(smallDst), size_t(kWidth) * 4, constSpan(smallStaging), kWidth, kHeight));
+        QCOMPARE(smallDst, sentinelMemory(int(smallDst.size())));
+
+        // Pitch narrower than one frame row would overlap rows.
+        QByteArray pitched(size_t(kWidth) * 4 * kHeight, kSentinel);
+        QVERIFY(!copyFrameRows(mutableSpan(pitched), size_t(kWidth) * 4 - 1, constSpan(frame), kWidth, kHeight));
+        QCOMPARE(pitched, sentinelMemory(int(pitched.size())));
+
+        // Negative dimensions are rejected, not wrapped.
+        QVERIFY(!copyFrameRows(mutableSpan(pitched), size_t(kWidth) * 4, constSpan(frame), -1, kHeight));
+        QVERIFY(!copyFrameRows(mutableSpan(pitched), size_t(kWidth) * 4, constSpan(frame), kWidth, -1));
+        QCOMPARE(pitched, before);
     }
 };
 

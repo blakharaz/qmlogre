@@ -5,8 +5,8 @@ is the Sonar path (§5). `.github/workflows/ci.yml` runs the fast lane
 (`validate` + `style` + `changes`), a 4-leg build matrix, the always-on `sonar`
 job, the mandatory `clang-tidy` correctness gate (issue #102, §2.4), the
 `sanitize` ASan/LSan/UBSan gate (issue #100), the mandatory 8-case headless
-`smoke` renderer/host matrix and the `mingw` compile-only job, all aggregated
-by `ci-gate` (§8). The Ogre/Qt toolchain is built once and published as
+`smoke` renderer/host matrix, the scoped `safe-cxx` check-only gate (issue #106,
+§2.5) and the `mingw` compile-only job, all aggregated by `ci-gate` (§8). The Ogre/Qt toolchain is built once and published as
 versioned release tarballs (§2.3), pinned to the dev machine's Ogre v14.5.2 and
 Qt 6.12.1. The SonarQube Cloud scan uses `sonar-project.properties` and
 `sonarqube-scan-action` (§5); it fails closed until `SONAR_TOKEN` is set.
@@ -26,9 +26,9 @@ The plan is written against what the project actually needs:
 | A running X11/EGL session to *run* the app | `run.sh` (xcb + EGL_PLATFORM=x11) | headless smoke tests need Xvfb + Mesa software GL (llvmpipe) |
 | C/C++ analysis with SonarQube | this plan | edition choice is the one real decision — see §5 |
 
-The test harness now exists: `enable_testing()` plus 27 headless Qt Test suites
-and the Python `test_clang_tidy_check` driver suite under `tests/`, run by every
-matrix leg and by the sonar coverage leg (§4).
+The test harness now exists: `enable_testing()` plus headless Qt Test suites
+and the Python `test_clang_tidy_check` and `test_safe_cxx_check` driver suites
+under `tests/`, run by every matrix leg and by the sonar coverage leg (§4).
 
 ---
 
@@ -112,7 +112,7 @@ verifies the expected install layout and publishes `qt-…tar.gz` / `ogre-…tar
 ```
 .github/workflows/
   ci.yml          # every PR + push to main: fast lane, build matrix, Sonar scan,
-                  # clang-tidy correctness gate
+                  # clang-tidy + scoped safe-cxx correctness gates
   toolchain.yml   # on demand / monthly: build+publish the Qt/Ogre tarballs
   nightly.yml     # daily + on demand: the non-gating nightly track (#8) — never
                   # part of ci-gate; a red files/updates a tracking issue
@@ -150,6 +150,8 @@ jobs:
         qt6-qmllint-plugins, qml6-module-qtquick[-controls]
       - clang-format --dry-run --Werror on tracked C++ (excluding vendored shims)
       - qmllint on tracked .qml files
+      - ruff check . (pinned release tarball, SHA-256 verified; .ruff.toml
+        mirrors the Sonar python rules: complexity/unused-args/bug patterns)
 
 `.clang-format` mirrors Ogre's `_clang-format` (LLVM base, Allman, 120 cols,
 4 spaces) plus two settings from Rastullahs' `rl/.clang-format`
@@ -344,6 +346,30 @@ registered as the `test_clang_tidy_check` CTest case when Python 3 is found; the
 clang-tidy CI job also runs it directly so changes to the driver are exercised
 even when the build matrix is skipped. Measured baseline and the findings fixed
 on landing are in PLAN.md §22.
+
+### 2.5 Scoped Safe C++ check-only gate (`safe-cxx` job, issue #106)
+
+The pilot on `safe-c-v0.5.32` (`docs/SAFE_CXX_PILOT.md`, PLAN.md §25) checked
+cleanly with zero diagnostics on one Qt/Ogre-free first-party helper, so 1.0
+adopts a narrow additional gate. `safe-cxx` has no Qt/Ogre dependency: it runs
+when `changes.safe-cxx` is true (the checked header, the driver, its test and
+the workflow), runs `tests/test_safe_cxx_check.py` (fake compiler, no toolchain),
+then downloads the pinned Linux x86-64 release assets into
+`$RUNNER_TEMP/safec-v0.5.32/safe-c-v0.5.32` with SHA-256 verification and runs
+`python3 scripts/check-safe-cxx.py --install-dir "$RUNNER_TEMP/safec-v0.5.32"`.
+The driver checks exactly the files named in `CHECKED_FILES` — currently
+`RenderTargetRules.h`, `PixelLayout.h`, `FusedReadback.h` and
+`ThreadedHandover.h` under `ogreqml/src/` — with `-fsafe-cxx -fsyntax-only
+-fsafe-c-bounds=proven -std=c++20 -ferror-limit=0`, refuses `__unsafe` escape
+hatches, checks the pinned `Safe C 0.5.32` version, and fails closed on any Safe
+C++ error diagnostic, tool error, version mismatch or checksum mismatch. It is
+included in `ci-gate` with a skip guard on `changes.safe-cxx`. Third-party
+Qt/Ogre/Vulkan/GL code and `__unsafe` trusted wrappers are outside its scope and
+are not described as Safe C++-verified; ASan/LSan/UBSan (#100), clang-tidy
+(#102) and the smoke matrix (#99) remain required runtime/correctness gates.
+ThreadSanitizer (#101) is a planned separate build, not an existing CI gate.
+Driver tests are also registered as `test_safe_cxx_check` in CTest when
+Python 3 is found.
 
 ## 3. Caching and cost
 

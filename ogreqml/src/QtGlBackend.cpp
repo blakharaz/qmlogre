@@ -10,6 +10,8 @@
 #include <OgreHardwarePixelBuffer.h>
 #include <OgreRenderWindow.h>
 
+#include <limits>
+#include <span>
 #include <utility>
 
 // Not every GL2 header Qt's function wrappers pull in defines these.
@@ -32,6 +34,27 @@ namespace
         while (gl->glGetError() != GL_NO_ERROR)
             ++drained;
         return drained;
+    }
+
+    /// Whether the described frame (rows `dstRowBytes` apart, `w` x `h` pixels
+    /// of 4 bytes) fits in the destination span `dst`. The same contract the
+    /// span-based helpers verify; checked here before glReadPixels writes, so a
+    /// bad size never reaches the GL call. Overflow-safe for `int` dimensions.
+    bool frameFitsInSpan(std::span<const unsigned char> dst, std::size_t dstRowBytes, int w, int h)
+    {
+        if (w < 0 || h < 0)
+            return false;
+        if (std::size_t(w) > std::numeric_limits<std::size_t>::max() / 4)
+            return false;
+        const std::size_t frameBytes = std::size_t(w) * 4;
+        if (dstRowBytes < frameBytes)
+            return false;
+        if (frameBytes == 0 || h == 0)
+            return true;
+        if (std::size_t(h - 1) > std::numeric_limits<std::size_t>::max() / dstRowBytes)
+            return false;
+        const std::size_t lastRowStart = dstRowBytes * std::size_t(h - 1);
+        return lastRowStart <= dst.size() && frameBytes <= dst.size() - lastRowStart;
     }
 
     /// Adapts Ogre::HardwarePixelBuffer onto IFusedDestination for the
@@ -60,9 +83,17 @@ namespace
             return true;
         }
 
-        void writeFrame(const unsigned char* staging, int width, int height) override
+        bool writeFrame(std::span<const unsigned char> staging, int width, int height) override
         {
-            copyFrameRows(mDst, mDstRowBytes, staging, width, height);
+            // The locked region's extent is its pitch times the locked height;
+            // copyFrameRows() verifies the frame against it before copying.
+            // Guard the span construction itself: negative heights, an empty
+            // pitch or a product that would wrap never reach the copy.
+            if (height < 0 || mDstRowBytes == 0 ||
+                std::size_t(height) > std::numeric_limits<std::size_t>::max() / mDstRowBytes)
+                return false;
+            const std::size_t lockedBytes = mDstRowBytes * std::size_t(height);
+            return copyFrameRows(std::span<unsigned char>(mDst, lockedBytes), mDstRowBytes, staging, width, height);
         }
 
         void unlockFrame() override
@@ -259,7 +290,8 @@ QImage QtGlBackend::readback()
     if (const qsizetype bytes = qsizetype(stride) * mHeight; mPixelBuf.size() != bytes)
         mPixelBuf.resize(bytes);
 
-    if (!readFboRect(reinterpret_cast<uchar*>(mPixelBuf.data()), mWidth, mHeight, size_t(stride)))
+    if (!readFboRect(std::span<uchar>(reinterpret_cast<uchar*>(mPixelBuf.data()), std::size_t(mPixelBuf.size())),
+                     mWidth, mHeight, size_t(stride)))
         // Failed read: report it the way the seam's callers already handle it (a
         // null image), so nothing half-written gets uploaded.
         return QImage();
@@ -274,8 +306,21 @@ QImage QtGlBackend::readback()
                   QImage::Format_ARGB32_Premultiplied);
 }
 
-bool QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
+bool QtGlBackend::readFboRect(std::span<uchar> dst, int w, int h, size_t dstRowBytes)
 {
+    // Verify the extent against the destination span BEFORE any GL call writes
+    // to it. A frame that does not fit is a programming error in the caller;
+    // warn once and report a failed read so the transactional path publishes
+    // nothing.
+    if (!frameFitsInSpan(dst, dstRowBytes, w, h))
+    {
+        if (!mReadExtentWarningReported)
+        {
+            qWarning() << "QtGlBackend: readback destination too small for the requested frame";
+            mReadExtentWarningReported = true;
+        }
+        return false;
+    }
     QOpenGLFunctions* gl = mCtx->functions();
     mFbo->bind(); // binds GL_FRAMEBUFFER (read too)
     // The desktop/ES split decides the FORM first: GL_BGRA with
@@ -301,7 +346,7 @@ bool QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
             gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
             gl->glPixelStorei(GL_PACK_ROW_LENGTH, int(dstRowBytes / 4)); // in pixels
         }
-        gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst);
+        gl->glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, dst.data());
         // Back to GL defaults (no query in QOpenGLFunctions; nothing else in
         // this context sets PACK state - QRhi only uses it for debug captures).
         gl->glPixelStorei(GL_PACK_ROW_LENGTH, 0);
@@ -319,7 +364,7 @@ bool QtGlBackend::readFboRect(uchar* dst, int w, int h, size_t dstRowBytes)
     return ok;
 }
 
-bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, size_t dstRowBytes)
+bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, std::span<uchar> dst, int w, int h, size_t dstRowBytes)
 {
     // ES contexts have no GL_PACK_ROW_LENGTH, and GL_BGRA with
     // GL_UNSIGNED_INT_8_8_8_8_REV is not a valid ES read pair either:
@@ -335,12 +380,15 @@ bool QtGlBackend::readFboRectEs(QOpenGLFunctions* gl, uchar* dst, int w, int h, 
     const bool bgraExt = mCtx->hasExtension("GL_EXT_read_format_bgra");
     const GLenum format = bgraExt ? GL_BGRA : GL_RGBA;
     for (int row = 0; row < h; ++row)
-        gl->glReadPixels(0, row, w, 1, format, GL_UNSIGNED_BYTE, dst + size_t(row) * dstRowBytes);
-    if (!bgraExt)
+        gl->glReadPixels(0, row, w, 1, format, GL_UNSIGNED_BYTE, dst.data() + size_t(row) * dstRowBytes);
+    if (!bgraExt && !swapRedBlueInPlace(dst, dstRowBytes, w, h))
         // RGBA lands as R,G,B,A bytes; everything downstream (the premultiplied
         // A8R8G8B8 upload convention) wants B,G,R,A. ES is the fallback tier in
-        // this project, so the in-place swap is acceptable there.
-        swapRedBlueInPlace(dst, dstRowBytes, w, h);
+        // this project, so the in-place swap is acceptable there. The swap's
+        // false branch is unreachable - readFboRect() verified the same extent
+        // before the reads - but treated as a failed read rather than
+        // publishing unconverted bytes.
+        return false;
 
     // Only the ES tier checks: the desktop form/type pair is core-guaranteed,
     // and glGetError() is an implicit sync point that would stall the tight
@@ -461,11 +509,15 @@ bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
     if (const qsizetype bytes = qsizetype(stagingRowBytes) * h; mFusedReadBuf.size() != bytes)
         mFusedReadBuf.resize(bytes);
 
+    // The staging buffer is the transactional destination's temporary CPU
+    // storage: a span over the whole reused allocation (sized exactly to the
+    // tight frame), passed to the read and the destination's write.
+    const std::span<unsigned char> staging(reinterpret_cast<unsigned char*>(mFusedReadBuf.data()),
+                                           std::size_t(mFusedReadBuf.size()));
     PixelBufferDestination destination(buf);
     switch (const FusedReadbackResult result = runFusedReadback(
-                destination, reinterpret_cast<unsigned char*>(mFusedReadBuf.data()), w, h,
-                [this, w, h, stagingRowBytes](unsigned char* staging)
-                { return readFboRect(staging, w, h, stagingRowBytes); }, [this] { return activateOgreContext(); });
+                destination, staging, w, h, [this, w, h, stagingRowBytes](std::span<unsigned char> stagingSpan)
+                { return readFboRect(stagingSpan, w, h, stagingRowBytes); }, [this] { return activateOgreContext(); });
             result)
     {
     case FusedReadbackResult::Published:
@@ -480,6 +532,9 @@ bool QtGlBackend::readbackInto(Ogre::HardwarePixelBuffer& buf)
         break;
     case FusedReadbackResult::LockFailed:
         qWarning() << "QtGlBackend: could not lock the overlay texture buffer";
+        break;
+    case FusedReadbackResult::WriteFailed:
+        qWarning() << "QtGlBackend: the frame does not fit the locked overlay texture region";
         break;
     }
     return false;
