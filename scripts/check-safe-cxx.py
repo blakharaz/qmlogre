@@ -141,10 +141,8 @@ def _skip_number(text, i, out):
     j = i
     while j < len(text):
         ch = text[j]
-        if ch.isalnum() or ch in "_.'":
-            out.append(ch)
-            j += 1
-        elif ch in "+-" and j > i and text[j - 1] in "eEpP":
+        exponentSign = j > i and text[j - 1] in "eEpP" and ch in "+-"
+        if ch.isalnum() or ch in "_.'" or exponentSign:
             out.append(ch)
             j += 1
         else:
