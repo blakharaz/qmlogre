@@ -123,11 +123,9 @@ def _scan_one(text, i, out):
         return _skip_block_comment(text, i, out)
     if text[i].isdigit() or (text[i] == "." and i + 1 < len(text) and text[i + 1].isdigit()):
         return _skip_number(text, i, out)
-    if text[i] == '"':
-        if _raw_string_prefix_start(text, i) is not None:
-            return _skip_raw_string(text, i, out)
-        return _skip_literal(text, i, out)
-    if text[i] == "'":
+    if text[i] == '"' and _raw_string_prefix_start(text, i) is not None:
+        return _skip_raw_string(text, i, out)
+    if text[i] in "\"'":
         return _skip_literal(text, i, out)
     out.append(text[i])
     return i + 1
